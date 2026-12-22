@@ -24,9 +24,9 @@ The keyboard translates F5 to the same event as serial Ctrl-G. At an empty promp
 
 ### Single-line file editor
 
-Shell calls 24 and 25 open and save an existing file using a 128-byte record entirely within the private stack page. The first 16 bytes hold the zero-padded name. The remaining 112 bytes hold UTF-8 text. Open returns its byte count. Save takes the new count, validates the text and uses the ordinary snapshot commit only for changed contents. Both operations invalidate pending filesystem previews.
+Shell calls 24 and 25 open and save an existing file. Calls 26 and 27 start and save a new file. Both paths use a 256-byte record entirely within the private stack page. Creation checks for a free slot and an unused name at both steps. It commits only on save. The first 16 bytes hold the zero-padded name. The remaining 240 bytes hold UTF-8 text. Open returns its byte count. Save takes the new count, validates the text and uses the ordinary snapshot commit only for changed contents. Both operations invalidate pending filesystem previews.
 
-The shell reuses its line editor. Only the `edit NAME` command enters history. File contents bypass command dispatch, completion, menu selection and history recall.
+The shell reuses its line editor. Only the `edit NAME` or `new NAME` command enters history. File contents bypass command dispatch, completion, menu selection and history recall.
 
 ### Shell completion
 

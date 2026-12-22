@@ -354,9 +354,9 @@ Each space separates fields by default. Use `-d` with one visible ASCII characte
 
 ## Edit a note
 
-Create a file with `write note Hello`. Type `edit note` and press Enter to open its existing contents. The cursor starts at the end. Use Home, End, arrows, Delete and Backspace, or Ctrl-U to clear the line. Press Enter to save. Esc on the keyboard or Ctrl-G over serial cancels immediately. Use `cat note` to read the result. A changed save makes the old file available through `previous note` until the next filesystem change.
+Start with `new note`, type `Hello` at the editor prompt and press Enter. The shell checks for an existing file when opening and saving. Canceling a new note leaves no file. Type `edit note` and press Enter to open its existing contents. The cursor starts at the end. Use Home, End, arrows, Delete and Backspace, or Ctrl-U to clear the line. Press Enter to save. Esc on the keyboard or Ctrl-G over serial cancels immediately. Use `cat note` to read the result. A changed save makes the old file available through `previous note` until the next filesystem change.
 
-The editor accepts a single nonempty line up to 112 UTF-8 bytes. Longer existing files remain intact. Invalid input, overflow and empty submissions return to the shell without saving. The live ISO loses changes at shutdown.
+The editor accepts a single nonempty line up to 240 UTF-8 bytes, the full file capacity. Invalid input, overflow and empty submissions return to the shell without saving. The live ISO loses changes at shutdown.
 
 ## Find and replace text in the shell
 
@@ -1580,11 +1580,14 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **18** returns the free frame count to the shell. Run `mem` to display the count in hexadecimal. Multiply by 4096 for available bytes in this allocator.
 - **19** reports the calling child's heap slot state for the index in RDX. Zero means absent, one reserved, two shared zero and three private. Invalid indices and shell requests return all ones. No physical addresses are exposed.
 - **20** sets the calling task's FS base within its private thread-local storage page. RDX holds an eight-byte aligned offset from 0 through 4088. Success returns the previous offset. Invalid requests return all ones and preserve the current base.
-- **21** returns the starting byte offset of the final console group in a printable UTF-8 line. Only the shell may call it. Invalid input returns all ones. Backspace scans at most one 112-byte line and erases one cell.
+- **21** returns the starting byte offset of the final console group in a printable UTF-8 line. Only the shell may call it. Invalid input returns all ones. Backspace scans at most one 240-byte line and erases one cell.
 
 - **22** returns one shared ASCII completion byte for a printable shell input line, or zero if no extension is possible. Only the shell may call it. The kernel reads the line and returns the byte in RAX. The shell appends it and repeats until completion stops.
 
-Calls 1, 2, 9, 10, 15, 21 and 22 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
+- **23** reports live mode to the shell.
+- **24 and 25** open and save an existing note. **26 and 27** start and save a new note. Only the shell may use these calls. The entire 256-byte record must fit in its private stack page. The name occupies 16 zero-padded bytes. Open returns the text length. Save takes the text length in R8. The filesystem reports the commit outcome on the console.
+
+Calls 1, 2, 9, 10, 15, 21 and 22 require nonempty buffers wholly inside the constants or stack page. Shell calls 1 and 21 accept up to 240 bytes. The others, including application output, accept up to 112 bytes per call. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Timer calibration remains open.
 
@@ -1723,7 +1726,7 @@ Each mutation writes all 16 data sectors of the inactive copy, flushes and compa
 
 Older ASCII-only kernels can reject a snapshot containing non-ASCII text and roll back to an earlier generation or fail to mount. Keep a backup before upgrading and avoid downgrading a modified volume.
 
-The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
+The shell line limit remains 112 bytes. Use `new NAME`, `edit NAME` or repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
 
 ### Interrupted writes
 

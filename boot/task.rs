@@ -109,16 +109,16 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         },
         18 => crate::frames::free(),
         23 => cfg!(live) as usize, // Shell-only boot mode query.
-        24 | 25 => {
+        24..=27 => {
             // A writable editor record must fit entirely in the private stack page.
-            if !(BASE + 16384..=BASE + 20480 - 128).contains(&ptr) || len > 112 {
+            if !(BASE + 16384..=BASE + 20480 - 256).contains(&ptr) || len > 240 {
                 return usize::MAX;
             }
             let Some(root) = &mut *addr_of_mut!(ROOT) else {
                 return usize::MAX;
             };
-            let record = &mut *(ptr as *mut [u8; 128]);
-            root.edit_record(record, if op == 25 { Some(len) } else { None })
+            let record = &mut *(ptr as *mut [u8; 256]);
+            root.edit_record(record, op >= 26, matches!(op, 25 | 27).then_some(len))
         }
         13 => {
             if let Some(root) = &mut *addr_of_mut!(ROOT) {
@@ -155,8 +155,14 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
+            // Redraw the entire editor line without splitting a UTF-8 scalar.
+            let limit = if matches!(op, 1 | 21) && !crate::schedule::child() {
+                240
+            } else {
+                112
+            };
             if len == 0
-                || len > 112
+                || len > limit
                 || !((ptr >= constants && end <= constants + 4096)
                     || (ptr >= BASE + 16384 && end <= BASE + 20480))
             {

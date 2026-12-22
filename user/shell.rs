@@ -203,14 +203,14 @@ fn next_group(line: &[u8], pos: usize, mut end: usize) -> usize {
 }
 
 fn edit(
-    line: &mut [u8; 112],
+    line: &mut [u8; 240],
     n: &mut usize,
     pos: &mut usize,
     start: usize,
     end: usize,
     insert: &[u8],
 ) {
-    let mut result = [0u8; 112];
+    let mut result = [0u8; 240];
     let prefix = line.get(..start).unwrap_or_default();
     let suffix = line.get(end..*n).unwrap_or_default();
     let target = prefix.len().saturating_add(insert.len());
@@ -260,7 +260,7 @@ fn menu() {
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
         "  menu  Show shortcuts    help  Commands\r\n",
-        "  edit NAME  Edit file    shutdown  Exit\r\n\r\n",
+        "  new NAME   edit NAME    shutdown  Exit\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
     }
@@ -285,11 +285,15 @@ pub extern "win64" fn shell() -> ! {
         || call(21, 0x100004fff, 2) != usize::MAX
         || call(21, 0x100002000, 1) != usize::MAX
         || call(21, 0x100021000, 1) != usize::MAX
+        || call(21, 0x100004000, 241) != usize::MAX
+        || call(26, 0x100004f01, 0) != usize::MAX
+        || call(27, 0x100004000, 241) != usize::MAX
         || call(99, 0, 0) != usize::MAX
         || call(1, 0x100000, 1) != usize::MAX
         || call(2, 0x100004fff, 2) != usize::MAX
         || call(1, usize::MAX, 2) != usize::MAX
-        || call(1, 0x100004000, 113) != usize::MAX
+        || call(1, 0x100004000, 241) != usize::MAX
+        || call(2, 0x100004000, 113) != usize::MAX
         || call(2, 0x100004000, 0) != usize::MAX
     {
         print(b"FAIL syscall-bounds\r\n");
@@ -315,15 +319,16 @@ pub extern "win64" fn shell() -> ! {
     let mut history = [[0u8; 112]; 8];
     let mut lengths = [0usize; 8];
     let mut head = 0usize;
-    let mut document = [0u8; 128];
+    let mut document = [0u8; 256];
     let mut pending = None;
     'prompt: loop {
         let editing = pending.is_some();
         let mut cursor = head;
-        let mut line = [0u8; 112];
-        let mut n = pending.take().unwrap_or(0);
+        let mut line = [0u8; 240];
+        let limit = if editing { 240 } else { 112 };
+        let (mut n, save) = pending.take().unwrap_or((0, 0));
         if editing {
-            print(b"Enter saves, Esc or Ctrl-G cancels (112 bytes)\r\nedit> ");
+            print(b"Enter saves, Esc or Ctrl-G cancels (240 bytes)\r\nedit> ");
             line.copy_from_slice(&document[16..]);
             forward(&line, 0, n);
         } else {
@@ -413,7 +418,7 @@ pub extern "win64" fn shell() -> ! {
                         continue;
                     };
                     let target = start.saturating_add(value.len());
-                    if target.saturating_add(n.saturating_sub(end)) > line.len() {
+                    if target.saturating_add(n.saturating_sub(end)) > limit {
                         overflow = true;
                         continue;
                     }
@@ -470,7 +475,7 @@ pub extern "win64" fn shell() -> ! {
                             continue;
                         }
                         if cursor == head {
-                            history[head] = line;
+                            history[head].copy_from_slice(&line[..112]);
                             lengths[head] = n;
                         }
                         older
@@ -482,7 +487,7 @@ pub extern "win64" fn shell() -> ! {
                     forward(&line, pos, n);
                     rewind(&line, n, 0, true);
                     cursor = next;
-                    line = history[next];
+                    line[..112].copy_from_slice(&history[next]);
                     n = lengths[next];
                     pos = n;
                     if n != 0 {
@@ -506,7 +511,11 @@ pub extern "win64" fn shell() -> ! {
                 32..=126 | 259..=0xffff_ffff => {
                     let bytes = (c as u32).to_le_bytes();
                     let len = 4 - (c as u32).leading_zeros() as usize / 8;
-                    if pos < n && n.saturating_add(len) <= line.len() {
+                    if n.saturating_add(len) > limit {
+                        overflow = true;
+                        continue;
+                    }
+                    if pos < n {
                         let start = pos;
                         edit(
                             &mut line,
@@ -545,11 +554,11 @@ pub extern "win64" fn shell() -> ! {
         }
         if editing {
             document[16..].copy_from_slice(&line);
-            call(25, document.as_mut_ptr() as usize, n);
+            call(save, document.as_mut_ptr() as usize, n);
             continue;
         }
         if n != 0 {
-            history[head] = line;
+            history[head].copy_from_slice(&line[..112]);
             lengths[head] = n;
             head = head.wrapping_add(1) & 7;
         }
@@ -562,14 +571,16 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
-            [b'e', b'd', b'i', b't', b' ', name @ ..] if name.len() <= 16 => {
+            [b'e', b'd', b'i', b't', b' ', name @ ..]
+            | [b'n', b'e', b'w', b' ', name @ ..] if name.len() <= 16 => {
                 document[..16].fill(0);
                 for (out, byte) in document.iter_mut().zip(name) {
                     *out = *byte;
                 }
-                let size = call(24, document.as_mut_ptr() as usize, 0);
-                if size <= 112 {
-                    pending = Some(size);
+                let (open, save) = if command.starts_with(b"new ") { (26, 27) } else { (24, 25) };
+                let size = call(open, document.as_mut_ptr() as usize, 0);
+                if size <= 240 {
+                    pending = Some((size, save));
                 }
             }
             b"help" => {
@@ -577,7 +588,7 @@ pub extern "win64" fn shell() -> ! {
                     "menu or F5/Ctrl-G, arrows, Enter\r\n",
                     "Left/Right Home/End Delete Ctrl-U clear\r\n",
                     "Tab completes. History Up/Down or Ctrl-P/N\r\n",
-                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT edit NAME cat NAME rm NAME cp mv append\r\n",
+                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
                     "ls, previous, cat or sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head or tail [-n COUNT]\r\n",
                     "Filters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], final wc -l|-w|-c|-m\r\n",

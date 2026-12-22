@@ -54,6 +54,8 @@ def exercise(conn, log, phase, token, vm):
              "e0", "cd", "01", "81", "1c", "9c")
         receive(prompt, b"[2] calc 6 * 7" + erase * 14 + b"\r\nms5> ")
     inspect_ms5p(conn, receive, live=True)
+    # The first accented character crosses the command buffer boundary.
+    full_note = b"x" * 111 + b"\xc3\xa9" + b"y" * 125 + b"\xc3\xa9"
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
         (b"previous", b"\r\ncapture\r\n"),
@@ -150,7 +152,11 @@ def exercise(conn, log, phase, token, vm):
         (b"cat draft", b"\r\naaaaaaa\r\n"),
         (b"rm draft", b"saved in RAM only"),
         (b"edit memoir", b"error: absent"),
-        (b"write memoir caf\xc3\xa9", b"saved in RAM only"),
+        (b"new memoir\rdraft\x07", b"canceled"),
+        (b"cat memoir", b"error: absent"),
+        (b"new memoir\r", b"error: expected nonempty text"),
+        (b"ne\t memoir\rcaf\xc3\xa9", b"saved in RAM only"),
+        (b"new memoir", b"error: exists"),
         (b"ed\t mem\t\r\x1b[D!", b"saved in RAM only"),
         (b"cat memoir", b"\r\ncaf!\xc3\xa9\r\n"),
         (b"edit memoir\r\x10\t", b"unchanged"),
@@ -159,12 +165,12 @@ def exercise(conn, log, phase, token, vm):
         (b"edit memoir\r!\x07", b"canceled"),
         (b"edit memoir\r\x15", b"error: expected nonempty text"),
         (b"cat memoir", b"\r\nshutdown\r\n"),
-        (b"edit memoir\r\x15" + b"x" * 112, b"saved in RAM only"),
+        (b"edit memoir\r\x15" + full_note, b"saved in RAM only"),
         (b"edit memoir\ry", b"error: line too long"),
-        (b"cat memoir", b"\r\n" + b"x" * 112 + b"\r\n"),
-        (b"append memoir z", b"saved in RAM only"),
-        (b"edit memoir", b"error: editor limit is 112 bytes"),
-        (b"cat memoir", b"\r\n" + b"x" * 112 + b"z\r\n"),
+        (b"cat memoir", b"\r\n" + full_note + b"\r\n"),
+        (b"edit memoir\r\x08ok", b"saved in RAM only"),
+        (b"previous memoir", b"\r\n" + full_note + b"\r\n"),
+        (b"cat memoir", b"\r\n" + full_note[:-2] + b"ok\r\n"),
         (b"rm memoir", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),

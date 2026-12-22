@@ -364,7 +364,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu clear pwd ls df du stat write edit cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -746,7 +746,12 @@ impl Root {
     }
 
     // A padded 16-byte filename followed by one shell line of literal text.
-    pub fn edit_record(&mut self, record: &mut [u8; 128], save: Option<usize>) -> usize {
+    pub fn edit_record(
+        &mut self,
+        record: &mut [u8; 256],
+        create: bool,
+        save: Option<usize>,
+    ) -> usize {
         self.review = None;
         let (key, body) = record.split_at_mut(16);
         let name = unpack(key);
@@ -754,16 +759,27 @@ impl Root {
             print(b"error: invalid name\r\n");
             return usize::MAX;
         }
-        let Some((index, file)) = self.current.files.iter().enumerate().find(|(_, f)| f.name == key)
-        else {
-            print(b"error: absent (use write NAME TEXT to create)\r\n");
-            return usize::MAX;
+        let files = &self.current.files;
+        let found = files.iter().position(|f| f.name == key);
+        let (target, old) = match (create, found.and_then(|i| files.get(i))) {
+            (false, Some(file)) => (found, unpack(&file.text)),
+            (true, None) => {
+                let free = files.iter().position(|f| f.name[0] == 0);
+                if free.is_none() {
+                    print(b"error: full\r\n");
+                    return usize::MAX;
+                }
+                (free, &b""[..])
+            }
+            (true, Some(_)) => {
+                print(b"error: exists (use edit NAME)\r\n");
+                return usize::MAX;
+            }
+            (false, None) => {
+                print(b"error: absent (use new NAME)\r\n");
+                return usize::MAX;
+            }
         };
-        let old = unpack(&file.text);
-        if old.len() > body.len() {
-            print(b"error: editor limit is 112 bytes\r\n");
-            return usize::MAX;
-        }
         if let Some(size) = save {
             let Some(text) = body.get(..size).filter(|s| !s.is_empty() && crate::text::valid(s))
             else {
@@ -773,7 +789,7 @@ impl Root {
             if text == old {
                 print(b"unchanged\r\n");
             } else {
-                self.commit(Some(index), name, text);
+                self.commit(target, name, text);
             }
             return size;
         }

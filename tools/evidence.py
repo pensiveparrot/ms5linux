@@ -365,7 +365,7 @@ def package():
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"edit> shutdown!\r\ncanceled\r\n" not in log
-                or b"cat memoir\r\n" + b"x" * 112 + b"z\r\n" not in log
+                or b"cat memoir\r\n" + b"x" * 111 + b"\xc3\xa9" + b"y" * 125 + b"ok\r\n" not in log
                 or b"[2] calc 6 * 7" + b"\x08 \x08" * 14 + b"2\r\ncalc 6 * 7\r\n42\r\n" not in log
                 or not (0 < log.find(b"QUICK MENU") < log.find(b"ms5> vm caps")
                         < log.find(b"ms5> menu\r\n") < log.find(b"ms5> 2\r\ncalc 6 * 7\r\n42\r\n")

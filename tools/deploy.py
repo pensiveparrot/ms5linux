@@ -98,8 +98,8 @@ Full commands work too.
     1
     2
     help
-    write note Hello from ms5linux
-    edit note
+    new note
+    Hello from ms5linux
     cat note
     df
     display large
@@ -109,12 +109,14 @@ Full commands work too.
     vm media inspect 1
     shutdown
 
-At edit> use the arrows, Backspace and Delete to change your note.
-Press Enter to save or Esc to cancel. The editor accepts 1 to 112 bytes
+After new note, type the next line at edit> and press Enter to create
+the file. After cat note, use edit note to reopen it. Change the text
+with arrows, Backspace and Delete.
+Press Enter to save or Esc to cancel. The editor accepts 1 to 240 bytes
 of text on one line. Use cat note to check your changes.
 
-Expect 42 from calc. The VM tools manage
-offline plans and RAM disks. They cannot start a nested OS yet.
+Expect 42 from calc. The VM tools manage offline plans and RAM disks.
+They cannot start a nested OS yet.
 
 All guest changes disappear at shutdown. No hard disk or network is
 needed. Use shutdown to power off. Do not use this unsigned test image
