@@ -68,6 +68,12 @@ Live and recovery shells start with history disabled, even if the recovery loade
 
 ## Virtual Machine Manager
 
+### Offline VM resource comparison
+
+The guest planner decodes each saved plan once per aggregate query. The same accumulator supplies VDI estimates for individual plans, `vm space` and `vm budget`. Each plan adds its requested CPU and RAM plus the initial and maximum file lengths for a new VDI. The limits are independent and supplied by the user. No values are persisted or reserved.
+
+For N slots and at most L bytes per record, aggregate decoding takes O(NL) time and constant auxiliary space. A named check scans up to N filenames and decodes one record. With 32 slots the upper bounds are 8,192 vCPUs, 33,554,432 MiB RAM and 8,388,672 MiB of VDI files including headers and maps. All totals fit in unsigned 32-bit counters. The comparison subtracts the smaller value from the larger so a shortfall cannot wrap around.
+
 ### Create and run
 
 The launch menu opens a per-user machine list with state, allocated resources and last error. New Machine walks through name and media, CPU and memory, disk selection and a final review. Offer the M2 profile as a preset. Show virtual capacity separately from current host usage. A disk-only action opens the same disk editor without creating a VM.

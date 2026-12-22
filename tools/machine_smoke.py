@@ -35,6 +35,11 @@ def exercise(conn, log, phase, token, vm):
             (b"vm", b"Native VM execution unavailable"),
             (b"vm plan Lab 2 1024 install 65536", b"Preview only"),
             (b"vm space", b"VDI estimate (MiB) virtual=0 initial=0 maximum=0"),
+            (b"vm budget 0 0 0", b"Valid plans=0\r\nvCPU required=0 remaining=0"),
+            (b"vm budget 1 512 2 Lab", b"error: absent"),
+            *((b"vm budget " + args, b"usage: vm budget") for args in
+              (b"1 512", b"01 512 2", b"1  2", b"1 512 -1", b"4294967296 512 2",
+               b"1 512 2 ../bad", b"1 512 2 Lab extra")),
             (b"vm show Lab", b"error: absent"),
             (b"vm create Lab 0 1024 dynamic 4", b"error: invalid VM settings"),
             (b"vm create Lab 2 511 fixed 4", b"error: invalid VM settings"),
@@ -59,12 +64,26 @@ def exercise(conn, log, phase, token, vm):
             (b"vm create Thin 1 512 dynamic 8", b"flushed"),
             (b"vm space", b"Valid saved plans=3 (host free space unknown)\r\n"
              b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552"),
+            (b"vm budget 3 2048 9", b"Valid plans=3\r\nvCPU required=4 shortfall=1\r\n"
+             b"RAM MiB required=2048 remaining=0\r\nInitial VDI MiB required=9 remaining=0\r\n"
+             b"Maximum VDI MiB required=65552 shortfall=65543"),
+            (b"vm bu\t 2 1024 5 Th\t", b"vm budget 2 1024 5 Thin\r\n"
+             b"Offline profile only. Native VM execution unavailable.\r\n"
+             b"Budget comparison only. Valid plans=1\r\nvCPU required=1 remaining=1\r\n"
+             b"RAM MiB required=512 remaining=512\r\nInitial VDI MiB required=2 remaining=3\r\n"
+             b"Maximum VDI MiB required=10 shortfall=5"),
+            (b"vm budget 1 511 3 Archive", b"RAM MiB required=512 shortfall=1\r\n"
+             b"Initial VDI MiB required=4 shortfall=1\r\nMaximum VDI MiB required=4 shortfall=1"),
             (b"rm Archive", b"flushed"),
             (b"rm Thin", b"flushed"),
         ):
             conn.sendall(command+b"\r")
             receive(b"ms5> ", expected)
     if phase == "machine-restart":
+        conn.sendall(b"vm budget 2 1024 65538\r")
+        receive(b"ms5> ", b"Valid plans=1\r\nvCPU required=2 remaining=0\r\n"
+                b"RAM MiB required=1024 remaining=0\r\nInitial VDI MiB required=3 remaining=65535\r\n"
+                b"Maximum VDI MiB required=65538 remaining=0")
         conn.sendall(b"vm space\r")
         receive(b"ms5> ", b"VDI estimate (MiB) virtual=65536 initial=3 maximum=65538")
         conn.sendall(b"vm show Lab\r")

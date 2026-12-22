@@ -126,6 +126,10 @@ def exercise(conn, log, phase, token, vm):
         (b"vm sh\t L\t", b"vm show Lab\r\n"),
         (b"rm Label", b"saved in RAM only"),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
+        (b"vm budget 1 512 4 slot0", b"error: invalid VM profile"),
+        (b"vm budget 1 512 4 session", b"error: invalid VM profile"),
+        (b"vm budget 4294967295 0 0", b"Valid plans=1\r\nvCPU required=1 remaining=4294967294\r\n"
+         b"RAM MiB required=512 shortfall=512\r\nInitial VDI MiB required=2 shortfall=2"),
         (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
         *((f"vm create slot{i} 1 512 fixed 262144".encode(), b"saved in RAM only") for i in range(1, 30)),
         (b"vm create Extra 1 512 fixed 2", b"error: full"),
@@ -136,6 +140,9 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"vm space", b"Valid saved plans=30 (host free space unknown)\r\n"
          b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244"),
+        (b"vm budget 30 15872 7602243", b"Valid plans=30\r\nvCPU required=31 shortfall=1\r\n"
+         b"RAM MiB required=15872 remaining=0\r\nInitial VDI MiB required=7602244 shortfall=1\r\n"
+         b"Maximum VDI MiB required=7602244 shortfall=1"),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
         conn.sendall(line+b"\r")

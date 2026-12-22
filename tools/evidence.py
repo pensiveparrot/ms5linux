@@ -185,6 +185,9 @@ def package():
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
                 or b"vm update Lab 2 1024 fixed 8" not in log
                 or b"cat Lab\r\nMS5VM001 2 1024 fixed 8\r\n" not in log
+                or b"vm budget 1 512 4 slot0\r\nOffline profile only. Native VM execution unavailable.\r\nerror: invalid VM profile" not in log
+                or b"Valid plans=30\r\nvCPU required=31 shortfall=1\r\nRAM MiB required=15872 remaining=0\r\n"
+                   b"Initial VDI MiB required=7602244 shortfall=1\r\nMaximum VDI MiB required=7602244 shortfall=1" not in log
                 or b"Valid saved plans=30 (host free space unknown)\r\n"
                    b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244" not in log
                 or b"MS5 shutdown discarding RAM files" not in log):
@@ -420,6 +423,13 @@ def package():
     imported = files["build/import-media.log"].splitlines()
     install = files["build/import-install.log"]
     edits = files["build/machine-write.log"]
+    if (b"Valid plans=3\r\nvCPU required=4 shortfall=1\r\nRAM MiB required=2048 remaining=0\r\n"
+            b"Initial VDI MiB required=9 remaining=0\r\nMaximum VDI MiB required=65552 shortfall=65543" not in edits
+            or b"vm budget 2 1024 5 Thin\r\n" not in edits
+            or b"Maximum VDI MiB required=10 shortfall=5" not in edits
+            or b"Initial VDI MiB required=3 remaining=65535\r\nMaximum VDI MiB required=65538 remaining=0"
+               not in files["build/machine-restart.log"]):
+        raise ValueError("missing VM resource budget evidence")
     if (b"Valid saved plans=3 (host free space unknown)\r\n"
             b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552" not in edits
             or b"Valid saved plans=1 (host free space unknown)\r\n"

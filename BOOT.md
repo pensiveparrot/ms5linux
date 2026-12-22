@@ -150,7 +150,7 @@ Type at least one character of a command or supported argument, then press Tab o
 
 Completion is case-sensitive. With files named alpha1 and alpha2, typing `cat al` and pressing Tab fills in `cat alpha`. Type the final digit yourself. Tab stops at an exact match and leaves unknown prefixes alone.
 
-Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update` and `vm plan`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
+Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update`, `vm plan` and the optional name in `vm budget`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
 
 ## Edit a command line
 
@@ -506,6 +506,25 @@ python tools/machine.py create Guest --disk-id RESULT_UUID
 A fixed disk writes every logical block. A dynamic clone scans mapped 1 MiB blocks under the source lock and omits blocks containing only zeros. This can make review of a large fixed source slow. Free and zero blocks read as zeros. Both formats use a 2 MiB header and map. The estimate covers the VDI file itself. Allow additional space for registry updates, filesystem overhead and later growth. Publication uses the same staged verification and [interruption recovery](#interrupted-profile-changes) as profile creation.
 
 Clones have fresh VDI identifiers and no parent dependency. File contents, guest partition identifiers and any installer preparation marker are copied exactly. Use --install-ms5 to create a fresh installation target with a unique marker.
+
+### Check a VM resource budget
+
+Use `vm budget VCPUS RAM_MiB VDI_MiB [NAME]` to compare saved plans with limits you choose. Omit the name to count all valid plans as if they ran together. Supply a name to check just that plan. Tab completes the subcommand and saved plan names.
+
+Try this in a fresh live session.
+
+```text
+vm create Lab 2 1024 install 65536
+vm create Thin 1 512 dynamic 8
+vm budget 3 1536 5
+vm budget 2 1024 5 Thin
+```
+
+Together the plans use exactly three virtual CPUs and 1,536 MiB of RAM. The initial VDI files fit the 5 MiB disk budget exactly. Fully allocated they would require 65,548 MiB, leaving a shortfall of 65,543 MiB. Thin alone needs 2 MiB initially and 10 MiB at full growth.
+
+Each line reports the requirement and either the amount remaining or the shortfall. Both disk estimates use the same budget independently. Enter decimal limits from 0 through 4294967295 without leading zeros. Zero is useful for seeing the entire requirement as a shortfall.
+
+The aggregate skips ordinary files and invalid records. A named check rejects an absent or invalid plan. Checking leaves the filesystem unchanged. Estimates assume a new VDI per plan and exclude ISO files, host overhead and other workloads. The guest cannot inspect host capacity, reserve resources or start a VM. Check actual host limits before [importing a plan](#guest-vm-plans).
 
 ### Guest VM plans
 

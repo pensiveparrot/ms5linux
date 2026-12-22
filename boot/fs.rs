@@ -369,16 +369,23 @@ impl Root {
             (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak".split(|&c| c == b' ')),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update".split(|&c| c == b' '),
+                b"list space show plan create update budget".split(|&c| c == b' '),
             ),
-            (b"vm", b"show" | b"update" | b"plan", Some(prefix)) => shared_next(
-                prefix,
-                self.current
-                    .files
-                    .iter()
-                    .filter(|f| profile::is_plan(unpack(&f.text)))
-                    .map(|f| unpack(&f.name)),
-            ),
+            (b"vm", b"show" | b"update" | b"plan" | b"budget", Some(args)) => {
+                let prefix = if first == b"budget" {
+                    args.splitn(4, |&b| b == b' ').nth(3)?
+                } else {
+                    args
+                };
+                shared_next(
+                    prefix,
+                    self.current
+                        .files
+                        .iter()
+                        .filter(|f| profile::is_plan(unpack(&f.text)))
+                        .map(|f| unpack(&f.name)),
+                )
+            }
             (b"previous" | b"restore", prefix, None) if self.has_previous => {
                 shared_next(prefix, self.previous.files.iter().map(|f| unpack(&f.name)))
             }

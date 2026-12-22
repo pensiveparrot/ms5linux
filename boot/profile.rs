@@ -3,9 +3,10 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
+const BUDGET_USAGE: &[u8] = b"usage: vm budget VCPUS RAM_MiB VDI_MiB [NAME]\r\n";
 
 fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
-    if bytes.first() == Some(&b'0') {
+    if bytes.is_empty() || (bytes.len() > 1 && bytes.first() == Some(&b'0')) {
         return None;
     }
     let mut n = 0u32;
@@ -20,6 +21,8 @@ fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
 
 struct Plan<'a> {
     data: &'a [u8],
+    cpus: u32,
+    ram: u32,
     capacity: u32,
     allocated: u32,
     installer: bool,
@@ -27,8 +30,8 @@ struct Plan<'a> {
 
 fn settings(data: &[u8]) -> Option<Plan<'_>> {
     let mut words = data.split(|&b| b == b' ');
-    number(words.next()?, 1, 256)?;
-    number(words.next()?, 512, 1048576)?;
+    let cpus = number(words.next()?, 1, 256)?;
+    let ram = number(words.next()?, 512, 1048576)?;
     let kind = words.next()?;
     let size = number(words.next()?, 1, 262144)?;
     if words.next().is_some() {
@@ -42,6 +45,8 @@ fn settings(data: &[u8]) -> Option<Plan<'_>> {
     };
     Some(Plan {
         data,
+        cpus,
+        ram,
         capacity: size,
         allocated,
         installer: kind == b"install",
@@ -56,16 +61,63 @@ pub(super) fn is_plan(record: &[u8]) -> bool {
     decode(record).is_some()
 }
 
-fn estimate(count: u32, capacity: u32, allocated: u32) {
-    // Each VDI needs a 2 MiB header and map. At most 32 plans of 262144 MiB.
-    let metadata = count.saturating_mul(2);
-    print(b"VDI estimate (MiB) virtual=");
-    decimal(capacity);
-    print(b" initial=");
-    decimal(metadata.saturating_add(allocated));
-    print(b" maximum=");
-    decimal(metadata.saturating_add(capacity));
-    print(b"\r\n");
+#[derive(Default)]
+struct Resources {
+    count: u32,
+    cpus: u32,
+    ram: u32,
+    capacity: u32,
+    initial: u32,
+    maximum: u32,
+}
+
+impl Resources {
+    fn add(&mut self, plan: &Plan) {
+        // At most 32 plans, each with 2 MiB of VDI header and map.
+        self.count = self.count.saturating_add(1);
+        self.cpus = self.cpus.saturating_add(plan.cpus);
+        self.ram = self.ram.saturating_add(plan.ram);
+        self.capacity = self.capacity.saturating_add(plan.capacity);
+        self.initial = self
+            .initial
+            .saturating_add(plan.allocated)
+            .saturating_add(2);
+        self.maximum = self.maximum.saturating_add(plan.capacity).saturating_add(2);
+    }
+
+    fn estimate(&self) {
+        print(b"VDI estimate (MiB) virtual=");
+        decimal(self.capacity);
+        print(b" initial=");
+        decimal(self.initial);
+        print(b" maximum=");
+        decimal(self.maximum);
+        print(b"\r\n");
+    }
+
+    fn report(&self, cpus: u32, ram: u32, disk: u32) {
+        print(b"Budget comparison only. Valid plans=");
+        decimal(self.count);
+        print(b"\r\n");
+        for (label, required, available) in [
+            (&b"vCPU"[..], self.cpus, cpus),
+            (b"RAM MiB", self.ram, ram),
+            (b"Initial VDI MiB", self.initial, disk),
+            (b"Maximum VDI MiB", self.maximum, disk),
+        ] {
+            print(label);
+            print(b" required=");
+            decimal(required);
+            if required > available {
+                print(b" shortfall=");
+                decimal(required.saturating_sub(available));
+            } else {
+                print(b" remaining=");
+                decimal(available.saturating_sub(required));
+            }
+            print(b"\r\n");
+        }
+    }
 }
 
 fn display(name: &[u8], plan: &Plan) {
@@ -78,29 +130,66 @@ fn display(name: &[u8], plan: &Plan) {
         b" boot=disk"
     });
     print(b" UEFI AHCI network=off shares=off\r\n");
-    estimate(1, plan.capacity, plan.allocated);
+    let mut resources = Resources::default();
+    resources.add(plan);
+    resources.estimate();
 }
 
 impl Root {
+    fn totals(&self, list: bool) -> Resources {
+        let mut total = Resources::default();
+        for file in &self.current.files {
+            if let Some(plan) = decode(unpack(&file.text)) {
+                if list {
+                    display(unpack(&file.name), &plan);
+                }
+                total.add(&plan);
+            }
+        }
+        total
+    }
+
+    fn budget(&self, args: &[u8]) {
+        let mut words = args.split(|&b| b == b' ');
+        let mut limits = [0; 3];
+        for value in &mut limits {
+            let Some(n) = words.next().and_then(|s| number(s, 0, u32::MAX)) else {
+                return print(BUDGET_USAGE);
+            };
+            *value = n;
+        }
+        let total = if let Some(name) = words.next() {
+            if !valid_name(name) || words.next().is_some() {
+                return print(BUDGET_USAGE);
+            }
+            let Some(file) = self.read(name) else {
+                return print(b"error: absent\r\n");
+            };
+            let Some(plan) = decode(file) else {
+                return print(b"error: invalid VM profile\r\n");
+            };
+            let mut total = Resources::default();
+            total.add(&plan);
+            total
+        } else {
+            self.totals(false)
+        };
+        let [cpus, ram, disk] = limits;
+        total.report(cpus, ram, disk);
+    }
+
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
+        if let Some(args) = line.strip_prefix(b"vm budget ") {
+            return self.budget(args);
+        }
         if line == b"vm list" || line == b"vm space" {
-            let (mut count, mut capacity, mut allocated) = (0u32, 0u32, 0u32);
-            for file in &self.current.files {
-                if let Some(plan) = decode(unpack(&file.text)) {
-                    if line == b"vm list" {
-                        display(unpack(&file.name), &plan);
-                    }
-                    count = count.saturating_add(1);
-                    capacity = capacity.saturating_add(plan.capacity);
-                    allocated = allocated.saturating_add(plan.allocated);
-                }
-            }
+            let total = self.totals(line == b"vm list");
             if line == b"vm space" {
                 print(b"Valid saved plans=");
-                decimal(count);
+                decimal(total.count);
                 print(b" (host free space unknown)\r\n");
-                estimate(count, capacity, allocated);
+                total.estimate();
             }
             return;
         }
@@ -109,6 +198,7 @@ impl Root {
         let name = parts.next().unwrap_or_default();
         let data = parts.next();
         if !valid_name(name) {
+            print(BUDGET_USAGE);
             return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
         }
         match (op, data) {
