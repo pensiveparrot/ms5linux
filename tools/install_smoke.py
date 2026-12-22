@@ -1,5 +1,6 @@
 """Exercise the installer only on newly created disposable VDIs."""
 import argparse
+from functools import partial
 from hashlib import sha256
 from struct import iter_unpack
 from pathlib import Path
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 from build import compile_efi, toolchain
 from live_iso import iso
-from prepare_target import prepare
+from prepare_target import inspect_target, prepare
 from smoke import OUT, boot, vbox
 from machine_smoke import exercise as installed, preset, run_manager
 import vdi
@@ -22,7 +23,7 @@ TEARS = {"payload": (2048, 256), "backup": ((64 << 21)-1, 32),
          "primary": (1, 32), "mbr": (0, 456)}
 
 
-def exercise(conn, log, phase, label, vm):
+def exercise(conn, log, phase, label, vm, *, review=None):
     conn.settimeout(25)
 
     def receive(end):
@@ -49,6 +50,12 @@ def exercise(conn, log, phase, label, vm):
     prompt = receive(b"Esc cancels.\r\n")
     if b"Target 64 GiB ID " + label not in prompt:
         raise RuntimeError(repr(prompt[-400:]))
+    if review is not None:
+        summary = (f"Already matched: {review['matched_nonzero']}\r\n"
+                   f"Still to write: {review['missing_nonzero']}\r\n"
+                   "Final write: replace preparation marker with MBR\r\n").encode()
+        if summary not in prompt:
+            raise RuntimeError(f"installer review disagrees with offline inspection: {prompt[-500:]!r}")
     if phase in ("install-cancel", "install-wrong-id"):
         wrong = (b"1" if label.startswith(b"0") else b"0") + label[1:]
         conn.sendall(b"\x1b" if phase == "install-cancel" else b"ERASE " + wrong + b"\r")
@@ -118,8 +125,9 @@ def run(export=None, *, sectors_only=False):
             return medium
 
         def setup(phase, target, other, medium=optical, expected_id=label, ram_mib=4096):
+            runner = partial(exercise, review=inspect_target(target))
             try:
-                boot(target, phase, expected_id, exercise, optical=medium, control=other,
+                boot(target, phase, expected_id, runner, optical=medium, control=other,
                      ram_mib=ram_mib)
             finally:
                 vbox("closemedium", "dvd", medium, check=False)

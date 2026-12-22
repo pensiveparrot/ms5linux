@@ -77,6 +77,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Install a fixed GPT layout from a separate offline EFI installer onto a newly provisioned 64 GiB VDI. Require target ID confirmation, reject conflicts and boot twice without the ISO.
 - [x] Interrupt after the payload flush, resume with the original marker and verify every allocated block against the plan. Compare a marked second disk before and after.
 - [x] Boot a separate recovery ISO with a disposable 64 GiB clone. Inspect either valid filesystem generation in RAM, fall back to the backup GPT and reject ambiguous sources. Verify guest edits are volatile.
+- [x] Show matched and pending nonzero sectors before installer confirmation. Bind approval to the exact pending plan records and verify counts across interrupted VirtualBox installs.
 - [ ] Add general disk identification and selection, partition planning, account setup and a recovery entry. Qualify unmarked blank disks, occupied and encrypted volumes, swapped devices and ambiguous hardware.
 - [x] Resume a matching interrupted installation on a separately identified dynamic VDI. Reopen the profile, confirm the new ID, verify the source digest and cold boot the clone twice without the ISO.
 - [x] Inspect both MS5FS002 snapshots offline and restore either valid generation to a fresh bootable VDI. Rehearse recovery from the backup GPT with damaged boot and application sectors and verify source preservation.

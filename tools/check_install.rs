@@ -113,10 +113,35 @@ pub unsafe extern "win64" fn check() -> u32 {
         label: [b'a'; 16],
         checksum: [0; 4],
     };
-    let writes = PLAN
-        .chunks_exact(520)
-        .filter(|r| r[8..].iter().any(|&b| b != 0))
-        .count();
+    let mut writes = 0usize;
+    let mut expected_tears = 0usize;
+    for record in PLAN.chunks_exact(520) {
+        let mut changed = record.iter().skip(8).filter(|&&b| b != 0);
+        if changed.next().is_some() {
+            writes = writes.saturating_add(1);
+            if changed.next().is_some() {
+                expected_tears = expected_tears.saturating_add(1);
+            }
+        }
+    }
+    let Some(blank) = target.apply(None) else { return 7 };
+    if blank.matched != 0 || blank.missing as usize != writes.saturating_sub(1) || OPERATIONS != 0 {
+        return 8;
+    }
+    // Swap two nonzero sectors with equal totals before confirming.
+    let (Some(first), Some(second)) = (index(2), index(2048)) else { return 9 };
+    if first >= COUNT || second >= COUNT {
+        return 9;
+    }
+    STORED[first] = true;
+    let Some(prior) = target.apply(None) else { return 10 };
+    STORED[first] = false;
+    STORED[second] = true;
+    let Some(changed) = target.apply(None) else { return 11 };
+    if prior.matched != 1 || prior.missing != changed.missing || prior == changed
+        || target.apply(Some(&prior)).is_some() || OPERATIONS != 0 {
+        return 12;
+    }
     let mut tears = 0;
     for fail in 1..=writes + 4 {
         for failure in [Failure::Missing, Failure::Persisted, Failure::CacheLost,
@@ -127,7 +152,7 @@ pub unsafe extern "win64" fn check() -> u32 {
             OPERATIONS = 0;
             FAIL = fail;
             FAILURE = failure;
-            if target.apply(true).is_some() || OPERATIONS != fail {
+            if target.apply(Some(&blank)).is_some() || OPERATIONS != fail {
                 return 1;
             }
             FAIL = 0;
@@ -144,31 +169,33 @@ pub unsafe extern "win64" fn check() -> u32 {
             DURABLE = STORED;
             if let Some(_) = TORN {
                 tears += 1;
-                if target.apply(false).is_some() || OPERATIONS != fail {
+                if target.apply(None).is_some() || OPERATIONS != fail {
                     return 5;
                 }
                 continue;
             }
             if STORED[LAST] {
                 // An acknowledged or unacknowledged MBR consumes the marker.
-                if !complete() || target.apply(false).is_some() {
+                if !complete() || target.apply(None).is_some() {
                     return 2;
                 }
-            } else if target.apply(false).is_none() || target.apply(true).is_none() || !complete() {
-                return 3;
+            } else {
+                let Some(resume) = target.apply(None) else { return 3 };
+                if resume.matched.saturating_add(resume.missing) as usize != writes.saturating_sub(1)
+                    || target.apply(Some(&resume)).is_none() || !complete() {
+                    return 3;
+                }
             }
         }
     }
-    let expected_tears = PLAN.chunks_exact(520)
-        .filter(|r| r[8..].iter().filter(|&&b| b != 0).take(2).count() == 2)
-        .count();
     if tears == 0 || tears != expected_tears {
         return 6;
     }
     TORN = None;
     STORED[LAST] = false;
+    let Some(final_review) = target.apply(None) else { return 13 };
     CHANGED = true;
-    if target.apply(true).is_some() || STORED[LAST] {
+    if target.apply(Some(&final_review)).is_some() || STORED[LAST] {
         return 4;
     }
     0

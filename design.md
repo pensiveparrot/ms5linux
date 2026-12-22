@@ -84,6 +84,10 @@ The shell compares file records by name across the two tables, so moving a recor
 
 Live and recovery shells start with history disabled, even if the recovery loader used both mount buffers. The first RAM edit replaces every spare file record with the selected session contents. This prevents an unselected disk snapshot from appearing in shell history.
 
+### Experimental installer confirmation
+
+The EFI installer uses one bit per embedded plan record to remember which nonzero sectors are still empty. It checks expected zero sectors too, but excludes them and the separately validated sector-zero marker from the displayed counts. After confirmation, rediscovery must identify the same prepared target and a second read-only pass must reproduce the entire bitmap. The write pass checks the reviewed state of each record before skipping or writing it. This bounds review memory by plan length and preserves the payload, backup GPT, primary GPT and protective MBR flush order. Firmware does not provide an exclusive disk lock here. Concurrent changes during writing can still interrupt installation.
+
 ## Virtual Machine Manager
 
 ### Offline VM resource comparison

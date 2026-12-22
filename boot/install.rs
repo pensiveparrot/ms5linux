@@ -51,6 +51,15 @@ struct Target {
     checksum: [u8; 4],
 }
 
+#[cfg(installer)]
+#[derive(PartialEq)]
+struct Review {
+    matched: u32,
+    missing: u32,
+    // One bit per plan record. Equal totals can describe different writes.
+    pending: [u8; (PLAN.len() / 520).div_ceil(8)],
+}
+
 impl Target {
     unsafe fn read(&self, lba: u64) -> Option<[u8; 512]> {
         let buf = addr_of_mut!(BUFFER.0);
@@ -87,8 +96,14 @@ impl Target {
 
     // Each pass accepts only empty sectors or exact data from this build.
     #[cfg(installer)]
-    unsafe fn apply(&self, write: bool) -> Option<()> {
-        for record in PLAN.chunks_exact(520) {
+    unsafe fn apply(&self, approved: Option<&Review>) -> Option<Review> {
+        let write = approved.is_some();
+        let mut review = Review {
+            matched: 0,
+            missing: 0,
+            pending: [0; (PLAN.len() / 520).div_ceil(8)],
+        };
+        for (index, record) in PLAN.chunks_exact(520).enumerate() {
             let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
             let expected = record.get(8..)?;
             // The last three records publish backup GPT, primary GPT and MBR.
@@ -121,12 +136,24 @@ impl Target {
             }
             let current = self.read(lba)?;
             if lba != 0 {
-                if current == expected {
+                let missing = current != expected;
+                let mask = 1u8 << (index % 8);
+                if let Some(prior) = approved {
+                    if (prior.pending.get(index / 8)? & mask != 0) != missing {
+                        return None;
+                    }
+                }
+                if !missing {
+                    if expected.iter().any(|&b| b != 0) {
+                        review.matched = review.matched.checked_add(1)?;
+                    }
                     continue;
                 }
                 if current.iter().any(|&b| b != 0) {
                     return None;
                 }
+                review.missing = review.missing.checked_add(1)?;
+                *review.pending.get_mut(index / 8)? |= mask;
             } else if !current.starts_with(b"MS5NEW01")
                 || current[8..24] != self.label
                 || current[24..28] != self.checksum
@@ -168,7 +195,7 @@ impl Target {
             crate::serial::print(b"CUT installer mbr flushed\r\n");
             crate::halt()
         }
-        Some(())
+        Some(review)
     }
 }
 
@@ -261,8 +288,7 @@ unsafe fn keypress(system: &System) -> Option<u8> {
     }
 }
 
-#[cfg(recovery)]
-unsafe fn generation(system: &System, mut value: u32) {
+unsafe fn show_number(system: &System, mut value: u32) {
     let mut digits = [0u8; 10];
     let mut start = digits.len();
     for digit in digits.iter_mut().rev() {
@@ -308,10 +334,10 @@ pub unsafe fn recover(system: &System, bs: &Services) {
         |offset| target.read(198656u64.checked_add(offset)?),
         |latest, previous| {
             show(system, b"1 Latest generation ");
-            generation(system, latest);
+            show_number(system, latest);
             if let Some(version) = previous {
                 show(system, b"2 Previous generation ");
-                generation(system, version);
+                show_number(system, version);
             }
             show(system, b"Choose a listed number. Esc cancels.\r\n");
             match keypress(system) {
@@ -359,10 +385,15 @@ pub unsafe fn run(system: &System, bs: &Services) -> ! {
         show(system, b"STOP no unique prepared 64 GiB disk\r\n");
         crate::halt()
     };
-    if target.apply(false).is_none() {
+    let Some(review) = target.apply(None) else {
         show(system, b"STOP conflicting target data\r\n");
         crate::halt()
-    }
+    };
+    show(system, b"Nonzero plan sectors excluding MBR\r\nAlready matched: ");
+    show_number(system, review.matched);
+    show(system, b"Still to write: ");
+    show_number(system, review.missing);
+    show(system, b"Final write: replace preparation marker with MBR\r\n");
     show(system, b"Target 64 GiB ID ");
     show(system, &target.label);
     show(
@@ -375,9 +406,9 @@ pub unsafe fn run(system: &System, bs: &Services) -> ! {
     );
     if !confirm(system, &target.label) {
         show(system, b"\r\nMS5 installation cancelled\r\n");
-    } else if discover(bs, &checksum).as_ref() != Some(&target) || target.apply(false).is_none() {
+    } else if discover(bs, &checksum).as_ref() != Some(&target) || target.apply(None).as_ref() != Some(&review) {
         show(system, b"\r\nSTOP target changed\r\n");
-    } else if target.apply(true).is_none() {
+    } else if target.apply(Some(&review)).is_none() {
         show(
             system,
             b"\r\nSTOP write or verification failed. Preserve disk for inspection.\r\n",
