@@ -11,17 +11,26 @@ from build import OUT
 import vdi
 
 
-def prepare(path):
+def verified_plan(iso_digest):
     hashes = json.loads((OUT/"manifest.json").read_text())["sha256"]
     plan = (OUT/"installer/plan.bin").read_bytes()
-    optical = (OUT/"ms5linux-installer-x86_64.iso").read_bytes()
     if (sha256(plan).hexdigest() != hashes["build/installer/plan.bin"]
-            or sha256(optical).hexdigest() != hashes["build/ms5linux-installer-x86_64.iso"]):
+            or iso_digest != hashes["build/ms5linux-installer-x86_64.iso"]):
         raise ValueError("rebuild the installer before preparing a target")
+    return plan
+
+
+def provision(path, plan):
     label = uuid4().hex[:16]
     marker = b"MS5NEW01" + label.encode() + pack("<I", crc32(plan))
     block = marker.ljust(vdi.BLOCK, b"\0")
-    vdi.publish(path, 65536, [0], lambda _: block)
+    image = vdi.publish(path, 65536, [0], lambda _: block)
+    return image, label
+
+
+def prepare(path):
+    optical = (OUT/"ms5linux-installer-x86_64.iso").read_bytes()
+    _, label = provision(path, verified_plan(sha256(optical).hexdigest()))
     return label
 
 

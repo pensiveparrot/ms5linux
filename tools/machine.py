@@ -1,7 +1,7 @@
 """Manage stopped ms5linux machine profiles offline. VM execution is unavailable."""
 import argparse
 from contextlib import contextmanager, ExitStack
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,9 @@ from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 import vdi
+from build import OUT
+from prepare_target import provision, verified_plan
+from rescue import inspect_snapshots
 
 DEFAULT = Path.home() / ".ms5linux" / "machines"
 DEVICES = dict(firmware="x86_64-uefi", storage="ahci", video_mib=128,
@@ -110,13 +113,16 @@ def registry(root):
         yield doc
 
 
-def save(root, doc, new_disk=None):
+def save(root, doc, new_disk=None, builder=None):
     with TemporaryDirectory(dir=root) as folder:
         if new_disk is not None:
             image_path = Path(folder)/"new.vdi"
             target = Path(new_disk["path"])
-            image = vdi.create(image_path, new_disk["capacity_bytes"] // vdi.BLOCK,
-                               fixed=new_disk["format"] == "fixed")
+            if builder is None:
+                image = vdi.create(image_path, new_disk["capacity_bytes"] // vdi.BLOCK,
+                                   fixed=new_disk["format"] == "fixed")
+            else:
+                image = builder(image_path, new_disk)
             new_disk["uuid"] = str(image.disk_id)
         stage = Path(folder)/"machines.json"
         with stage.open("x", encoding="utf8") as stream:
@@ -133,14 +139,24 @@ def save(root, doc, new_disk=None):
             raise
 
 
-def disk_info(stack, path):
+def disk_info(stack, path, expected=None):
     stream = stack.enter_context(vdi.locked(path))
-    return dict(path=str(path.absolute()), **vdi.parse(stream).info())
+    image = vdi.parse(stream)
+    info = dict(path=str(path.absolute()), **image.info())
+    if expected and "target_id" in expected:
+        sector = image.read(stream, 0)[:512]
+        digest = sha256(sector).hexdigest()
+        if digest == expected.get("marker_sha256") and sector[8:24].decode("ascii") == expected["target_id"]:
+            info.update(target_id=expected["target_id"], marker_sha256=digest,
+                        mbr_sha256=expected.get("mbr_sha256"))
+        elif digest != expected.get("mbr_sha256"):
+            raise ValueError("installer target marker changed, inspect the disk")
+    return info
 
 
 def verify_media(item, stack, *, verify_iso=True):
     if item["disk"]:
-        current = disk_info(stack, Path(item["disk"]["path"]))
+        current = disk_info(stack, Path(item["disk"]["path"]), item["disk"])
         for key in ("uuid", "capacity_bytes", "format"):
             if current[key] != item["disk"][key]:
                 raise ValueError("disk identity or geometry changed, review attachment")
@@ -155,6 +171,41 @@ def find(machines, selector):
     if len(matches) != 1:
         raise ValueError("select one registered machine by name or ID")
     return matches[0]
+
+
+def preset_disk(args, item, stack):
+    """Plan under the registry lock. Keep source handles open through staged publication."""
+    if args.iso or args.boot_first == "disk":
+        raise ValueError("the ms5linux preset selects its own ISO and boots it first")
+    kind = "installer" if args.install_ms5 else "recovery"
+    item["iso"] = optical(OUT/f"ms5linux-{kind}-x86_64.iso")
+    if args.install_ms5:
+        plan = verified_plan(item["iso"]["sha256"])
+
+        def build_target(path, disk):
+            image, label = provision(path, plan)
+            marker = vdi.read_sector(path, 0)
+            # The plan publishes the protective MBR over the marker last.
+            disk.update(target_id=label, marker_sha256=sha256(marker).hexdigest(),
+                        mbr_sha256=sha256(plan[-512:]).hexdigest())
+            return image
+
+        return 1, build_target, None
+
+    hashes = json.loads((OUT/"manifest.json").read_text())["sha256"]
+    if item["iso"]["sha256"] != hashes["build/ms5linux-recovery-x86_64.iso"]:
+        raise ValueError("rebuild the recovery ISO before cloning")
+    stream = stack.enter_context(vdi.locked(args.recover_from))
+    source = vdi.parse(stream)
+    if len(source.slots) != 65536:
+        raise ValueError("recovery requires a 64 GiB installed disk")
+    source_report, _, _ = inspect_snapshots(stream, source)
+    mapped = [i for i, slot in enumerate(source.slots) if slot < vdi.FREE-1]
+
+    def build_clone(path, _disk):
+        return vdi.publish(path, len(source.slots), mapped, lambda i: source.read(stream, i))
+
+    return len(mapped), build_clone, source_report
 
 
 def run(args):
@@ -206,6 +257,8 @@ def run(args):
                    for other in machines.values() if other["id"] != item["id"]):
                 raise ValueError("disk already attached, detach or clone it first")
         new_disk = creating and not args.disk
+        builder = None
+        source_report = None
         if new_disk:
             fixed = args.fixed_mib is not None
             size = args.fixed_mib if fixed else args.size_mib
@@ -215,6 +268,8 @@ def run(args):
                 raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
             target = root/(item["id"]+".vdi")
             allocated = size if fixed else 0
+            if args.install_ms5 or args.recover_from:
+                allocated, builder, source_report = preset_disk(args, item, stack)
             required = vdi.DATA + allocated*vdi.BLOCK
             if disk_usage(root).free < required:
                 raise ValueError(f"free at least {required // vdi.BLOCK} MiB for this disk")
@@ -229,9 +284,12 @@ def run(args):
             order.sort(key=lambda k: k != first)
         item["boot_order"] = order
         if args.review:
-            return dict(saved=False, machine=item)
+            review = dict(saved=False, machine=item)
+            if source_report is not None:
+                review["clone_source"] = source_report
+            return review
         machines[item["id"]] = item
-        save(root, doc, item["disk"] if new_disk else None)
+        save(root, doc, item["disk"] if new_disk else None, builder)
         return item
 
 
@@ -259,6 +317,10 @@ def parser():
         optical = sub.add_mutually_exclusive_group()
         optical.add_argument("--iso", type=Path, help="attach read-only ISO 9660 media")
         if action == "create":
+            disk.add_argument("--install-ms5", action="store_true",
+                              help="prepare a 64 GiB target and attach the built installer ISO")
+            disk.add_argument("--recover-from", type=Path,
+                              help="clone an installed 64 GiB VDI and attach the built recovery ISO")
             disk.add_argument("--size-mib", type=int, help="new dynamic disk, default 65536")
             disk.add_argument("--fixed-mib", type=int, help="write a fully allocated disk of this size")
             sub.set_defaults(detach_disk=False, eject=False)
@@ -272,5 +334,5 @@ if __name__ == "__main__":
     cli = parser()
     try:
         print(json.dumps(run(cli.parse_args()), indent=2))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, KeyError) as error:
         cli.error(str(error))

@@ -10,7 +10,7 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **Offline disk editor.** [Create, inspect, validate and clone standalone VDIs](BOOT.md#offline-disk-editor) on the development host using Python. Fixed and dynamic disks work without a running hypervisor. [Read, write and recover individual sectors](BOOT.md#journaled-sector-writes) on a stopped test disk. The guest manager and desktop remain planned.
 
-**Machine profiles.** [Create and review stopped machines](BOOT.md#offline-machine-profiles) with persistent CPU, RAM, disk, read-only ISO and boot settings. The host-side CLI checks resources and media. Native execution remains open.
+**Machine profiles.** [Create and review stopped machines](BOOT.md#offline-machine-profiles) with persistent CPU, RAM, disk, read-only ISO and boot settings. The host-side CLI checks resources and media. Its [installation and recovery presets](BOOT.md#installation-and-recovery-presets) prepare a new installer target or an independent recovery clone. Native execution remains open.
 
 - [OS requirements](requirements.md) list proposed hardware profiles and acceptance criteria.
 - [System design](design.md) explains boot, storage, application execution and the preinstalled Virtual Machine Manager.

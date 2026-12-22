@@ -51,41 +51,47 @@ def layout(blocks):
     return disk
 
 
+def inspect_snapshots(stream, image, generation=None):
+    """Validate the already locked image without reopening it by path."""
+    blocks = len(image.slots)
+    disk = layout(blocks)
+    # Require a complete known header and partition array on at least
+    # one side. Never follow offsets or load code from the damaged disk.
+    first = image.read(stream, 0)
+    if first.startswith(b"MS5NEW01"):
+        raise ValueError("unfinished installation, use the matching installer")
+    primary = first[512:34*512] == disk.blocks[0][512:34*512]
+    backup = image.read(stream, blocks-1)[-33*512:] == disk.blocks[blocks-1][-33*512:]
+    if not primary and not backup:
+        raise ValueError("neither GPT copy matches the supported layout")
+    block, offset = divmod((ESP+LENGTH)*512, BLOCK)
+    root = image.read(stream, block)[offset:offset+2*SNAPSHOT]
+    copies = (root[:SNAPSHOT], root[SNAPSHOT:])
+    snapshots = [decode(raw) for raw in copies]
+    valid = {item[0]: item[1] for item in snapshots if item is not None}
+    if not valid:
+        raise ValueError("neither MS5FS002 snapshot is valid")
+    if all(snapshots) and len(valid) == 1 and copies[0] != copies[1]:
+        raise ValueError("conflicting snapshots with the same generation")
+    selected = max(valid) if generation is None else generation
+    if selected not in valid:
+        raise ValueError("requested generation unavailable")
+    files = valid[selected]
+    report = dict(source_uuid=str(image.disk_id), capacity_mib=blocks,
+                  primary_gpt=primary, backup_gpt=backup,
+                  snapshots=[dict(generation=s[0], files=len(s[1])) if s else None
+                             for s in snapshots], selected=selected)
+    return report, disk, files
+
+
 def rescue(source, target=None, generation=None):
     with locked(source) as stream:
         image = parse(stream)
-        blocks = len(image.slots)
-        disk = layout(blocks)
-        # Require a complete known header and partition array on at least
-        # one side. Never follow offsets or load code from the damaged disk.
-        first = image.read(stream, 0)
-        if first.startswith(b"MS5NEW01"):
-            raise ValueError("unfinished installation, use the matching installer")
-        primary = first[512:34*512] == disk.blocks[0][512:34*512]
-        backup = image.read(stream, blocks-1)[-33*512:] == disk.blocks[blocks-1][-33*512:]
-        if not primary and not backup:
-            raise ValueError("neither GPT copy matches the supported layout")
-        block, offset = divmod((ESP+LENGTH)*512, BLOCK)
-        root = image.read(stream, block)[offset:offset+2*SNAPSHOT]
-        copies = (root[:SNAPSHOT], root[SNAPSHOT:])
-        snapshots = [decode(raw) for raw in copies]
-        valid = {item[0]: item[1] for item in snapshots if item is not None}
-        if not valid:
-            raise ValueError("neither MS5FS002 snapshot is valid")
-        if all(snapshots) and len(valid) == 1 and copies[0] != copies[1]:
-            raise ValueError("conflicting snapshots with the same generation")
-        selected = max(valid) if generation is None else generation
-        if selected not in valid:
-            raise ValueError("requested generation unavailable")
-        files = valid[selected]
-        report = dict(source_uuid=str(image.disk_id), capacity_mib=blocks,
-                      primary_gpt=primary, backup_gpt=backup,
-                      snapshots=[dict(generation=s[0], files=len(s[1])) if s else None
-                                 for s in snapshots], selected=selected)
+        report, disk, files = inspect_snapshots(stream, image, generation)
         if target is not None:
             # Start a new history, including when the old counter is exhausted.
             disk.put(ESP+LENGTH, snapshot_v2(files.items())*2)
-            result = publish(target, blocks, disk.blocks, disk.blocks.__getitem__)
+            result = publish(target, len(image.slots), disk.blocks, disk.blocks.__getitem__)
             report["restored_uuid"] = str(result.disk_id)
         return report
 

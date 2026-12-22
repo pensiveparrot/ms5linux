@@ -48,6 +48,7 @@ def evidence_files():
     yield OUT/"install.png"
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
+    yield OUT/"preset.log"
     for phase in ("install", "seed", "latest", "previous", "media"):
         yield OUT/f"rescue-{phase}.log"
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
@@ -130,6 +131,11 @@ def package():
                 raise ValueError(f"missing or mismatched installer target: {phase}")
             disk_id = match[1]
 
+    preset = re.fullmatch(rb"Installed target ([0-9a-f]{16}) disk [0-9a-f-]{36}\r?\n"
+                          rb"Verified two independent recovery clones at [0-9]+ MiB",
+                          files["build/preset.log"].strip())
+    if not preset or b"ERASE " + preset[1] not in files["build/rescue-install.log"]:
+        raise ValueError("missing or mismatched installer preset")
     versions = re.findall(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/rescue-seed.log"])
     if (len(versions) != 2 or versions[0] == versions[1]
             or b"MS5 installation verified" not in files["build/rescue-install.log"]

@@ -46,6 +46,74 @@ class Profiles(unittest.TestCase):
         self.assertFalse(checked["execution_available"])
         self.assertEqual(checked["machine"], created)
 
+    def test_install_preset_lifecycle(self):
+        plan = self.call("create", "Install", "--install-ms5", "--review")["machine"]
+        self.assertEqual(plan["disk"]["file_bytes"], vdi.DATA + vdi.BLOCK)
+        self.assertEqual(plan["boot_order"], ["iso", "disk"])
+        self.assertEqual(self.call("list"), [])
+        self.assertEqual(list(self.root.glob("*.vdi")), [])
+        profile = self.call("create", "Install", "--install-ms5")
+        disk = Path(profile["disk"]["path"])
+        marker = vdi.read_sector(disk, 0)
+        self.assertEqual(marker[:24], b"MS5NEW01"+profile["disk"]["target_id"].encode())
+        self.assertEqual(profile, self.call("check", "Install")["machine"])
+        vdi.write_sector(disk, 0, marker[:-1]+b"x")
+        with self.assertRaisesRegex(ValueError, "marker changed"):
+            self.call("check", "Install")
+        vdi.write_sector(disk, 0, (machine.OUT/"installer/plan.bin").read_bytes()[-512:])
+        installed = self.call("configure", "Install", "--eject")
+        self.assertNotIn("target_id", installed["disk"])
+        self.assertEqual(installed["boot_order"], ["disk"])
+        self.assertEqual(installed["disk"]["uuid"], profile["disk"]["uuid"])
+
+    def test_recovery_preset_copies_only_to_new_disk(self):
+        from rescue import layout
+        source = self.base/"installed.vdi"
+        disk = layout(65536)
+        disk.put(1, bytes(512))
+        disk.put(100*2048, b"outside the filesystem")
+        original = vdi.publish(source, 65536, disk.blocks, disk.blocks.__getitem__)
+        before = source.read_bytes()
+        args = ("create", "Rescue", "--recover-from", source)
+        plan = self.call(*args, "--review")
+        self.assertFalse(plan["clone_source"]["primary_gpt"])
+        self.assertTrue(plan["clone_source"]["backup_gpt"])
+        self.assertEqual(plan["clone_source"]["source_uuid"], str(original.disk_id))
+        self.assertEqual(plan["machine"]["disk"]["file_bytes"], len(before))
+        self.assertEqual(self.call("list"), [])
+        self.assertEqual(list(self.root.glob("*.vdi")), [])
+        with vdi.locked(source), self.assertRaises(OSError):
+            self.call(*args)
+        with patch("machine.os.replace", side_effect=OSError("failure")), self.assertRaises(OSError):
+            self.call(*args)
+        self.assertEqual(list(self.root.glob("*.vdi")), [])
+        profile = self.call(*args)
+        self.assertEqual(self.call("check", "Rescue")["machine"], profile)
+        self.assertNotEqual(profile["disk"]["uuid"], str(original.disk_id))
+        self.assertEqual(profile["boot_order"], ["iso", "disk"])
+        copy = Path(profile["disk"]["path"])
+        self.assertFalse(copy.samefile(source))
+        self.assertEqual(vdi.read_sector(copy, 100*2048), vdi.read_sector(source, 100*2048))
+        vdi.write_sector(copy, 100*2048, bytes(512))
+        self.assertEqual(before, source.read_bytes())
+
+    def test_preset_refusal(self):
+        for args in (("--install-ms5", "--iso", self.iso),
+                     ("--install-ms5", "--boot-first", "disk"),
+                     ("--recover-from", self.disk)):
+            with self.assertRaises(ValueError):
+                self.call("create", "Bad", *args)
+        with patch("machine.disk_usage") as usage:
+            usage.return_value.free = vdi.DATA
+            with self.assertRaisesRegex(ValueError, "free at least 3 MiB"):
+                self.call("create", "Bad", "--install-ms5")
+        with patch("machine.optical", return_value={"sha256": "0"*64}):
+            for args in (("--install-ms5",), ("--recover-from", self.disk)):
+                with self.assertRaisesRegex(ValueError, "rebuild"):
+                    self.call("create", "Bad", *args)
+        self.assertEqual(self.call("list"), [])
+        self.assertEqual(list(self.root.glob("*.vdi")), [])
+
     def test_fixed_disk_and_space_check(self):
         with patch("machine.disk_usage") as usage:
             usage.return_value.free = vdi.DATA

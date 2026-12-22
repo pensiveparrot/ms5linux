@@ -117,6 +117,37 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
+### Installation and recovery presets
+
+Run tools/build.py first and use a trusted local build. For a disposable installation, the following preset checks the installer ISO and plan against the build manifest. It stages a new dynamic 64 GiB VDI with one allocated block and a preparation marker. Initial host usage is 3 MiB. Review creates no target ID. Creation prints the actual ID in disk.target_id.
+
+~~~powershell
+python tools/machine.py create Work --install-ms5 --review
+python tools/machine.py create Work --install-ms5
+python tools/machine.py check Work
+~~~
+
+To boot on the external VirtualBox test host, use the saved CPU and RAM values. Attach disk.path at SATA port zero and iso.path at port one and follow the [installer confirmation procedure](#experimental-installer-iso). Compare the displayed ID with the saved target ID. Power off and remove the DVD from VirtualBox after installation. Close the external VM before changing the profile.
+
+~~~powershell
+python tools/machine.py configure Work --eject
+python tools/machine.py check Work
+~~~
+
+The check command reads sector zero. A pending preset accepts the original marker or the exact final protective MBR from its installation plan. Other contents stop verification. This checks the publication step only. Ejecting after successful installation saves the disk-only boot order and clears the consumed target ID. The show command displays the last saved metadata without checking media.
+
+To inspect an installed 64 GiB disk, power off the source VM and make a backup. Replace the example source path with the installed disk.path. The manager validates the snapshots and offers a disposable clone for the [recovery ISO](#recovery-iso).
+
+~~~powershell
+python tools/machine.py create Inspect --recover-from build/test-target.vdi --review
+python tools/machine.py create Inspect --recover-from build/test-target.vdi
+python tools/machine.py check Inspect
+~~~
+
+Review shows the source UUID, GPT status, generations and expected clone allocation. Creation locks the source for reading, copies every mapped block to an independent dynamic VDI and verifies the copy before publishing the profile. Only attach the new Inspect disk.path to the recovery VM. The original stays detached. Each preset selects its own read-only ISO and puts it first. Neither accepts a custom ISO, a second disk option or disk-first boot at creation. Use the ordinary create command for custom media.
+
+### Custom media
+
 The next example attaches the experimental live ISO. The manager reads the primary descriptor signature and stores the ISO path and SHA-256 digest. This checks media identity only. The separate VirtualBox test verifies booting the generated live image.
 
 ~~~powershell
@@ -131,7 +162,7 @@ The manager accepts 1 through the host's logical CPU count and at least 512 MiB 
 
 A registry lock serializes updates. The tool stages and flushes new files, publishes a new disk before replacing the registry and preserves existing media on cancellation or failure. A process interruption between publications can leave an unattached VDI. Inspect it before reuse. Detaching, ejecting and unregistering never delete media. A missing disk can be disassociated by unregistering its profile. Registry updates rewrite the machine list. Optical verification reads the entire ISO. Physical host restart and power-loss durability remain unqualified.
 
-The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency.
+The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The latest preset drill used 2048 MiB.
 
 ## Offline disk editor
 

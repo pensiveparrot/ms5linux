@@ -1,11 +1,15 @@
 """Rehearse offline recovery on a freshly installed disposable guest."""
+import argparse
+import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from build import ESP, LENGTH, OUT, ROOT_SECTORS
 from install_smoke import digest, exercise as install
-from prepare_target import prepare
+import machine
 from rescue import rescue
 from smoke import boot, vbox, wait_poweroff
 from vdi import clone, write_sector
@@ -98,12 +102,27 @@ def recovery(conn, log, phase, token, vm):
     wait_poweroff(vm)
 
 
-def check_recovery(source, restored, tokens):
-    optical = OUT/"ms5linux-recovery-x86_64.iso"
+def manager(root, *args):
+    command = [sys.executable, machine.__file__, "--root", root, *args]
+    return json.loads(subprocess.check_output(command, timeout=30))
+
+
+def preset(root, name, *args):
+    created = manager(root, "create", name, *args)
+    checked = manager(root, "check", created["id"])["machine"]
+    if checked != created or checked["boot_order"] != ["iso", "disk"]:
+        raise RuntimeError("preset did not survive a new manager process")
+    return checked
+
+
+def check_recovery(source, restored, tokens, ram_mib):
+    profile = preset(source.parent, "Restored", "--recover-from", restored, "--ram-mib", str(ram_mib))
+    optical = Path(profile["iso"]["path"])
     original = digest(optical)
     saved = digest(source)
-    test = source.with_name("recovery-test.vdi")
-    clone(restored, test)
+    test = Path(profile["disk"]["path"])
+    if test.samefile(restored):
+        raise RuntimeError("recovery attached the original")
     control = source.with_name("second.vdi")
 
     def check(action, token=b""):
@@ -111,6 +130,7 @@ def check_recovery(source, restored, tokens):
         other = digest(control) if action == "ambiguous" else None
         try:
             boot(test, "recovery-"+action, token, recovery, optical=optical,
+                 ram_mib=profile["ram_mib"], cpus=profile["cpus"],
                  control=control if action == "ambiguous" else None)
         finally:
             vbox("closemedium", "dvd", optical, check=False)
@@ -124,8 +144,10 @@ def check_recovery(source, restored, tokens):
     # VirtualBox EFI repairs a damaged primary header before booting the
     # DVD when the protective MBR is intact. Exercise fallback on a clone
     # missing both sectors so firmware leaves the backup GPT alone.
-    test = source.with_name("damaged.vdi")
-    clone(source, test)
+    profile = preset(source.parent, "Damaged", "--recover-from", source, "--ram-mib", str(ram_mib))
+    test = Path(profile["disk"]["path"])
+    if test.samefile(source) or Path(profile["iso"]["path"]) != optical:
+        raise RuntimeError("unexpected recovery media")
     write_sector(test, 0, bytes(512))
     clone(test, control)
     check("latest", tokens[1])
@@ -142,16 +164,29 @@ def check_recovery(source, restored, tokens):
                                           encoding="ascii")
 
 
-def run():
+def run(ram_mib=4096):
     with TemporaryDirectory(dir=OUT) as directory:
-        source = Path(directory)/"source.vdi"
-        optical = OUT/"ms5linux-installer-x86_64.iso"
+        root = Path(directory)
+        profile = preset(root, "Install", "--install-ms5", "--ram-mib", str(ram_mib))
+        source = Path(profile["disk"]["path"])
+        optical = Path(profile["iso"]["path"])
+        label = profile["disk"]["target_id"]
         tokens = [uuid4().hex.encode() for _ in range(2)]
         try:
-            boot(source, "rescue-install", prepare(source).encode(), install, optical=optical)
-            boot(source, "rescue-seed", tokens, exercise)
+            boot(source, "rescue-install", label.encode(), install, optical=optical,
+                 ram_mib=profile["ram_mib"], cpus=profile["cpus"])
         finally:
             vbox("closemedium", "dvd", optical, check=False)
+            vbox("closemedium", "disk", source, check=False)
+        manager(root, "configure", profile["id"], "--eject")
+        installed = manager(root, "check", profile["id"])["machine"]
+        if (installed["boot_order"] != ["disk"] or "target_id" in installed["disk"]
+                or installed["disk"]["uuid"] != profile["disk"]["uuid"]):
+            raise RuntimeError("unexpected installed profile")
+        try:
+            boot(source, "rescue-seed", tokens, exercise,
+                 ram_mib=installed["ram_mib"], cpus=installed["cpus"])
+        finally:
             vbox("closemedium", "disk", source, check=False)
         # Remove the primary GPT header, EFI boot sector and calculator header.
         for lba in (1, ESP, ESP+LENGTH+ROOT_SECTORS):
@@ -164,13 +199,17 @@ def run():
                     or result["selected"] != (generation or 2) or digest(source) != before):
                 raise RuntimeError("wrong recovery state")
             try:
-                boot(target, "rescue-"+phase, [token], exercise)
+                boot(target, "rescue-"+phase, [token], exercise, ram_mib=ram_mib)
             finally:
                 vbox("closemedium", "disk", target, check=False)
         (OUT/"rescue-media.log").write_text(f"Unchanged source VDI SHA256 {before}\n", encoding="ascii")
         print("PASS recovered both generations from backup GPT without changing source")
-        check_recovery(source, Path(directory)/"latest.vdi", tokens)
+        check_recovery(source, Path(directory)/"latest.vdi", tokens, ram_mib)
+        (OUT/"preset.log").write_text(f"Installed target {label} disk {installed['disk']['uuid']}\n"
+                                      f"Verified two independent recovery clones at {ram_mib} MiB\n", encoding="ascii")
 
 
 if __name__ == "__main__":
-    run()
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--ram-mib", type=int, default=4096)
+    run(cli.parse_args().ram_mib)
