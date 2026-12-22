@@ -248,21 +248,27 @@ class Store:
         return Message(row["origin"], row["destination"],
                        replace(frame, hops=frame.hops-1, lifetime=remaining))
 
+    def _scheduled(self, destination, limit, now):
+        """Yield the first due fragment per message in priority order under the write lock."""
+        cursor = self.db.execute("SELECT priority FROM rotation WHERE destination=?", (destination,)).fetchone()
+        last = cursor[0] if cursor else -1
+        return self.db.execute("""SELECT m.*, f.data, f.attempts FROM messages m JOIN frames f
+                ON f.rowid=(SELECT rowid FROM frames WHERE origin=m.origin AND mid=m.mid
+                            ORDER BY retry_at, idx LIMIT 1)
+                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
+                  AND (m.origin=? OR ?) AND destination=? AND largest<=?
+                ORDER BY (priority - ? + 255) % 256, retry_at, m.rowid""",
+                (now + SECOND, now, self.node, self.relay, destination, limit, last))
+
     def next_outgoing(self, destination, limit=1024):
         """Reserve one due frame for a reachable destination, rotating priority classes."""
         handle(destination)
         check_length(0, limit)
-        with self.transaction() as db:
+        with self.transaction():
             now = self._tick()
-            cursor = db.execute("SELECT priority FROM rotation WHERE destination=?", (destination,)).fetchone()
-            last = cursor[0] if cursor else -1
             if self._offline():
                 return None
-            row = db.execute("""SELECT * FROM messages m JOIN frames f USING(origin,mid)
-                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
-                  AND (origin=? OR ?) AND destination=? AND largest<=?
-                ORDER BY (priority - ? + 255) % 256, retry_at, m.rowid, idx LIMIT 1""",
-                (now + SECOND, now, self.node, self.relay, destination, limit, last)).fetchone()
+            row = self._scheduled(destination, limit, now).fetchone()
             return self._reserve(row, decode(row["data"], limit), now) if row else None
 
     def outgoing(self, origin, mid, limit=1024, *, index=None):

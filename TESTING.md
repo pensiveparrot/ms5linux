@@ -20,6 +20,12 @@ The same suite checks [retry scheduling](MS5P.md#retry-scheduling-in-the-host-si
 
 For [fragment recovery](MS5P.md#resuming-a-fragmented-message), send a three-frame object out of order and withhold the middle frame. Restart the relay and require exactly one missing index, no custody notice and no outgoing work. Retry that index, resume delivery to the recipient and drop its first receipt. Reopen the inbox, retry another index and verify a single ordered object. Test independent retry deadlines, conflicting duplicates, quota pressure, cancellation, clock changes and the 256 KiB maximum. Abort the final inbox update and verify that both the last fragment and the receipt remain absent. Migrate version 1 and 2 queues, checking that version 2 retains its retry window and offline mode.
 
+## MS5P route checks
+
+Run `python tools/test_ms5p_routes.py -v` for the [synthetic route suite](MS5P.md#simulated-route-selection). Check direct preference and stable ranking with shuffled candidates. Reject unverified, revoked, expired, over-budget and cyclic paths. Exercise the phone consent and metering gates independently. Require unavailable phone service and isolated cable to return `no_path` without reserving a frame. Check the entire fragment set against the payload and hop limits.
+
+Simulate A through B and C to D. Restart B during a partition, reconnect, lose the first recipient receipt and retry. Require one inbox copy and keep A at `relayed` until D's receipt returns through both relays. Repeat with a partition exceeding the message lifetime. This suite supplies contact metrics and verified identities as test inputs. Physical carrier tests remain open.
+
 ## Deliverables
 
 For the [experimental live ISO](BOOT.md#live-iso), run `python tools/test_build.py` after building. Check the El Torito checksum and EFI platform, volume length in both byte orders, FAT mirrors and boot file cluster chain. Compare the extracted EFI file with the live build and the embedded program records with the VDI. Run `python tools/live_smoke.py` to boot from optical media without a disk, then with a marked disposable 64 GiB dynamic control VDI. Each boot must start with an empty RAM session, run all four programs, retain the marker after a shell fault and power off through ACPI. Verify both media hashes after closing the VM. This covers live boot only. Physical host qualification remains open.

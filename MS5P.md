@@ -106,6 +106,16 @@ Both scheduled and explicitly selected transmissions commit a retry deadline bef
 
 The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, automatic missing-index exchange, physical storage failure and actual modem or cable operation still need qualification.
 
+### Simulated route selection
+
+Run `python tools/test_ms5p_routes.py -v` for the [host route selector](tools/ms5p_routes.py). The harness supplies up to 64 candidate routes per decision. Each path lists the next peer through the destination and excludes the local node. The harness also supplies the first link type, availability, verification status, expiry on the local monotonic clock, and path metrics. The model performs no discovery, calls, billing or network I/O.
+
+Call `dispatch(store, destination, routes, policy)` to consider one due fragment. The selector rejects unavailable, expired, unverified or revoked paths, repeated nodes and returns to the local node or message origin. These checks cannot detect every loop across changing advertisements. By default the policy permits only free, unmetered direct routes. A relay path requires explicit permission. A simulated phone link additionally requires consent for the exact next peer. The cost ceiling applies per attempt in synthetic units. It provides no cumulative spending control.
+
+For each scheduled message, prefer an eligible direct path. Then rank by lower cost, unmetered service, higher historical delivery percentage, lower queue delay and fewer hops. Resolve remaining ties deterministically. Require every fragment to fit the advertised payload and hop limits, including fragments waiting for retry. Keep an oversized message queued for a compatible path until expiry. The selector never splits protected data. A relay can hold a message during a partition without a known outgoing path.
+
+The result includes the selected route and frame on `reserved`. This commits the retry deadline without claiming transmission or custody. Other results explain a block such as `offline`, `no_path`, `dial_consent_required`, `payload_limit` or `hop_limit`. A blocked message consumes no attempt and does not prevent other eligible messages from using a contact. The harness remains responsible for passing the frame to the selected peer and returning any verified notices.
+
 ## Operating limits and verification
 
 Bound peer tables, advertisements, incomplete messages, retry traffic, disk use and per-origin rates. Apply fair scheduling across priority classes. Show relay costs, link health and pending bytes. Provide a global offline switch and deletion controls. Explain that relays can observe timing and some routing metadata. Do not present this service as guaranteed emergency communication.
