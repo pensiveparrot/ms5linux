@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import machine
+from rescue import verify_system
 import smoke
 import vdi
 
@@ -214,10 +215,14 @@ def run():
             smoke.vbox("closemedium", "dvd", optical, check=False)
             smoke.vbox("closemedium", "disk", target, check=False)
         verify_disk(target)
+        baseline = verify_system(target)
         manager("configure", "Lab", "--eject")
         marker = uuid4().hex.encode()
         for phase in ("import-write", "import-restart"):
             boot("Lab", profile["disk"], phase, marker)
+        if verify_system(target) != baseline:
+            raise RuntimeError("installed system changed after guest file writes")
+        print("PASS installed boot and application regions after persistent guest edits")
         if digest(Path(fixed["path"])) != saved:
             raise RuntimeError("import changed the source guest")
         (smoke.OUT/"import-media.log").write_text(

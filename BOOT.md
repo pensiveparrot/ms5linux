@@ -132,6 +132,18 @@ Recovery requires one fixed-media whole disk of exactly 64 GiB with 512-byte sec
 
 The selected copy starts a new RAM history. After firmware exit the recovery kernel uses the live backend and five embedded applications. No AHCI driver is active in this session. This is a file inspection tool for the experimental layout. It provides no authentication, device repair, export from RAM or system package rollback.
 
+## Offline system verification
+
+Close the VM and disk editors. Use a trusted local build from the same revision as the standard 128 MiB developer disk or 64 GiB installation. For example, check the developer VDI or substitute the path of an installed VDI.
+
+~~~powershell
+python tools/rescue.py build/ms5linux-x86_64.vdi --verify-system
+~~~
+
+The verifier locks the VDI for read-only inspection and checks its layout against the local EFI and program bundle after matching their hashes to the build manifest. It compares the protective MBR, both GPT copies, the entire 96 MiB EFI partition including unused sectors, and all five built-in program records. Success returns the disk UUID and a SHA-256 digest, starting LBA and sector count for each region. The evidence ZIP contains the developer image report at `build/system-inventory.json`.
+
+A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
+
 ## Offline file recovery
 
 Use a trusted local build to recover text files from a powered-off standalone 128 MiB developer VDI or a 64 GiB installed VDI. Keep the original and a separate backup. Close VirtualBox and other editors. Inspect first. Substitute your own paths and choose an unused output name.

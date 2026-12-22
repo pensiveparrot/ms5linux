@@ -7,8 +7,10 @@ import re
 from struct import unpack_from
 from zlib import crc32
 
-from build import BLOCK, BLOCKS, Disk, ESP, LENGTH, OUT, SNAPSHOT, snapshot_v2
-from vdi import locked, parse, publish
+from build import BLOCK, BLOCKS, Disk, ESP, LENGTH, OUT, PROGRAMS, ROOT_SECTORS, SNAPSHOT, snapshot_v2
+from vdi import ZERO, locked, parse, publish
+
+APP_SECTORS = 17
 
 
 def decode(raw):
@@ -45,10 +47,58 @@ def layout(blocks):
             raise ValueError(f"changed recovery input: {name}")
         return data
 
+    programs = verified("live/programs.bin")
+    stride = APP_SECTORS * 512
+    if len(programs) != len(PROGRAMS)*stride:
+        raise ValueError("unexpected built-in program count")
+    for index, name in enumerate(PROGRAMS):
+        magic, stored = unpack_from("<8s4x16s", programs, index*stride)
+        if magic != b"MS5APP02" or stored != name.encode().ljust(16, b"\0"):
+            raise ValueError(f"unexpected built-in program record: {name}")
     disk = Disk(blocks)
-    disk.gpt(verified("live/programs.bin"))
+    disk.gpt(programs)
     disk.fat(verified("boot.efi"))
     return disk
+
+
+def system_regions(sectors):
+    """Immutable areas in the standard image. Never include the writable root."""
+    yield "protective-mbr", 0, 1
+    yield "primary-gpt", 1, 33
+    yield "efi-system-partition", ESP, LENGTH
+    start = ESP + LENGTH + ROOT_SECTORS
+    for index, name in enumerate(PROGRAMS):
+        yield f"apps/{name}", start + index*APP_SECTORS, APP_SECTORS
+    yield "backup-gpt", sectors-33, 33
+
+
+def verify_system(source):
+    """Check only system regions while holding the powered-off VDI exclusively."""
+    with locked(source) as stream:
+        return system_inventory(stream)
+
+
+def system_inventory(stream):
+    image = parse(stream)
+    reference = layout(len(image.slots))
+    regions = {}
+    for name, start, count in system_regions(reference.sectors):
+        digest = sha256()
+        lba = start
+        while lba < start + count:
+            block, offset = divmod(lba*512, BLOCK)
+            size = min(BLOCK-offset, (start+count-lba)*512)
+            actual = image.read(stream, block)[offset:offset+size]
+            expected = reference.blocks.get(block, ZERO)[offset:offset+size]
+            if actual != expected:
+                first = next(i for i in range(0, size, 512)
+                             if actual[i:i+512] != expected[i:i+512])
+                raise ValueError(f"system mismatch in {name} at LBA {lba + first//512}")
+            digest.update(actual)
+            lba += size//512
+        regions[name] = dict(start_lba=start, sectors=count, sha256=digest.hexdigest())
+    return dict(source_uuid=str(image.disk_id), capacity_mib=len(image.slots),
+                system_matches=True, regions=regions)
 
 
 def inspect_snapshots(stream, image, generation=None, *, allow_previous=False):
@@ -71,7 +121,7 @@ def inspect_snapshots(stream, image, generation=None, *, allow_previous=False):
     if allow_previous and not (primary or backup):
         # Only the app partition grew. Restore the old root into today's layout.
         legacy = Disk(blocks)
-        legacy.gpt(bytes(4 * 17 * 512))
+        legacy.gpt(bytes(4 * APP_SECTORS * 512))
         primary, backup = matches(legacy)
         previous = primary or backup
     if not primary and not backup:
@@ -113,10 +163,16 @@ def rescue(source, target=None, generation=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="powered-off source VDI")
-    parser.add_argument("--restore", type=Path, help="unused output path (default: inspect only)")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--restore", type=Path, help="unused output path (default: inspect only)")
+    actions.add_argument("--verify-system", action="store_true",
+                         help="compare GPT, boot partition and built-in programs to the local build")
     parser.add_argument("--generation", type=int, help="select a valid generation (default: newest)")
     args = parser.parse_args()
     try:
-        print(json.dumps(rescue(args.source, args.restore, args.generation), indent=2))
+        if args.verify_system and args.generation is not None:
+            parser.error("--generation selects guest files and cannot be used with --verify-system")
+        result = verify_system(args.source) if args.verify_system else rescue(args.source, args.restore, args.generation)
+        print(json.dumps(result, indent=2))
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

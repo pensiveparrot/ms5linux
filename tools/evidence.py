@@ -13,6 +13,7 @@ from extend import extend
 from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
 from reproduce import LOCK, portable_map, reproduce
+from rescue import system_inventory
 from smoke import MODES
 
 
@@ -103,6 +104,8 @@ def package():
         if name in files and sha256(files[name]).hexdigest() != expected:
             raise ValueError(f"archived output differs from clean rebuild: {name}")
     files["build/reproduction.json"] = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+    inventory = system_inventory(BytesIO(files["build/ms5linux-x86_64.vdi"]))
+    files["build/system-inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
     for name, data in files.items():
         if name.endswith((".log", ".png")):
             folder = OUT/"power" if name.startswith(("build/cut-", "build/check-")) else OUT

@@ -55,6 +55,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Add general disk identification and selection, partition planning, account setup and a recovery entry. Qualify unmarked blank disks, occupied and encrypted volumes, swapped devices and ambiguous hardware.
 - [x] Resume a matching interrupted installation on a separately identified dynamic VDI. Reopen the profile, confirm the new ID, verify the source digest and cold boot the clone twice without the ISO.
 - [x] Inspect both MS5FS002 snapshots offline and restore either valid generation to a fresh bootable VDI. Rehearse recovery from the backup GPT with damaged boot and application sectors and verify source preservation.
+- [x] Verify standard VDI system regions offline against the current build independently of writable guest files. Report per-region hashes and the first differing sector. Test fixed and dynamic images and an installed guest after cold restart.
 - [ ] Implement store verification, profile changes, generation rollback and interrupted-install recovery.
 - [x] Inject host block I/O errors at every planned write and flush. Reread the payload and both GPT headers before consuming the preparation marker.
 - [x] Cut VirtualBox power at all four installer flushes, detect a simulated missing EFI sector and verify recovery with an unchanged control VDI.

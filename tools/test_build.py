@@ -526,6 +526,70 @@ class Rescue(unittest.TestCase):
         disk.put(ESP+LENGTH, left+right)
         disk.write(self.source)
 
+    def test_system_inventory_excludes_root_and_unused_space(self):
+        from hashlib import sha256
+        from rescue import layout, verify_system
+        from vdi import write_sector
+        for size in (128, 65536):
+            with self.subTest(size=size):
+                layout(size).write(self.source)
+                report = verify_system(self.source)
+                self.assertEqual(report["capacity_mib"], size)
+                regions = report["regions"]
+                self.assertEqual(len(regions), 4 + len(PROGRAMS))
+                self.assertEqual(regions["backup-gpt"]["start_lba"], size*2048-33)
+                programs = (OUT/"live/programs.bin").read_bytes()
+                for i, name in enumerate(PROGRAMS):
+                    record = programs[i*8704:(i+1)*8704]
+                    self.assertEqual(regions[f"apps/{name}"]["sha256"], sha256(record).hexdigest())
+                write_sector(self.source, ESP+LENGTH, b"x"*512)
+                write_sector(self.source, 110*2048, b"z"*512)
+                before = self.source.read_bytes()
+                self.assertEqual(verify_system(self.source), report)
+                self.assertEqual(self.source.read_bytes(), before)
+
+    def test_system_inventory_matches_fixed_clone(self):
+        from rescue import layout, verify_system
+        from vdi import clone
+        layout(128).write(self.source)
+        clone(self.source, self.target, fixed=True)
+        source = verify_system(self.source)
+        fixed = verify_system(self.target)
+        self.assertNotEqual(source["source_uuid"], fixed["source_uuid"])
+        self.assertEqual(source["regions"], fixed["regions"])
+
+    def test_system_inventory_reports_first_changed_sector(self):
+        from rescue import layout, verify_system
+        from vdi import read_sector, write_sector
+        layout(128).write(self.source)
+        for region, lba in (("protective-mbr", 0), ("primary-gpt", 33),
+                            ("efi-system-partition", ESP + 32 + 3072 + 3),
+                            ("efi-system-partition", ESP + LENGTH - 1),
+                            ("apps/calc", ESP + LENGTH + 34),
+                            ("apps/ms5p", ESP + LENGTH + 34 + 5*17 - 1),
+                            ("backup-gpt", 128*2048 - 1)):
+            with self.subTest(region=region, lba=lba):
+                original = read_sector(self.source, lba)
+                damaged = original[:-1] + bytes([original[-1] ^ 1])
+                write_sector(self.source, lba, damaged)
+                with self.assertRaisesRegex(ValueError, f"{region} at LBA {lba}$"):
+                    verify_system(self.source)
+                self.assertEqual(read_sector(self.source, lba), damaged)
+                write_sector(self.source, lba, original)
+
+    def test_system_inventory_requires_exclusive_clean_source(self):
+        from rescue import layout, verify_system
+        from test_vdi import interrupt_write
+        from vdi import locked
+        layout(128).write(self.source)
+        with locked(self.source), self.assertRaises(OSError):
+            verify_system(self.source)
+        interrupt_write(self.source, 1)
+        before = self.source.read_bytes()
+        with self.assertRaisesRegex(ValueError, "journal"):
+            verify_system(self.source)
+        self.assertEqual(self.source.read_bytes(), before)
+
     def test_restore_previous_without_replacing_source(self):
         from rescue import rescue
         from vdi import locked
