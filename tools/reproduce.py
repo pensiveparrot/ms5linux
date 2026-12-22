@@ -8,15 +8,17 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from build import PROGRAMS, ROOT, toolchain
+from build import PROGRAMS, ROOT, toolchain, user_image
 
 LOCK = ROOT/"tools/build-lock.json"
+EFI_FOLDERS = ("", "live/", "installer/", "recovery/")
+USER_PROGRAMS = ("shell", *PROGRAMS)
 OUTPUTS = {
     "build/apps.idx", "build/live/programs.bin", "build/installer/plan.bin",
     "build/recovery/gpt.bin", "build/ms5linux-x86_64.vdi", "build/ms5linux-x86_64.iso",
     "build/ms5linux-installer-x86_64.iso", "build/ms5linux-recovery-x86_64.iso",
-    *(f"build/{name}.bin" for name in ("shell", *PROGRAMS)),
-    *(f"build/{folder}boot.{ext}" for folder in ("", "live/", "installer/", "recovery/")
+    *(f"build/{name}.bin" for name in USER_PROGRAMS),
+    *(f"build/{folder}boot.{ext}" for folder in EFI_FOLDERS
       for ext in ("obj", "efi")),
 }
 
@@ -65,6 +67,70 @@ def verify_tree(root, inputs, lock):
     return outputs
 
 
+def portable_map(path):
+    # LLD renders the zero timestamp in the host's local time zone.
+    lines = path.read_bytes().splitlines()
+    if (len(lines) < 3 or not lines[2].startswith(b" Timestamp is 00000000 (")
+            or not lines[2].endswith(b")")):
+        raise ValueError(f"unexpected link timestamp: {path.name}")
+    lines[2] = b" Timestamp is 00000000"
+    return b"\n".join(lines)
+
+
+def check_symbols(link_map, obj, entry):
+    """Require the pinned LLD public and static symbol inventory."""
+    sections = link_map.split(b"Lib:Object")
+    if len(sections) != 2:
+        raise ValueError(f"missing link inventory for {obj}")
+    found = False
+    for row in sections[1].splitlines():
+        fields = row.split()
+        if not fields or fields == [b"Static", b"symbols"] or fields[:3] == [b"entry", b"point", b"at"]:
+            continue
+        if len(fields) != 4:
+            raise ValueError(f"unexpected link map row for {obj}")
+        if fields[1] == b"__ImageBase" and fields[-1] == b"<linker-defined>":
+            continue
+        if fields[-1] != obj.encode():
+            raise ValueError(f"unexpected link input for {obj}: {fields[-1]!r}")
+        found |= fields[1] == entry.encode()
+    if not found:
+        raise ValueError(f"missing link entry {entry}")
+
+
+def link_inventory(root, linker=None):
+    """Recreate clean links from single objects and fingerprint local intermediates."""
+    result = {}
+    images = [*(f"{folder}boot.efi" for folder in EFI_FOLDERS),
+              *(f"{name}.exe" for name in USER_PROGRAMS)]
+    for name in images:
+        image = root/"build"/name
+        obj = image.with_suffix(".obj")
+        payload = image.read_bytes()
+        link_map = portable_map(image.with_suffix(".map"))
+        efi = image.suffix == ".efi"
+        entry = "efi_main" if efi else image.stem
+        check_symbols(link_map, obj.name, entry)
+        if not efi and user_image(payload) != image.with_suffix(".bin").read_bytes():
+            raise ValueError(f"packed program mismatch: {name}")
+        if linker is not None:
+            with TemporaryDirectory(prefix="ms5 link ") as folder:
+                dest = Path(folder)/image.name
+                flags = ["/subsystem:efi_application"] if efi else [
+                    "/fixed", "/base:0x100000000", "/subsystem:native"]
+                subprocess.run([linker, "-flavor", "link", f"/entry:{entry}", *flags,
+                                "/nodefaultlib", "/timestamp:0", f"/map:{dest.stem}.map",
+                                f"/out:{dest.name}", obj], cwd=folder, check=True)
+                if dest.read_bytes() != payload:
+                    raise ValueError(f"single-object relink mismatch: {name}")
+                if portable_map(dest.with_suffix(".map")) != link_map:
+                    raise ValueError(f"single-object link map mismatch: {name}")
+        result[f"build/{name}"] = dict(entry=entry, object=obj.name, object_sha256=digest(obj),
+                                       image_sha256=sha256(payload).hexdigest(),
+                                       map_sha256=sha256(link_map).hexdigest())
+    return result
+
+
 def reproduce(local=False):
     lock = check_tools()
     original = sources()
@@ -79,19 +145,21 @@ def reproduce(local=False):
         subprocess.run([sys.executable, "-ESsB", root/"tools/build.py"], cwd=root,
                        env=env, stdout=sys.stderr, check=True)
         outputs = verify_tree(root, normalized, lock)
+        links = link_inventory(root, toolchain()[1].resolve())
     if local:
         compare(outputs, verify_tree(ROOT, original, lock), "local outputs")
+        compare(links, link_inventory(ROOT), "local links")
     if original != sources() or lock != check_tools():
         raise ValueError("build inputs changed during verification")
-    return dict(format=1, tools=lock, inputs={k: sha256(v).hexdigest() for k, v in normalized.items()},
-                outputs=outputs)
+    return dict(format=2, tools=lock, inputs={k: sha256(v).hexdigest() for k, v in normalized.items()},
+                outputs=outputs, links=links)
 
 
 def compare_reports(reference, result):
     if (not isinstance(reference, dict) or reference.keys() != result.keys()
-            or type(reference["format"]) is not int or reference["format"] != 1):
+            or type(reference["format"]) is not int or reference["format"] != 2):
         raise ValueError("unsupported reproduction report")
-    for key in ("tools", "inputs", "outputs"):
+    for key in ("tools", "inputs", "outputs", "links"):
         compare(reference[key], result[key], key)
 
 

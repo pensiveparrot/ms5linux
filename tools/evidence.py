@@ -12,7 +12,7 @@ from build import OUT, ROOT
 from extend import extend
 from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
-from reproduce import LOCK, reproduce
+from reproduce import LOCK, portable_map, reproduce
 from smoke import MODES
 
 
@@ -93,6 +93,12 @@ def package():
     target = OUT/f"ms5linux-experimental-{rev[:7]}.zip"
     files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in evidence_files()}
     report = reproduce(local=True)
+    for name, link in report["links"].items():
+        path = (ROOT/name).with_suffix(".map")
+        data = portable_map(path)
+        if sha256(data).hexdigest() != link["map_sha256"]:
+            raise ValueError(f"link map changed during packaging: {name}")
+        files[path.relative_to(ROOT).as_posix()] = data
     for name, expected in report["outputs"].items():
         if name in files and sha256(files[name]).hexdigest() != expected:
             raise ValueError(f"archived output differs from clean rebuild: {name}")

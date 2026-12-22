@@ -6,7 +6,7 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **Guest MS5P inspector.** Use [`run ms5p NAME`](BOOT.md#inspect-an-ms5p-frame) to check one hex-encoded datagram or serial record in a text file. The native program reports frame type, fragment index and count, payload length, hops and lifetime. Networking and receipt authentication remain open.
 
-**Build verification.** [Rebuild unsigned images in a clean directory](BOOT.md#pinned-clean-rebuild) and compare the tool versions, source hashes and generated files with another build. Run `python tools/reproduce.py --local` after building.
+**Build verification.** [Rebuild unsigned images in a clean directory](BOOT.md#pinned-clean-rebuild) and compare the tool versions, source hashes, link maps and generated files with another build. The verifier relinks each of the ten standard guest executables from its expected object alone. Run `python tools/reproduce.py --local` after building.
 
 **[Live ISO](BOOT.md#live-iso).** Boot build/ms5linux-x86_64.iso in a disposable EFI64 VirtualBox machine without a hard disk. Try the shell and five native programs offline. Files disappear on restart.
 

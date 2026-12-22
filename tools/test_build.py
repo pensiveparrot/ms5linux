@@ -34,10 +34,10 @@ class Reproduction(unittest.TestCase):
     def test_reference_must_match_every_section(self):
         from copy import deepcopy
         from reproduce import compare_reports
-        report = dict(format=1, tools={"host": ["test"]}, inputs={"boot/test.rs": "a"},
-                      outputs={"build/test.iso": "b"})
+        report = dict(format=2, tools={"host": ["test"]}, inputs={"boot/test.rs": "a"},
+                      outputs={"build/test.iso": "b"}, links={"build/test.exe": {"entry": "test"}})
         compare_reports(deepcopy(report), report)
-        for section in ("tools", "inputs", "outputs"):
+        for section in ("tools", "inputs", "outputs", "links"):
             for change in ("added", "removed", "changed"):
                 reference = deepcopy(report)
                 entries = reference[section]
@@ -48,9 +48,47 @@ class Reproduction(unittest.TestCase):
                     entries["extra" if change == "added" else key] = "different"
                 with self.subTest(section=section, change=change), self.assertRaisesRegex(ValueError, section):
                     compare_reports(reference, report)
-        for invalid in (None, {}, dict(report, format=2), dict(report, format=True)):
+        for invalid in (None, {}, dict(report, format=1), dict(report, format=True)):
             with self.assertRaises(ValueError):
                 compare_reports(invalid, report)
+
+    def test_link_inputs_and_entries(self):
+        from reproduce import check_symbols, portable_map
+        original = portable_map(OUT/"shell.map")
+        check_symbols(original, "shell.obj", "shell")
+        with self.assertRaisesRegex(ValueError, "missing link entry"):
+            check_symbols(original, "shell.obj", "other")
+        with self.assertRaisesRegex(ValueError, "unexpected link input"):
+            check_symbols(portable_map(OUT/"negative.map"), "boot.obj", "efi_main")
+        # Replace only the last static symbol, leaving the public entry intact.
+        changed = b"extra.obj".join(original.rsplit(b"shell.obj", 1))
+        with self.assertRaisesRegex(ValueError, "unexpected link input"):
+            check_symbols(changed, "shell.obj", "shell")
+
+    def test_single_object_relink(self):
+        from unittest.mock import patch
+        import reproduce
+        with TemporaryDirectory() as folder, patch.object(reproduce, "EFI_FOLDERS", ()), \
+                patch.object(reproduce, "USER_PROGRAMS", ("calc",)):
+            root = Path(folder)
+            dest = root/"build"
+            dest.mkdir()
+            for ext in ("map", "obj", "exe", "bin"):
+                (dest/f"calc.{ext}").write_bytes((OUT/f"calc.{ext}").read_bytes())
+            linker = toolchain()[1].resolve()
+            reference = reproduce.link_inventory(root, linker)
+            path = dest/"calc.map"
+            lines = path.read_bytes().splitlines()
+            lines[2] = b" Timestamp is 00000000 (another local time)"
+            path.write_bytes(b"\r\n".join(lines) + b"\r\n")
+            self.assertEqual(reproduce.link_inventory(root, linker), reference)
+            for ext, error in (("bin", "packed program"), ("exe", "relink"), ("map", "link map")):
+                path = dest/f"calc.{ext}"
+                original = path.read_bytes()
+                with self.subTest(ext=ext), self.assertRaisesRegex(ValueError, error):
+                    path.write_bytes(original + b" " if ext != "map" else b"other" + original)
+                    reproduce.link_inventory(root, linker)
+                path.write_bytes(original)
 
     def test_verify_tree_rehashes_outputs_and_inputs(self):
         import json

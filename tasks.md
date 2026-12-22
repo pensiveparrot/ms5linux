@@ -8,6 +8,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Document the prototype x86-64 handoff, shell ABI, source layout and serial harness in [BOOT.md](BOOT.md).
 - [x] Build the experimental EFI image and standalone dynamic VDI writer.
 - [x] Pin the prototype Windows compiler, linker and Python binaries for [clean rebuilds](BOOT.md#pinned-clean-rebuild). Compare source and output inventories across temporary directories and include the report in local evidence. Verified on one host.
+- [x] Independently relink all ten standard guest executables on the pinned Windows host. Compare objects, executable bytes, packed programs and normalized maps. Include the maps in local evidence.
 - [ ] Compare unsigned payloads from two clean hosts.
 
 ## M1 · Persistent guest — OS-01
