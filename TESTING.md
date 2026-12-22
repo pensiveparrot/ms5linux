@@ -6,6 +6,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 Run `python tools/live_smoke.py` to check the startup menu, Tab completion of `menu` and all ten numeric commands with and without a control disk. In the packaged VM press F5, Right and Enter and check for `42`. Press F5, End and Esc and verify the preview disappears without changing the display. Type `pw`, press F5, then type `d` and Enter to verify the draft survives. Use `shutdown` to exit.
 
+Run `write note first` then `edit note`. Append ` version` and press Enter. Reopen it and press Esc after typing extra text. Check `cat note` returns `first version` and `previous note` returns `first`. On a disposable writable VDI repeat both reads after shutdown and a cold boot.
+
 Run `python tools/test_deploy.py` to check the portable DVD reference, EFI boot selection, image validation and preservation of existing settings. [Package the live build](BOOT.md#package-a-live-playtest) and compare the packaged ISO hash with `SHA256SUMS` and the build manifest. Copy the complete folder to a second path containing spaces before first registration. Open that copy in VirtualBox. Confirm SATA port 1 points to the copied ISO. Require no hard disk, network adapter or serial port.
 
 At the LIVE prompt use the keyboard to run the guide. Check the five programs, calculator result 42, note contents, RAM usage, text size changes and blank 8 MiB disk. Require `shutdown` to power off. Separately run `python tools/live_smoke.py` for the serial tests with and without a control disk. The portable profile does not open a serial connection.

@@ -99,6 +99,7 @@ Full commands work too.
     2
     help
     write note Hello from ms5linux
+    edit note
     cat note
     df
     display large
@@ -108,7 +109,11 @@ Full commands work too.
     vm media inspect 1
     shutdown
 
-Expect 42 from calc and your text back from cat. The VM tools manage
+At edit> use the arrows, Backspace and Delete to change your note.
+Press Enter to save or Esc to cancel. The editor accepts 1 to 112 bytes
+of text on one line. Use cat note to check your changes.
+
+Expect 42 from calc. The VM tools manage
 offline plans and RAM disks. They cannot start a nested OS yet.
 
 All guest changes disappear at shutdown. No hard disk or network is

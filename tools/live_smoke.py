@@ -149,6 +149,23 @@ def exercise(conn, log, phase, token, vm):
         (b"replace draft /aa/aaa/", b"saved in RAM only"),
         (b"cat draft", b"\r\naaaaaaa\r\n"),
         (b"rm draft", b"saved in RAM only"),
+        (b"edit memoir", b"error: absent"),
+        (b"write memoir caf\xc3\xa9", b"saved in RAM only"),
+        (b"ed\t mem\t\r\x1b[D!", b"saved in RAM only"),
+        (b"cat memoir", b"\r\ncaf!\xc3\xa9\r\n"),
+        (b"edit memoir\r\x10\t", b"unchanged"),
+        (b"previous memoir", b"\r\ncaf\xc3\xa9\r\n"),
+        (b"edit memoir\r\x15shutdown", b"saved in RAM only"),
+        (b"edit memoir\r!\x07", b"canceled"),
+        (b"edit memoir\r\x15", b"error: expected nonempty text"),
+        (b"cat memoir", b"\r\nshutdown\r\n"),
+        (b"edit memoir\r\x15" + b"x" * 112, b"saved in RAM only"),
+        (b"edit memoir\ry", b"error: line too long"),
+        (b"cat memoir", b"\r\n" + b"x" * 112 + b"\r\n"),
+        (b"append memoir z", b"saved in RAM only"),
+        (b"edit memoir", b"error: editor limit is 112 bytes"),
+        (b"cat memoir", b"\r\n" + b"x" * 112 + b"z\r\n"),
+        (b"rm memoir", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),
         (b"du", b"\r\n32 session\r\n32 bytes total\r\n"),
@@ -171,7 +188,8 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10\x10", b"calc 6 * 7\r\n42\r\n"),
         (b"irqs", b"sata=00000000"),
     ]:
-        conn.sendall(line+b"\r")
+        # Ctrl-G cancels the editor and returns directly to the shell.
+        conn.sendall(line if line.endswith(b"\x07") else line + b"\r")
         receive(prompt, expected)
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
     for line, expected in [

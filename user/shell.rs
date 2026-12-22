@@ -260,7 +260,7 @@ fn menu() {
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
         "  menu  Show shortcuts    help  Commands\r\n",
-        "  shutdown  Power off\r\n\r\n",
+        "  edit NAME  Edit file    shutdown  Exit\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
     }
@@ -315,12 +315,21 @@ pub extern "win64" fn shell() -> ! {
     let mut history = [[0u8; 112]; 8];
     let mut lengths = [0usize; 8];
     let mut head = 0usize;
-    loop {
-        print(b"ms5> ");
+    let mut document = [0u8; 128];
+    let mut pending = None;
+    'prompt: loop {
+        let editing = pending.is_some();
         let mut cursor = head;
         let mut line = [0u8; 112];
-        let mut n = 0;
-        let mut pos = 0usize;
+        let mut n = pending.take().unwrap_or(0);
+        if editing {
+            print(b"Enter saves, Esc or Ctrl-G cancels (112 bytes)\r\nedit> ");
+            line.copy_from_slice(&document[16..]);
+            forward(&line, 0, n);
+        } else {
+            print(b"ms5> ");
+        }
+        let mut pos = n;
         let mut unsupported = false;
         let mut overflow = false;
         let mut invalid = false;
@@ -341,6 +350,10 @@ pub extern "win64" fn shell() -> ! {
             if c == usize::MAX {
                 core::hint::spin_loop();
                 continue;
+            }
+            if editing && matches!(c, 7 | 27) {
+                print(b"\r\ncanceled\r\n");
+                continue 'prompt;
             }
             // Navigate the two-column menu only at an empty, valid prompt.
             // The preview never enters the editable line or history.
@@ -424,7 +437,7 @@ pub extern "win64" fn shell() -> ! {
                         active = next;
                     }
                 }
-                9 if n != 0 && pos == n && !invalid && !overflow => completing = true,
+                9 if !editing && n != 0 && pos == n && !invalid && !overflow => completing = true,
                 13 | 10 => {
                     forward(&line, pos, n);
                     break;
@@ -450,7 +463,7 @@ pub extern "win64" fn shell() -> ! {
                     n = 0;
                     pos = 0;
                 }
-                16 | 14 if !overflow && !invalid => {
+                16 | 14 if !editing && !overflow && !invalid => {
                     let next = if c == 16 {
                         let older = cursor.wrapping_sub(1) & 7;
                         if older == head || lengths[older] == 0 {
@@ -530,6 +543,11 @@ pub extern "win64" fn shell() -> ! {
             print(b"error: line too long\r\n");
             continue;
         }
+        if editing {
+            document[16..].copy_from_slice(&line);
+            call(25, document.as_mut_ptr() as usize, n);
+            continue;
+        }
         if n != 0 {
             history[head] = line;
             lengths[head] = n;
@@ -544,22 +562,32 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
+            [b'e', b'd', b'i', b't', b' ', name @ ..] if name.len() <= 16 => {
+                document[..16].fill(0);
+                for (out, byte) in document.iter_mut().zip(name) {
+                    *out = *byte;
+                }
+                let size = call(24, document.as_mut_ptr() as usize, 0);
+                if size <= 112 {
+                    pending = Some(size);
+                }
+            }
             b"help" => {
                 for chunk in concat!(
-                    "menu lists shortcuts. F5 or Ctrl-G opens the picker. Arrows select, Enter runs.\r\n",
-                    "Left/Right Home/End Delete edit the line. Ctrl-U clears it.\r\n",
-                    "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
-                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
+                    "menu or F5/Ctrl-G, arrows, Enter\r\n",
+                    "Left/Right Home/End Delete Ctrl-U clear\r\n",
+                    "Tab completes. History Up/Down or Ctrl-P/N\r\n",
+                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT edit NAME cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
                     "ls, previous, cat or sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head or tail [-n COUNT]\r\n",
                     "Filters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], final wc -l|-w|-c|-m\r\n",
-                    "Use sed s/old/new/ for the first literal match per row or append g for all.\r\n",
-                    "Use xargs cat, xargs sort or xargs du with up to 32 file names.\r\n",
+                    "sed s/old/new/[g]\r\n",
+                    "xargs cat|sort|du (32 names)\r\n",
                     "Fields: awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
-                    "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
+                    "paste -s [-d CHAR]  > NAME save  >> NAME append\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
-                    "display [normal|large|contrast|color|save|load]  Changing text size clears the console.\r\n",
+                    "display [normal|large|contrast|color|save|load]  Resizing clears screen.\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }
             }

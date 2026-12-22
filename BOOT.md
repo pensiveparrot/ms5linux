@@ -352,6 +352,12 @@ Positions start at 1. Use a single position, an inclusive range like `2-5`, a pr
 
 Each space separates fields by default. Use `-d` with one visible ASCII character to change the separator. Quotes have no special meaning. Character mode counts combining marks separately. This prototype reads one flat file and accepts one range per command.
 
+## Edit a note
+
+Create a file with `write note Hello`. Type `edit note` and press Enter to open its existing contents. The cursor starts at the end. Use Home, End, arrows, Delete and Backspace, or Ctrl-U to clear the line. Press Enter to save. Esc on the keyboard or Ctrl-G over serial cancels immediately. Use `cat note` to read the result. A changed save makes the old file available through `previous note` until the next filesystem change.
+
+The editor accepts a single nonempty line up to 112 UTF-8 bytes. Longer existing files remain intact. Invalid input, overflow and empty submissions return to the shell without saving. The live ISO loses changes at shutdown.
+
 ## Find and replace text in the shell
 
 Use `find TEXT` to list current files whose name or contents contain the exact text. Each matching name appears once. Matching is case-sensitive and preserves the original UTF-8 encoding. Use `grep NAME TEXT` to display a matching file.

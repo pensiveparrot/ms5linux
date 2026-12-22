@@ -364,7 +364,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu clear pwd ls df du stat write edit cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -435,7 +435,7 @@ impl Root {
                 shared_next(prefix, current)
             }
             (
-                b"cut" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
+                b"edit" | b"cut" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
                 | b"replace" | b"revert" | b"wc" | b"grep",
                 prefix,
                 None,
@@ -743,6 +743,42 @@ impl Root {
         }
         let target = slot.or_else(|| files.iter().position(|file| file.name[0] == 0));
         self.commit(target, name, record);
+    }
+
+    // A padded 16-byte filename followed by one shell line of literal text.
+    pub fn edit_record(&mut self, record: &mut [u8; 128], save: Option<usize>) -> usize {
+        self.review = None;
+        let (key, body) = record.split_at_mut(16);
+        let name = unpack(key);
+        if !valid_name(name) {
+            print(b"error: invalid name\r\n");
+            return usize::MAX;
+        }
+        let Some((index, file)) = self.current.files.iter().enumerate().find(|(_, f)| f.name == key)
+        else {
+            print(b"error: absent (use write NAME TEXT to create)\r\n");
+            return usize::MAX;
+        };
+        let old = unpack(&file.text);
+        if old.len() > body.len() {
+            print(b"error: editor limit is 112 bytes\r\n");
+            return usize::MAX;
+        }
+        if let Some(size) = save {
+            let Some(text) = body.get(..size).filter(|s| !s.is_empty() && crate::text::valid(s))
+            else {
+                print(b"error: expected nonempty text\r\n");
+                return usize::MAX;
+            };
+            if text == old {
+                print(b"unchanged\r\n");
+            } else {
+                self.commit(Some(index), name, text);
+            }
+            return size;
+        }
+        store(body, old);
+        old.len()
     }
 
     pub fn command(&mut self, line: &[u8]) {

@@ -22,6 +22,12 @@ Shell call 23 returns 1 for the live image and 0 for persistent boots. Only live
 
 The keyboard translates F5 to the same event as serial Ctrl-G. At an empty prompt the shell holds a selection in the five-row, two-column menu. Arrows wrap within a row or column. A digit selects its corresponding entry. Each preview uses the same command mapping as direct numeric input and fits on one large-text line. Enter submits the digit through the ordinary history and dispatch path. Cancel removes the preview without submitting a line. F2 composition retains priority over the picker.
 
+### Single-line file editor
+
+Shell calls 24 and 25 open and save an existing file using a 128-byte record entirely within the private stack page. The first 16 bytes hold the zero-padded name. The remaining 112 bytes hold UTF-8 text. Open returns its byte count. Save takes the new count, validates the text and uses the ordinary snapshot commit only for changed contents. Both operations invalidate pending filesystem previews.
+
+The shell reuses its line editor. Only the `edit NAME` command enters history. File contents bypass command dispatch, completion, menu selection and history recall.
+
 ### Shell completion
 
 Tab asks the kernel for the next byte shared by all matching names. The mounted program catalog, validated VM plans and selected file table supply the candidates. The kernel scans these bounded lists on demand and never writes into user memory. The shell reuses its character input and echo path until no extension remains. This costs one call per byte but avoids a second list of names in the shell.
