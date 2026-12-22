@@ -105,6 +105,8 @@ def run():
             raise RuntimeError("expected a detached fixed disk")
         manager("create", "Guest", "--disk-id", fixed["uuid"], "--ram-mib", "1024")
         first = uuid4().hex.encode()
+        variable = (str(uuid4()), "TestMarker")
+        manager("firmware", "Guest", *variable, "--set", first.decode())
         boot("Guest", fixed, "machine-write", first)
         saved = digest(Path(fixed["path"]))
         dynamic = manager("clone-disk", "--disk-id", fixed["uuid"], "--format", "dynamic")
@@ -112,15 +114,21 @@ def run():
                 or dynamic["file_bytes"] >= fixed["file_bytes"]):
             raise RuntimeError("expected an independent compact dynamic disk")
         manager("create", "Copy", "--disk-id", dynamic["uuid"], "--ram-mib", "1024")
+        if manager("firmware", "Copy")["variables"]:
+            raise RuntimeError("disk clone inherited source profile variables")
         second = uuid4().hex.encode()
+        manager("firmware", "Copy", *variable, "--set", second.decode())
         boot("Copy", dynamic, "clone-write", (first, second))
         boot("Copy", dynamic, "clone-restart", second)
         if digest(Path(fixed["path"])) != saved:
             raise RuntimeError("clone writes changed the fixed disk")
         boot("Guest", fixed, "machine-restart", first)
-        for name in ("Guest", "Copy"):
+        for name, expected in (("Guest", first), ("Copy", second)):
+            if manager("firmware", name, *variable)["value"] != expected.decode():
+                raise RuntimeError("profile variable changed across external boots")
             manager("configure", name, "--detach-disk")
             manager("unregister", name)
+        print("PASS independent host firmware variable stores across external boots")
         disks = manager("disks")
         if (manager("list") or digest(source) != original or any(d["attached_to"] for d in disks)
                 or {d["uuid"] for d in disks} != {fixed["uuid"], dynamic["uuid"]}):

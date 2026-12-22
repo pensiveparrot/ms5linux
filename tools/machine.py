@@ -11,6 +11,7 @@ import stat
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
+import firmware
 import managed
 import vdi
 from build import OUT
@@ -94,6 +95,7 @@ def registry(root):
             if doc["version"] != 1 or not isinstance(doc["machines"], dict):
                 raise ValueError("unsupported registry version or format")
             managed.validate(root, doc)
+            firmware.validate(doc)
             names, disks = set(), set()
             for key, item in doc["machines"].items():
                 if (str(UUID(key)) != key or item["id"] != key or item["devices"] != DEVICES
@@ -417,8 +419,14 @@ def run(args):
             item = find(machines, args.name)
             if action == "show":
                 return item
+            if action == "firmware":
+                result = firmware.access(doc, item["id"], args)
+                if args.value is not None or args.delete:
+                    save(root, doc)
+                return result
             if action == "unregister":
                 del machines[item["id"]]
+                doc.get("firmware", {}).pop(item["id"], None)
                 save(root, doc)
                 return dict(unregistered=item["id"], media_preserved=True)
             if action in ("check", "consume-boot"):
@@ -512,6 +520,13 @@ def parser():
     cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
+    variables = actions.add_parser("firmware", help="list or access a stopped profile's test variables")
+    variables.add_argument("name", help="machine name or ID")
+    variables.add_argument("vendor", nargs="?", help="vendor UUID")
+    variables.add_argument("variable", nargs="?", help="case-sensitive variable name")
+    change = variables.add_mutually_exclusive_group()
+    change.add_argument("--set", dest="value", help="store hexadecimal test bytes")
+    change.add_argument("--delete", action="store_true", help="forget this variable")
     incoming = actions.add_parser("import-profile", help="review a plan from a stopped ms5linux guest")
     incoming.add_argument("source", type=Path, help="standalone ms5linux VDI")
     incoming.add_argument("name", help="guest profile filename")

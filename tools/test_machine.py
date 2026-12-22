@@ -738,6 +738,78 @@ class Profiles(unittest.TestCase):
         self.assertEqual(list(self.root.glob("*.vdi")), [])
         self.assertEqual(before, self.disk.read_bytes())
 
+    def test_firmware_per_machine_and_vendor(self):
+        first = self.call("create", "Lab", "--disk", self.disk, "--iso", self.iso)
+        second = self.call("create", "Other", "--size-mib", "1")
+        vendor = "8b52bf56-0eee-4406-a9e6-fd6456bea623"
+        key = ("firmware", "Lab", vendor, "Test")
+        other = ("firmware", "Lab", second["id"], "Test")
+        before = self.disk.read_bytes()
+        self.call(*key, "--set", "AB00ff")
+        self.call(*other, "--set", "01")
+        self.assertEqual(self.call("firmware", "Other")["variables"], [])
+        with self.assertRaisesRegex(ValueError, "absent"):
+            self.call("firmware", "Other", vendor, "Test")
+        with self.assertRaisesRegex(ValueError, "absent"):
+            self.call("firmware", "Lab", vendor, "test")
+        self.call("configure", "Lab", "--boot-next", "disk")
+        self.call("consume-boot", "Lab")
+        self.assertEqual(self.call("firmware", first["id"], vendor.upper(), "Test")["value"], "ab00ff")
+        self.assertEqual(self.call("firmware", "Lab")["used_bytes"], 4)
+        for args in [("list",), ("check", "Lab"), ("show", "Lab"), ("firmware", "Lab")]:
+            self.assertNotIn('"ab00ff"', json.dumps(self.call(*args)))
+        self.assertTrue(self.call(*key, "--delete")["deleted"])
+        self.assertEqual(self.call(*other)["value"], "01")
+        self.call("unregister", "Lab")
+        self.call("create", "Lab", "--disk", self.disk)
+        self.assertEqual(self.call("firmware", "Lab")["variables"], [])
+        self.assertEqual(self.disk.read_bytes(), before)
+
+    def test_firmware_limits(self):
+        vendor = self.call("create", "Lab", "--disk", self.disk)["id"]
+        base = ("firmware", "Lab", vendor)
+        for name, data in [("A", ""), ("B", "1"), ("C", "ff 00"), ("D", "ff"*4097),
+                           ("X"*65, "00"), ("A:B", "00")]:
+            with self.assertRaises(ValueError):
+                self.call(*base, name, "--set", data)
+        with self.assertRaises(ValueError):
+            self.call("firmware", "Lab", "--delete")
+        for n in range(8):
+            self.call(*base, str(n), "--set", "55"*4096)
+        with self.assertRaisesRegex(ValueError, "quota"):
+            self.call(*base, "more", "--set", "00")
+        self.assertEqual(self.call("firmware", "Lab")["used_bytes"], 32768)
+        self.call(*base, "0", "--set", "aa")
+        with patch("firmware.MAX_VARIABLES", 8):
+            with self.assertRaisesRegex(ValueError, "count"):
+                self.call(*base, "more", "--set", "00")
+        self.call(*base, "1", "--delete")
+        self.assertEqual(self.call(*base, "more", "--set", "00")["used_bytes"], 6*4096+2)
+
+    def test_firmware_interrupted_update(self):
+        vendor = self.call("create", "Lab", "--disk", self.disk)["id"]
+        key = ("firmware", "Lab", vendor, "Marker")
+        self.call(*key, "--set", "01")
+        interrupt_manager(self.root, "before-final", *key, "--set", "02")
+        self.assertEqual(self.call(*key)["value"], "01")
+        interrupt_manager(self.root, "committed", *key, "--set", "02")
+        self.assertEqual(self.call(*key)["value"], "02")
+        with patch("machine.os.replace", side_effect=OSError("no space")), self.assertRaises(OSError):
+            self.call(*key, "--delete")
+        self.assertEqual(self.call(*key)["value"], "02")
+
+    def test_firmware_malformed_registry(self):
+        owner = self.call("create", "Lab", "--disk", self.disk)["id"]
+        path = self.root/"machines.json"
+        doc = json.loads(path.read_bytes())
+        for invalid in ([], {"unknown": {}}, {owner: []}, {owner: {owner+":a": "xyz"}}):
+            doc["firmware"] = invalid
+            path.write_text(json.dumps(doc), encoding="utf8")
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.call("unregister", "Lab")
+            self.assertEqual(path.read_bytes(), before)
+
     def test_one_time_boot_isolated_and_consumed_once(self):
         for name in ("Lab", "Other"):
             self.call("create", name, "--size-mib", "1", "--iso", self.iso, "--boot-first", "disk")

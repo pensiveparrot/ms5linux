@@ -153,6 +153,24 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
+### Profile firmware variables
+
+The host manager stores nonvolatile test data for each stopped machine in its private registry. Use a disposable profile and synthetic values. The example writes three bytes, lists metadata, reads the bytes and removes the entry.
+
+~~~powershell
+$vendor = "8b52bf56-0eee-4406-a9e6-fd6456bea623"
+python tools/machine.py firmware Lab $vendor TestMarker --set 0100ff
+python tools/machine.py firmware Lab
+python tools/machine.py firmware Lab $vendor TestMarker
+python tools/machine.py firmware Lab $vendor TestMarker --delete
+~~~
+
+Each key pairs a nonzero vendor UUID with a case-sensitive name of 1 to 64 ASCII letters, digits, dots, underscores or hyphens. Supply 1 to 4096 bytes as continuous hexadecimal pairs. A machine holds up to 64 entries and 32768 value bytes. Replacing an entry charges only the new length. Listing shows keys and sizes. A single-key read returns the value as lowercase hex.
+
+The optional registry field `firmware` indexes stores by machine UUID. Existing profiles start empty. Disk cloning, reattachment and reuse of a display name do not transfer values. Unregistering a profile discards its variables along with its settings and preserves media. Use the current manager for all edits. Older managers cannot maintain this field on unregister.
+
+The registry and command history can contain plaintext values. Use no secrets. This experiment covers backing storage only. It has no guest runtime interface, authenticated writes, boot policy effects or access to host or VirtualBox firmware.
+
 ### One-time boot selection
 
 To use an installer ISO once, start with a stopped profile that already has both media attached. The following commands keep the disk first in the saved boot order. The last command consumes the override and prints the plan for an external launcher. It does not start the machine.
