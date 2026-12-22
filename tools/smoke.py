@@ -253,6 +253,32 @@ def exercise(conn, log, phase, token, vm):
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         reference = capture("clear")
+        normal = f"display: {width}x{height} pixels, {cols}x{rows} cells".encode()
+        large = f"display: {width}x{height} pixels, {cols//2}x{rows//2} cells".encode()
+        command(b"display la\t", b"text: large, color\r\n" + large)
+        command(b"display invalid", b"usage: display [normal|large|contrast|color]")
+        command(b"display", b"text: large, color\r\n" + large)
+        sample = "Café  Αθήνα  한글".encode()
+        command(b"write keys " + sample, b"flushed")
+
+        def contrast_sample():
+            conn.sendall(b"clear\r")
+            receive(b"ms5> ", b"\x1b[2J\x1b[H")
+            command(b"cat keys", b"\r\n" + sample)
+            command(b"display contr\t", b"text: large, contrast\r\n" + large)
+
+        contrast_sample()
+        contrast = capture("contrast")
+        # Drawing directly in high contrast must match repainting existing cells.
+        contrast_sample()
+        wait_screen(vm, contrast, f"{phase}-repaint.png")
+        command(b"help", b"halt shutdown")
+        command(b"cat keys", b"\r\n" + sample)
+        command(b"display normal", b"text: normal, contrast\r\n" + normal)
+        command(b"display color", b"text: normal, color\r\n" + normal)
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
+        wait_screen(vm, reference, f"{phase}-restored.png")
         for _ in range(rows//2 + 1):
             command(b"help", b"halt shutdown")
         after_scroll = capture("scroll")

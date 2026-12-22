@@ -884,7 +884,13 @@ boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 s
 
 ### Keyboard layouts and display checks
 
-Run `display` to see the firmware framebuffer size in pixels and the console grid in cells. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
+Run `display` to see the active text size, palette, framebuffer dimensions and console grid. The following commands work at the shell prompt. Tab completes their arguments.
+
+- `display large` doubles the text and cursor in the console body. `display normal` restores the original size. Changing size clears the visible grid. Files and command history survive. The header and footer keep their original dimensions.
+- `display contrast` redraws visible cells in white on black with a yellow cursor and accents. `display color` restores the standard palette. Changing the palette preserves the current text size.
+- Settings survive `clear` and reset at boot. They apply to the local framebuffer only. Serial-only systems report `display: serial only`.
+
+The firmware resolution stays fixed. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids at normal size, or 31 by 12 and 51 by 22 at double size. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
 
 Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk`, `layout dvorak`, `layout greek` or `layout korean`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
 

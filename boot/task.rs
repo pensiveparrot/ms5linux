@@ -168,7 +168,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     (2, b"ticks") => report(ticks() as usize),
                     (2, b"mem") => report(crate::frames::free()),
                     (2, b"irqs") => crate::input::report(),
-                    (2, b"display") => crate::console::report(),
+                    (2, _) if data == b"display" || data.starts_with(b"display ") => {
+                        crate::console::configure(data)
+                    }
                     (2, b"layout") => crate::keyboard::layout(data),
                     (2, _) if data.starts_with(b"layout ") => crate::keyboard::layout(data),
                     _ => {

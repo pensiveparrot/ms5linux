@@ -89,7 +89,8 @@ def evidence_files():
                  "cleared-again"):
         yield OUT/f"{name}.png"
     for mode in MODES:
-        for name in ("layout", "composed", "decomposed", "scroll", "clear", "cleared-again"):
+        for name in ("layout", "composed", "decomposed", "scroll", "clear", "cleared-again",
+                     "contrast", "repaint", "restored"):
             yield OUT/f"{mode}-{name}.png"
 
 
@@ -121,6 +122,11 @@ def package():
         for sample in ("한글", "갑사 꽈", "가x", "Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
             if b"cat keys\r\n" + sample.encode() + b"\r\n" not in log:
                 raise ValueError(f"missing Unicode keyboard read-back: {mode}")
+        if (b"text: large, contrast\r\n" not in log or b"text: normal, contrast\r\n" not in log
+                or files[f"build/{mode}-contrast.png"] != files[f"build/{mode}-repaint.png"]
+                or files[f"build/{mode}-contrast.png"] == files[f"build/{mode}-clear.png"]
+                or files[f"build/{mode}-clear.png"] != files[f"build/{mode}-restored.png"]):
+            raise ValueError(f"display settings mismatch: {mode}")
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
 

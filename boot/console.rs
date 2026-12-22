@@ -43,6 +43,8 @@ struct Screen {
     rgb: bool,
     width: usize,
     height: usize,
+    scale: usize,
+    contrast: bool,
     cols: usize,
     rows: usize,
     x: usize,
@@ -98,6 +100,8 @@ pub unsafe fn discover(locate: Locate) {
         rgb: info.format == 0,
         width: w,
         height: h,
+        scale: 1,
+        contrast: false,
         cols: ((w - 48) / WIDTH).min(160),
         rows: ((h - 118) / HEIGHT).min(80),
         x: 0,
@@ -110,6 +114,15 @@ impl Screen {
         if x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
             return;
         }
+        let color = if self.contrast {
+            match color {
+                BG | PANEL => 0,
+                RED => 0xffff00,
+                _ => 0xffffff,
+            }
+        } else {
+            color
+        };
         let pixel = if self.rgb {
             color.swap_bytes() >> 8
         } else {
@@ -125,25 +138,32 @@ impl Screen {
         }
     }
 
-    fn glyph(&self, x: usize, y: usize, ch: u16, color: u32) {
+    fn glyph(&self, x: usize, y: usize, ch: u16, color: u32, scale: usize) {
         if let Some(bitmap) = font::hangul::rows(ch) {
             for (row, bits) in bitmap.iter().enumerate() {
-                for col in 0..10 {
+                for col in 0usize..10 {
                     if bits & (512 >> col) != 0 {
-                        self.rect(x.saturating_add(col), y.saturating_add(row), 1, 1, color);
+                        self.rect(
+                            x.saturating_add(col.saturating_mul(scale)),
+                            y.saturating_add(row.saturating_mul(scale)),
+                            scale,
+                            scale,
+                            color,
+                        );
                     }
                 }
             }
             return;
         }
+        let dot = scale.saturating_mul(2);
         for (row, bits) in (0usize..8).zip(font::rows(ch)) {
-            for col in 0..5usize {
+            for col in 0usize..5 {
                 if bits & (16 >> col) != 0 {
                     self.rect(
-                        x.saturating_add(col * 2),
-                        y.saturating_add(row * 2),
-                        2,
-                        2,
+                        x.saturating_add(col.saturating_mul(dot)),
+                        y.saturating_add(row.saturating_mul(dot)),
+                        dot,
+                        dot,
                         color,
                     );
                 }
@@ -153,7 +173,7 @@ impl Screen {
 
     fn label(&self, mut x: usize, y: usize, text: &[u8], color: u32) {
         for &ch in text {
-            self.glyph(x, y, ch.into(), color);
+            self.glyph(x, y, ch.into(), color, 1);
             x = x.saturating_add(WIDTH);
         }
     }
@@ -163,7 +183,7 @@ impl Screen {
         self.rect(0, 0, self.width, 58, PANEL);
         self.rect(0, 56, self.width, 2, RED);
         self.rect(24, 15, 28, 26, RED);
-        self.glyph(33, 21, b'M'.into(), BG);
+        self.glyph(33, 21, b'M'.into(), BG, 1);
         self.label(66, 21, b"ms5linux", FG);
         #[cfg(live)]
         self.label(184, 21, b"/  LIVE   RAM files only", RED);
@@ -187,10 +207,12 @@ impl Screen {
     }
 
     fn paint(&self, x: usize, y: usize, ch: u16) {
-        let left = x.saturating_mul(WIDTH).saturating_add(24);
-        let top = y.saturating_mul(HEIGHT).saturating_add(72);
-        self.rect(left, top, WIDTH, HEIGHT, BG);
-        self.glyph(left, top, ch, FG);
+        let width = WIDTH.saturating_mul(self.scale);
+        let height = HEIGHT.saturating_mul(self.scale);
+        let left = x.saturating_mul(width).saturating_add(24);
+        let top = y.saturating_mul(height).saturating_add(72);
+        self.rect(left, top, width, height, BG);
+        self.glyph(left, top, ch, FG, self.scale);
     }
 
     fn newline(&mut self) {
@@ -286,10 +308,15 @@ impl Screen {
             self.x
                 .min(self.cols.saturating_sub(1))
                 .saturating_mul(WIDTH)
+                .saturating_mul(self.scale)
                 .saturating_add(24),
-            self.y.saturating_mul(HEIGHT).saturating_add(88),
-            10,
-            2,
+            self.y
+                .saturating_mul(HEIGHT)
+                .saturating_add(16)
+                .saturating_mul(self.scale)
+                .saturating_add(72),
+            10usize.saturating_mul(self.scale),
+            2usize.saturating_mul(self.scale),
             color,
         );
     }
@@ -297,17 +324,73 @@ impl Screen {
 
 static mut ACTIVE: bool = false;
 
-pub fn report() {
+pub fn configure(command: &[u8]) {
+    let (size, palette) = match command {
+        b"display" => (None, None),
+        b"display large" => (Some(2), None),
+        b"display normal" => (Some(1), None),
+        b"display contrast" => (None, Some(true)),
+        b"display color" => (None, Some(false)),
+        _ => return crate::serial::print(b"usage: display [normal|large|contrast|color]\r\n"),
+    };
+    unsafe {
+        if !ACTIVE {
+            return;
+        }
+        ACTIVE = false;
+        if let Some(s) = &mut *addr_of_mut!(SCREEN) {
+            if let Some(scale) = size.filter(|&value| value != s.scale) {
+                // No scrollback exists to reflow. Discard the old grid on resize.
+                s.scale = scale;
+                s.cols = (s.width.saturating_sub(48) / WIDTH / scale).min(160);
+                s.rows = (s.height.saturating_sub(118) / HEIGHT / scale).min(80);
+                (*addr_of_mut!(CELLS)).fill(BLANK);
+                s.x = 0;
+                s.y = 0;
+                s.frame();
+            }
+            if let Some(contrast) = palette.filter(|&value| value != s.contrast) {
+                s.contrast = contrast;
+                s.frame();
+                for (y, row) in (*addr_of_mut!(CELLS))
+                    .chunks_exact(160)
+                    .take(s.rows)
+                    .enumerate()
+                {
+                    for (x, cell) in row.iter().take(s.cols).enumerate() {
+                        if cell.glyph != BLANK.glyph {
+                            s.paint(x, y, cell.glyph);
+                        }
+                    }
+                }
+            }
+        }
+        ACTIVE = true;
+    }
+    report();
+}
+
+fn report() {
     // Copy the dimensions before printing, since output borrows SCREEN mutably.
     let dimensions = unsafe {
         (*addr_of_mut!(SCREEN))
             .as_ref()
-            .map(|s| [s.width, s.height, s.cols, s.rows])
+            .map(|s| ([s.width, s.height, s.cols, s.rows], s.scale, s.contrast))
     };
-    let Some(values) = dimensions else {
+    let Some((values, scale, contrast)) = dimensions else {
         crate::serial::print(b"display: serial only\r\n");
         return;
     };
+    crate::serial::print(if scale == 2 {
+        b"text: large"
+    } else {
+        b"text: normal"
+    });
+    crate::serial::print(if contrast {
+        b", contrast\r\n"
+    } else {
+        b", color\r\n"
+    });
     for (prefix, mut value) in [b"display: ".as_slice(), b"x", b" pixels, ", b"x"]
         .into_iter()
         .zip(values)
