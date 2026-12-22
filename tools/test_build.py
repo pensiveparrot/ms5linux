@@ -41,6 +41,57 @@ class Installer(unittest.TestCase):
                 prepare(path)
             self.assertEqual(before, path.read_bytes())
 
+    def test_inspect_interrupted_install(self):
+        from prepare_target import inspect_target, prepare
+        from struct import iter_unpack
+        import vdi
+        plan = dict(iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()))
+        with TemporaryDirectory(dir=OUT) as folder:
+            path = Path(folder)/"target.vdi"
+            label = prepare(path)
+            report = inspect_target(path)
+            self.assertEqual(report["state"], "prepared")
+            self.assertEqual(report["target_id"], label)
+            self.assertEqual(report["missing_nonzero"], sum(map(any, plan.values()))-1)
+            vdi.write_sector(path, 2048, plan[2048])
+            report = inspect_target(path)
+            self.assertEqual(report["state"], "resumable")
+            self.assertEqual(report["matched_nonzero"], 1)
+            for lba in (1, 3):
+                vdi.write_sector(path, lba, b"torn"+bytes(508))
+            before = path.read_bytes()
+            report = inspect_target(path)
+            self.assertEqual(report["state"], "blocked")
+            self.assertEqual(sorted(report["conflict_lbas"]), [1, 3])
+            self.assertEqual(path.read_bytes(), before)
+            marker = bytearray(vdi.read_sector(path, 0))
+            marker[24] ^= 1
+            vdi.write_sector(path, 0, marker)
+            self.assertEqual(inspect_target(path)["reason"], "installer plan mismatch")
+            marker[511] = 1
+            vdi.write_sector(path, 0, marker)
+            self.assertIn("invalid", inspect_target(path)["reason"])
+            vdi.write_sector(path, 0, plan[0])
+            self.assertEqual(inspect_target(path)["state"], "published-changed")
+
+    def test_inspect_published_install(self):
+        from prepare_target import inspect_target
+        from struct import iter_unpack
+        import vdi
+        disk = Disk(65536)
+        for lba, data in iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()):
+            disk.put(lba, data)
+        with TemporaryDirectory(dir=OUT) as folder:
+            path = Path(folder)/"published.vdi"
+            disk.write(path)
+            self.assertEqual(inspect_target(path)["state"], "published")
+            with vdi.locked(path), self.assertRaises((OSError, ValueError)):
+                inspect_target(path)
+            other = Path(folder)/"other.vdi"
+            vdi.create(other, 128)
+            with self.assertRaisesRegex(ValueError, "64 GiB"):
+                inspect_target(other)
+
     def test_plan_and_dual_gpt(self):
         from live_iso import iso
         payload = (OUT/"installer/boot.efi").read_bytes()

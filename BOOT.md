@@ -66,7 +66,21 @@ The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 34 
 
 If interrupted during installation, keep the original disk and matching media together. The same installer can resume after renewed confirmation when the marker is intact and all planned sectors are empty or match. Never recreate a marker on a used disk. Stop on any conflict and preserve the image for inspection. After the final MBR flush, remove the DVD and boot the installed disk. If the marker is missing and the disk does not boot, preserve it for inspection. Torn sectors, volatile drive caches and physical power loss remain unqualified. No general journal, package rollback, resizing or account provisioning is provided.
 
-The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It reports failure at each of the 220 nonzero sector writes and four flushes in this build. A failed write may either persist completely or leave the original sector. The test requires an immediate stop followed by a successful retry or an already complete disk with no preparation marker. A separate check changes marker padding and requires refusal. This model does not simulate reordering or partial sectors.
+### Inspect an interrupted installation
+
+Shut down the VM and release the VDI. Use the original build directory and matching ISO. The following command opens a standalone 64 GiB VDI under a read-only lock and compares only the sectors in the verified installation plan.
+
+~~~powershell
+python tools/prepare_target.py --inspect build/target.vdi
+~~~
+
+- `prepared` means the marker matches and the remaining planned sectors are empty. `resumable` means some or all of the nonzero payload and partition records already match. For either state, check the target ID against your records before booting the matching installer and confirming again.
+- `blocked` means the marker is missing or invalid, the plan differs or sectors contain conflicting data. Preserve the disk. The report includes the reason and, for data conflicts, the logical block addresses in `conflict_lbas`.
+- `published` means the protective MBR and all other planned sectors match. Remove the installer before booting. `published-changed` means the MBR matches but planned sectors differ. Normal file writes can cause this. Preserve the disk and use a clone for recovery.
+
+The report excludes sector zero from the nonzero counts. It cannot establish ownership, detect unrelated data outside the plan or guarantee bootability. It never repairs a disk.
+
+The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It injects five failure modes at each of 220 sector writes and four flushes. It models a missing or persisted write, loss of all or alternating unflushed sectors, and a partial prefix write. Each of the 220 writes has a boundary that leaves a sector different from both the old and new contents. The installer must reject these conflicts before confirmation. Other outcomes require a successful retry or an already complete disk with no preparation marker. Physical cache behavior and arbitrary byte corruption remain unqualified.
 
 The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
 
@@ -306,9 +320,9 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, fifteen installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
-- **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
+- **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.

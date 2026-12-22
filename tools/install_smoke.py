@@ -14,6 +14,10 @@ from machine_smoke import exercise as installed
 import vdi
 
 STAGES = ("data", "backup", "primary", "mbr")
+# Simulate a prefix reaching persistent storage before the next flush.
+# Each fixture starts at the preceding verified publication checkpoint.
+TEARS = {"payload": (2048, 256), "backup": ((64 << 21)-1, 32),
+         "primary": (1, 32), "mbr": (0, 456)}
 
 
 def exercise(conn, log, phase, label, vm):
@@ -34,10 +38,10 @@ def exercise(conn, log, phase, label, vm):
                 raise RuntimeError(repr(data[-400:]))
         return data
 
-    if phase == "install-ambiguous":
+    if phase in ("install-ambiguous", "install-torn-mbr"):
         receive(b"STOP no unique prepared")
         return
-    if phase == "install-occupied":
+    if phase == "install-occupied" or phase.startswith("install-torn-"):
         receive(b"STOP conflicting target")
         return
     prompt = receive(b"Esc cancels.\r\n")
@@ -134,6 +138,24 @@ def run(export=None):
         setup("install-clean", clean, control, expected_id=prepare(clean).encode())
         verify_disk(clean)
         marker = vdi.read_sector(disk, 0)
+        plan = dict(iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()))
+
+        def torn(name):
+            phase = "install-torn-" + name
+            copy = Path(directory)/(phase + ".vdi")
+            vdi.clone(disk, copy)
+            lba, boundary = TEARS[name]
+            old = vdi.read_sector(copy, lba)
+            partial = plan[lba][:boundary] + old[boundary:]
+            if partial in (old, plan[lba]):
+                raise RuntimeError(f"ineffective sector tear: {phase}")
+            vdi.write_sector(copy, lba, partial)
+            damaged = digest(copy)
+            setup(phase, copy, control)
+            if digest(copy) != damaged:
+                raise RuntimeError(f"installer modified damaged disk: {phase}")
+
+        torn("payload")
         # Reconnect the same disk at successive publication checkpoints.
         # After the final flush it must already be a complete installation.
         for stage in STAGES:
@@ -147,6 +169,19 @@ def run(export=None):
             if stage == "data":
                 pending[(64 << 21)-1] = bytes(512)
             verify_disk(disk, pending)
+            if stage == "data":
+                # Model a subset of unflushed payload writes surviving in
+                # arbitrary order. Leave later sectors present across gaps.
+                cache = Path(directory)/"cache.vdi"
+                vdi.clone(disk, cache)
+                for lba in (2048, 2, (64 << 21)-33):
+                    if not any(plan[lba]):
+                        raise RuntimeError("cache fixture must discard nonzero data")
+                    vdi.write_sector(cache, lba, bytes(512))
+                setup("install-cache", cache, control)
+                verify_disk(cache)
+            if stage != "mbr":
+                torn(STAGES[STAGES.index(stage)+1])
         # Start fresh for the lost-write test. Refuse publication, then
         # repair the missing sector with the ordinary installer.
         lost = Path(directory)/"lost.vdi"

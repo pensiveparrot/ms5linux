@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from build import OUT, ROOT
 from extend import extend
-from install_smoke import STAGES as INSTALL_STAGES
+from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
 from smoke import MODES
 
@@ -45,6 +45,10 @@ def evidence_files():
         yield OUT/f"{phase}.log"
     for stage in INSTALL_STAGES:
         yield OUT/f"install-cut-{stage}.log"
+    for stage in TEARS:
+        yield OUT/f"install-torn-{stage}.log"
+    yield OUT/"install-cache.log"
+    yield OUT/"install-cache.png"
     yield OUT/"install.png"
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
@@ -112,6 +116,7 @@ def package():
     for phase, expected in (("install-cancel", b"MS5 installation cancelled"),
                             ("install-wrong-id", b"MS5 installation cancelled"),
                             ("install-clean", b"MS5 installation verified"),
+                            ("install-cache", b"MS5 installation verified"),
                             ("install-occupied", b"STOP conflicting target"),
                             ("install-ambiguous", b"STOP no unique prepared"),
                             ("install-lost", b"TEST installer lost ESP sector"),
@@ -119,7 +124,12 @@ def package():
                             ("install", b"MS5 installation verified")):
         if expected not in files[f"build/{phase}.log"]:
             raise ValueError(f"incomplete installer evidence: {phase}")
-    cuts = []
+    for stage in TEARS:
+        log = files[f"build/install-torn-{stage}.log"]
+        stop = b"STOP no unique prepared" if stage == "mbr" else b"STOP conflicting target"
+        if stop not in log or b"ERASE " in log or b"MS5 installation verified" in log:
+            raise ValueError(f"missing refusal of torn sector: {stage}")
+    cuts = ["install-cache"]
     for stage in INSTALL_STAGES:
         phase = f"install-cut-{stage}"
         if f"CUT installer {stage} flushed".encode() not in files[f"build/{phase}.log"]:
