@@ -263,7 +263,7 @@ def package():
                 or b"error: range contains unbacked pages" not in log
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
-                or log.count(b"error: unknown VM handle") != 5
+                or log.count(b"error: unknown VM handle") != 6
                 or log.count(b"Software x86 HLT, virtual COM1: OK\r\n") != 1
                 or b"serial-waiting remaining=255 queued=0" not in log
                 or b"error: virtual COM1 input full" not in log
@@ -277,7 +277,10 @@ def package():
                 or b"error: VM instruction limit" not in log
                 or b"error: unsupported virtual port" not in log
                 or b"Read-only pages: 0 2 3\r\n" not in log
-                or log.count(b"error: VM page is read-only") != 4
+                or log.count(b"error: VM page is read-only") != 6
+                or b"Copied stopped VM handle 8" not in log
+                or b"handle 8 slot1 vCPU=1 RAM-MiB=1048576 backed-KiB=72 stopped" not in log
+                or b"vm verify 8 1099511627744 session" not in log
                 or b"Verified bytes=8" not in log
                 or log.count(b"Verified bytes=32") < 3
                 or b"vm verify 7 1099511627744 session" not in log

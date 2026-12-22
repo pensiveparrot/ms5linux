@@ -31,6 +31,18 @@ impl Page {
         }
     }
 
+    fn duplicate(&self, frame: Frame) -> Self {
+        // Both live frame owners map distinct full pages in the supervisor identity map.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.frame.address() as *const u8,
+                frame.address() as *mut u8,
+                PAGE,
+            );
+        }
+        Self { frame, read_only: self.read_only }
+    }
+
     fn read(&self, offset: usize) -> Option<u8> {
         // Each frame owns an aligned page in the supervisor identity map.
         if offset >= PAGE {
@@ -206,6 +218,27 @@ impl Table {
         }
     }
 
+    fn vacant(&self) -> Result<(usize, u32), &'static [u8]> {
+        let id = self
+            .last
+            .checked_add(1)
+            .ok_or(&b"error: VM IDs exhausted\r\n"[..])?;
+        let slot = self
+            .slots
+            .iter()
+            .position(Option::is_none)
+            .ok_or(&b"error: close a VM handle first\r\n"[..])?;
+        Ok((slot, id))
+    }
+
+    fn publish(&mut self, slot: usize, machine: Machine) -> Result<u32, &'static [u8]> {
+        let id = machine.id;
+        let entry = self.slots.get_mut(slot).filter(|s| s.is_none()).ok_or(UNKNOWN)?;
+        *entry = Some(machine);
+        self.last = id;
+        Ok(id)
+    }
+
     fn allocate(
         &mut self,
         name: &[u8],
@@ -213,21 +246,13 @@ impl Table {
         ram: u32,
         mut take: impl FnMut() -> Option<Frame>,
     ) -> Result<u32, &'static [u8]> {
-        let id = self
-            .last
-            .checked_add(1)
-            .ok_or(&b"error: VM IDs exhausted\r\n"[..])?;
-        let slot = self
-            .slots
-            .iter_mut()
-            .find(|s| s.is_none())
-            .ok_or(&b"error: close a VM handle first\r\n"[..])?;
+        let (slot, id) = self.vacant()?;
         let mut label = [0; 16];
         store(&mut label, name);
         // A failed second allocation drops the first before returning.
         let low = take().ok_or(OOM)?;
         let high = take().ok_or(OOM)?;
-        *slot = Some(Machine {
+        self.publish(slot, Machine {
             id,
             name: label,
             cpus,
@@ -236,9 +261,36 @@ impl Table {
             low: Page::new(low),
             high: Page::new(high),
             extra: [const { None }; EXTRA],
-        });
-        self.last = id;
-        Ok(id)
+        })
+    }
+
+    fn duplicate(
+        &mut self,
+        source: u32,
+        mut take: impl FnMut() -> Option<Frame>,
+    ) -> Result<u32, &'static [u8]> {
+        let (slot, id) = self.vacant()?;
+        let original = self.stopped(source)?;
+        let mut copy = Machine {
+            id,
+            name: original.name,
+            cpus: original.cpus,
+            ram: original.ram,
+            paused: None,
+            low: original.low.duplicate(take().ok_or(OOM)?),
+            high: original.high.duplicate(take().ok_or(OOM)?),
+            extra: [const { None }; EXTRA],
+        };
+        for (entry, target) in original.extra.iter().zip(&mut copy.extra) {
+            if let Some((number, page)) = entry {
+                *target = Some((*number, page.duplicate(take().ok_or(OOM)?)));
+            }
+        }
+        self.publish(slot, copy)
+    }
+
+    pub fn copy(&mut self, source: u32) -> Result<u32, &'static [u8]> {
+        self.duplicate(source, || unsafe { Frame::take() })
     }
 
     pub fn open(&mut self, name: &[u8], cpus: u32, ram: u32) -> Result<u32, &'static [u8]> {
@@ -502,6 +554,24 @@ pub unsafe fn probe() -> Option<()> {
         return None;
     }
     table.transfer(a, edge, b"ABCD", false).ok()?;
+    // Fail on the final extra page. Earlier copies must be reclaimed, including
+    // the protected page, without publishing a handle or spending its ID.
+    let free = frames::free();
+    let mut supply = (0..3).map(|_| Frame::take()).flatten();
+    if table.duplicate(a, || supply.next()) != Err(OOM) || frames::free() != free || table.last != b {
+        return None;
+    }
+    let copy = table.copy(a).ok()?;
+    table.transfer(copy, edge, b"ABCD", false).ok()?;
+    if table.byte(copy, PAGE).is_some() || *table.byte(copy, end - 1)? != 42 {
+        return None;
+    }
+    table.protect(copy, 1, 1, false).ok()?;
+    table.transfer(copy, edge, b"XXXX", true).ok()?;
+    table.transfer(a, edge, b"ABCD", false).ok()?;
+    if !table.close(copy) || frames::free() != free {
+        return None;
+    }
     table.transfer(b, edge, b"XXXX", true).ok()?;
     table.protect(a, 1, 1, false).ok()?;
     *table.byte(a, PAGE)? = 31;

@@ -584,6 +584,28 @@ Use the number printed by `vm open`. Up to four handles can coexist. Opening a p
 
 Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
 
+### Copy a stopped VM handle
+
+Use `vm copy ID` to try a change on an independent copy of a stopped diagnostic. In a fresh live session, try the following commands. Substitute the IDs returned by `vm open` and `vm copy` if they differ.
+
+~~~text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+vm map 1 1 1
+write sample ABCD
+vm load 1 4094 sample
+vm protect 1 1 1 ro
+vm copy 1
+vm close 1
+vm verify 2 4094 sample
+vm pages 2
+vm close 2
+~~~
+
+Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps the original name, vCPU count, RAM size, page contents and permissions. Each mapped page costs another 4 KiB, up to 72 KiB per handle. Unmapped ranges stay unbacked. Later changes to one handle leave the other intact.
+
+The copy needs a free handle slot. Resume the source diagnostic to completion or stop it first. Copying leaves saved plans and disks untouched. For a persistent host profile with its own VDI, use [clone-profile](#clone-a-stopped-machine).
+
 ### Manage private guest pages
 
 While handle 1 is open, try the following commands.

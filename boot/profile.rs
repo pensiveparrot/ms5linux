@@ -422,6 +422,20 @@ impl Root {
         if line == b"vm handles" {
             return self.handles.list();
         }
+        if command == Some(b"copy") {
+            let Some(id) = words.next().and_then(|v| number(v, 1, u32::MAX)).filter(|_| words.next().is_none()) else {
+                return print(b"usage: vm copy ID\r\n");
+            };
+            match self.handles.copy(id) {
+                Ok(new_id) => {
+                    print(b"Copied stopped VM handle ");
+                    decimal(new_id);
+                    print(b"\r\n");
+                }
+                Err(error) => print(error),
+            }
+            return;
+        }
         if let Some(arg) = line.strip_prefix(b"vm close ") {
             let Some(id) = number(arg, 1, u32::MAX) else {
                 return print(b"usage: vm close ID\r\n");
@@ -466,7 +480,7 @@ impl Root {
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
-            print(b"vm open NAME | vm handles | vm close ID\r\n");
+            print(b"vm open NAME | vm handles | vm copy ID | vm close ID\r\n");
             return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
