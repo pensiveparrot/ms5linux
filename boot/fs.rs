@@ -314,6 +314,7 @@ pub unsafe fn recover(
 #[derive(PartialEq)]
 enum Review {
     File(usize),
+    Archive(u32, [u8; 16]),
     Rollback,
     #[cfg(not(live))]
     Repair,
@@ -778,7 +779,7 @@ impl Root {
             return self.find(query);
         }
         if line == b"vm" || line.starts_with(b"vm ") {
-            return self.profile(line);
+            return self.profile(line, reviewed);
         }
         let command = line
             .split(|&b| matches!(b, b' ' | b'|' | b'>'))

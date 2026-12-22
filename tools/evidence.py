@@ -172,8 +172,14 @@ def package():
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
     if (loaded.count(b"Verified bytes=240") != 4
             or loaded.count(b"Transferred 512 bytes (RAM only)") != 3
-            or b"generation=7 slots used=6" not in loaded
+            or b"generation=8 slots used=6" not in loaded
             or b"error: archive filename exists" not in loaded
+            or not (0 < loaded.find(b"Changed sectors=1 file slots=1 -> 3\r\n")
+                    < loaded.find(b"ms5> vm media update 3 backup confirm\r\n")
+                    < loaded.find(b"Archive unchanged\r\n"))
+            or not (0 < reopened.find(b"vm media restore backup previous\r\n")
+                    < reopened.find(b"Different sectors=1\r\n")
+                    < reopened.find(b"vm media attach 1 1\r\n"))
             or b"Detached RAM disks=0/4 volatile" not in reopened
             or not (0 < loaded.find(b"Detached RAM disk 1\r\n") < loaded.find(b"VM handle closed")
                     < loaded.find(b"disk 1 sectors=16384 nonzero=1/8")
@@ -197,7 +203,7 @@ def package():
             or not (0 < reopened.find(b"Software x86 HLT, virtual COM1: XY\r\n")
                     < reopened.find(b"Software x86 HLT, virtual COM1: AB\r\n"))
             or b"error: VM bytes differ" not in loaded
-            or reopened.count(b"generation=7 slots used=6") != 2
+            or reopened.count(b"generation=8 slots used=6") != 2
             or not (0 < reopened.find(b"VM handles=0") < reopened.find(b"error: VM bytes differ")
                     < reopened.find(b"vm media restore backup") < reopened.find(b"vm verify 1 0 original")
                     < reopened.find(b"Verified bytes=240") < reopened.find(b"Loaded bytes=240")
@@ -292,7 +298,13 @@ def package():
                 or b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none" not in log
                 or b"error: insufficient free file slots for archive" not in log
                 or b"cat snap.23\r\noccupied\r\n" not in log
-                or log.count(b"error: invalid or incomplete RAM disk archive") != 2
+                or log.count(b"error: invalid or incomplete RAM disk archive") != 3
+                or log.count(b"error: preview this disk and archive first") != 4
+                or not (0 < log.find(b"Changed sectors=8 file slots=24 -> 1\r\n")
+                        < log.find(b"vm media restore snap previous\r\n")
+                        < log.find(b"vm media compare 17 20\r\n")
+                        < log.find(b"Changed sectors=8 file slots=1 -> 24\r\n")
+                        < log.find(b"cat keepfile\r\nuntouched\r\n"))
                 or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"
                    b"Different sectors=0\r\n" not in log
                 or log.count(b"Different sectors=2\r\n") != 2

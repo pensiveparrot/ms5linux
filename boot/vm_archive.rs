@@ -1,7 +1,7 @@
 //! Save a bounded sparse RAM disk in one MS5FS002 snapshot.
 //! The shell owns the pipeline workspace exclusively during these commands.
 use super::{Scratch, Status, SECTOR, SLOTS};
-use crate::fs::{crc_update, store, unpack, valid_name, Root, TEXT_BYTES};
+use crate::fs::{crc_update, decimal, print, store, unpack, valid_name, Review, Root, Snapshot, TEXT_BYTES};
 
 const MAGIC: &[u8; 8] = b"MS5RAM01";
 const HEADER: usize = 20;
@@ -92,23 +92,73 @@ impl Scratch {
     }
 }
 
-impl Root {
-    pub(in crate::fs) fn save_media(&mut self, id: u32, name: &[u8]) -> Status {
-        if !valid_name(name) || name.len() > 13 {
-            return Err(BAD_NAME);
+fn read_archive(snapshot: &Snapshot, workspace: &mut [u8], name: &[u8])
+    -> Result<(Scratch, usize), &'static [u8]>
+{
+    if !valid_name(name) || name.len() > 13 {
+        return Err(BAD_NAME);
+    }
+    let first = Root::file_bytes(snapshot, name).ok_or(&b"error: absent\r\n"[..])?;
+    let mut header = [0; 9];
+    decode(first.strip_prefix(MAGIC).and_then(|s| s.get(..12)).ok_or(INVALID)?, &mut header)?;
+    let count = header[4] as usize;
+    if count > SLOTS {
+        return Err(INVALID);
+    }
+    let size = HEADER + count * RECORD;
+    let archive = workspace.get_mut(..size).ok_or(INVALID)?;
+    for (i, dst) in (0..32).zip(archive.chunks_mut(TEXT_BYTES)) {
+        let src = Root::file_bytes(snapshot, unpack(&part(name, i))).ok_or(INVALID)?;
+        if src.len() != dst.len() {
+            return Err(INVALID);
         }
+        dst.copy_from_slice(src);
+    }
+    let records = archive.get(HEADER..).ok_or(INVALID)?;
+    let disk = Scratch::from_archive(&header, records)?;
+    Ok((disk, size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES))
+}
+
+impl Root {
+    pub(in crate::fs) fn restore_media(&mut self, name: &[u8], previous: bool)
+        -> Result<u32, &'static [u8]>
+    {
+        let snapshot = if previous {
+            if !self.has_previous {
+                return Err(b"error: no previous snapshot\r\n");
+            }
+            &*self.previous
+        } else {
+            &*self.current
+        };
+        let workspace = &mut *self.pipeline;
+        self.handles.store_disk(|_| read_archive(snapshot, workspace, name).map(|(disk, _)| disk))
+    }
+
+    // Only a fully validated archive can contribute reusable slots.
+    fn stage_media(&mut self, id: u32, name: &[u8], old: usize) -> Result<usize, &'static [u8]> {
         let size = self.handles.detached(id)?.archive(self.pipeline)?;
         let parts = size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES;
-        for i in 0..parts {
+        for i in old..parts {
             if self.read(unpack(&part(name, i))).is_some() {
                 return Err(b"error: archive filename exists\r\n");
             }
         }
-        if self.current.files.iter().filter(|f| f.name[0] == 0).take(parts).count() < parts {
+        let extra = parts.saturating_sub(old);
+        if self.current.files.iter().filter(|f| f.name[0] == 0).take(extra).count() < extra {
             return Err(b"error: insufficient free file slots for archive\r\n");
         }
-        // All fallible work precedes the one snapshot transition.
+        Ok(parts)
+    }
+
+    fn publish_media(&mut self, name: &[u8], old: usize, parts: usize) {
         self.preserve();
+        for file in &mut self.current.files {
+            if (0..old).any(|i| file.name == part(name, i)) {
+                file.name.fill(0);
+                file.text.fill(0);
+            }
+        }
         let slots = self.current.files.iter_mut().filter(|f| f.name[0] == 0);
         let chunks = self.pipeline.chunks_exact(TEXT_BYTES).take(parts);
         for (i, (file, bytes)) in (0..32).zip(slots.zip(chunks)) {
@@ -116,30 +166,50 @@ impl Root {
             store(&mut file.text, bytes);
         }
         self.publish();
-        Ok(())
     }
 
-    pub(in crate::fs) fn restore_media(&mut self, name: &[u8]) -> Result<u32, &'static [u8]> {
+    pub(in crate::fs) fn save_media(&mut self, id: u32, name: &[u8]) -> Status {
         if !valid_name(name) || name.len() > 13 {
             return Err(BAD_NAME);
         }
-        let first = self.read(name).ok_or(&b"error: absent\r\n"[..])?;
-        let mut header = [0; 9];
-        decode(first.strip_prefix(MAGIC).and_then(|s| s.get(..12)).ok_or(INVALID)?, &mut header)?;
-        let count = header[4] as usize;
-        if count > SLOTS {
-            return Err(INVALID);
+        let parts = self.stage_media(id, name, 0)?;
+        self.publish_media(name, 0, parts);
+        Ok(())
+    }
+
+    pub(in crate::fs) fn update_media(
+        &mut self, id: u32, name: &[u8], confirm: bool, reviewed: Option<Review>,
+    ) -> Status {
+        if !valid_name(name) || name.len() > 13 {
+            return Err(BAD_NAME);
         }
-        let size = HEADER + count * RECORD;
-        let archive = self.pipeline.get_mut(..size).ok_or(INVALID)?;
-        for (i, dst) in (0..32).zip(archive.chunks_mut(TEXT_BYTES)) {
-            let src = Self::file_bytes(self.current, unpack(&part(name, i))).ok_or(INVALID)?;
-            if src.len() != dst.len() {
-                return Err(INVALID);
-            }
-            dst.copy_from_slice(src);
+        let request = Review::Archive(id, part(name, 0));
+        if confirm && reviewed != Some(request) {
+            return Err(b"error: preview this disk and archive first\r\n");
         }
-        let records = archive.get(HEADER..).ok_or(INVALID)?;
-        self.handles.store_disk(|_| Scratch::from_archive(&header, records))
+        let (saved, old) = read_archive(self.current, self.pipeline, name)?;
+        let changed = saved.differences(self.handles.detached(id)?)?;
+        if changed == 0 {
+            print(b"Archive unchanged\r\n");
+            return Ok(());
+        }
+        let parts = self.stage_media(id, name, old)?;
+        if confirm {
+            self.publish_media(name, old, parts);
+        } else {
+            print(b"Changed sectors=");
+            decimal(changed);
+            print(b" file slots=");
+            decimal(old as u32);
+            print(b" -> ");
+            decimal(parts as u32);
+            print(b"\r\nTo replace, type vm media update ");
+            decimal(id);
+            print(b" ");
+            print(name);
+            print(b" confirm\r\n");
+            self.review = Some(Review::Archive(id, part(name, 0)));
+        }
+        Ok(())
     }
 }

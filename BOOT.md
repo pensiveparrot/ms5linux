@@ -645,9 +645,27 @@ vm media restore backup
 vm media
 ~~~
 
-Restore creates an independent detached disk with a fresh ID. Use that ID to [attach it to an empty drive](#move-a-ram-disk-between-stopped-handles). Subsequent writes change only the RAM copy. Save again under a new name to keep those edits.
+Restore creates an independent detached disk with a fresh ID. Use that ID to [attach it to an empty drive](#move-a-ram-disk-between-stopped-handles). Subsequent writes change only the RAM copy. Save again under a new name to keep a separate copy or update the existing archive as described below.
 
 An archive occupies one file for a blank disk, three for one nonzero sector and up to 24 for eight. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
+
+### Update a saved RAM disk
+
+Use a detached disk of the same capacity as the saved archive. For disk 3 and archive `backup`, preview the change first.
+
+~~~text
+vm media update 3 backup
+~~~
+
+Review the count of changed sectors and the old and new file slot counts. To replace the saved disk, enter the exact confirmation shown as the next filesystem command.
+
+~~~text
+vm media update 3 backup confirm
+~~~
+
+The update reuses existing archive slots, removes unneeded parts and checks all additional names and space before saving. It refuses incomplete or damaged archives. Identical contents leave the filesystem generation unchanged. The detached disk remains available.
+
+To recover the old disk immediately after an update, run `vm media restore backup previous`. This reads the archive from the previous filesystem snapshot into a new detached disk. **Another filesystem save can replace that snapshot.** Keep a separate backup for longer retention. On a live boot both generations are volatile.
 
 ### Exchange guest archives with standalone VDIs
 
