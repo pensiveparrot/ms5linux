@@ -52,7 +52,7 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
-    if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17) {
+    if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17 | 19) {
         return crate::schedule::operation(op, ptr);
     }
     if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::application()) {

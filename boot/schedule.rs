@@ -186,10 +186,10 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
         let c = &mut CHILDREN[CURRENT - 1];
         return match op {
             5 => c.mode,
-            16 | 17 => c
+            16 | 17 | 19 => c
                 .space
                 .as_mut()
-                .and_then(|space| space.page(arg, op == 16))
+                .and_then(|space| space.page(arg, op))
                 .unwrap_or(usize::MAX),
             7 => {
                 // Arm only after the worker has set its register sentinels.
@@ -231,6 +231,21 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
 
 // A shell fault cancels its entire batch without remounting storage.
 unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
+    const PAGE_FAULT: usize = 1 << 63;
+    let fault = if fault & PAGE_FAULT != 0 {
+        let address: usize;
+        asm!("mov {}, cr2",out(reg) address,options(nostack,preserves_flags));
+        if child() && CURRENT <= SLOTS {
+            if let Some(space) = &mut CHILDREN[CURRENT - 1].space {
+                if space.resolve(address, fault & !PAGE_FAULT).is_some() {
+                    return;
+                }
+            }
+        }
+        14
+    } else {
+        fault
+    };
     if fault != 0 && !child() {
         if RESTARTING {
             crate::serial::print(b"FAIL shell-restart-loop\r\n");
@@ -299,11 +314,12 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
 
 // IST1 is 16-byte aligned. 40 bytes of hardware frame and 120 bytes of
 // GPRs leave FXSAVE64 aligned. The temporary image stays in supervisor RAM.
-// A fault enters with its error code removed and vector in edx.
+// Recoverable page faults enter ms5_save with RDX already saved by the trap.
 global_asm!(r#"
 .text
 .global ms5_preempt
 .global ms5_discard
+.global ms5_save
 ms5_preempt:
     push rdx
     xor edx, edx

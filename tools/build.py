@@ -31,7 +31,7 @@ def snapshot_v2(files=()):
 
 
 # True grants a read-only snapshot of the file named by argument one.
-PROGRAMS = {"calc": False, "wc": True, "grep": True}
+PROGRAMS = {"calc": False, "wc": True, "grep": True, "vmem": False}
 
 
 def identity(data):

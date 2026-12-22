@@ -16,13 +16,25 @@ const HEAP_START: usize = 6;
 const HEAP_PAGES: usize = 16;
 static mut SUPERVISOR: *const u64 = core::ptr::null();
 
-pub unsafe fn configure(pdpt: *const u64) {
+// A single permanently reserved frame. Both the kernel identity mapping and
+// all child aliases are read-only and non-executable.
+static mut ZERO: usize = 0;
+
+pub unsafe fn configure(pdpt: *const u64, zero: usize) {
+    ZERO = zero;
     SUPERVISOR = pdpt;
+}
+
+enum Page {
+    Absent,
+    Reserved,
+    SharedZero,
+    Private(Frame),
 }
 
 pub struct Space {
     pages: [Frame; 7],
-    heap: [Option<Frame>; HEAP_PAGES],
+    heap: [Page; HEAP_PAGES],
     pub entry: usize,
 }
 
@@ -46,7 +58,7 @@ impl Space {
                 Frame::take()?,
                 Frame::take()?,
             ],
-            heap: [const { None }; HEAP_PAGES],
+            heap: [const { Page::Absent }; HEAP_PAGES],
             entry: 0,
         };
         let [root, pdpt, pd, pt, code, constants, stack] =
@@ -81,29 +93,49 @@ impl Space {
         *(pt as *mut usize).add(4) = stack | 7 | NX;
         Some(space)
     }
-    // Only the currently executing child can change its own leaf entries.
-    pub unsafe fn page(&mut self, index: usize, map: bool) -> Option<usize> {
+
+    // Only the current child can modify its own heap. Revoke translations
+    // before dropping the former owner of a private page.
+    unsafe fn replace(&mut self, index: usize, next: Page) -> Option<usize> {
         let slot = self.heap.get_mut(index)?;
         let offset = HEAP_START + index;
         let address = BASE + offset * 4096;
         let leaf = (self.pages[3].address() as *mut usize).add(offset);
-        if map {
-            if slot.is_some() {
-                return None;
-            }
-            let frame = Frame::take()?;
-            write_volatile(leaf, frame.address() | 7 | NX);
-            *slot = Some(frame);
-        } else {
-            if slot.is_none() {
-                return None;
-            }
-            write_volatile(leaf, 0);
-        }
-        asm!("invlpg [{}]",in(reg) address, options(nostack,preserves_flags));
-        if !map {
-            *slot = None;
-        }
+        let entry = match &next {
+            Page::Absent | Page::Reserved => 0,
+            Page::SharedZero => ZERO | 5 | NX,
+            Page::Private(frame) => frame.address() | 7 | NX,
+        };
+        write_volatile(leaf, entry);
+        asm!("invlpg [{}]",in(reg) address,options(nostack,preserves_flags));
+        *slot = next;
         Some(address)
+    }
+
+    pub unsafe fn page(&mut self, index: usize, op: usize) -> Option<usize> {
+        let state = self.heap.get(index)?;
+        match (op, state) {
+            (16, Page::Absent) => self.replace(index, Page::Reserved),
+            (17, Page::Absent) => None,
+            (17, _) => self.replace(index, Page::Absent),
+            (19, Page::Absent) => Some(0),
+            (19, Page::Reserved) => Some(1),
+            (19, Page::SharedZero) => Some(2),
+            (19, Page::Private(_)) => Some(3),
+            _ => None,
+        }
+    }
+
+    // Retry only ordinary ring-3 data accesses matching the software state.
+    // Fetches, guard pages and other protection faults remain fatal to the task.
+    pub unsafe fn resolve(&mut self, address: usize, error: usize) -> Option<()> {
+        let index = address.checked_sub(BASE + HEAP_START * 4096)? / 4096;
+        let next = match (error, self.heap.get(index)?) {
+            (4, Page::Reserved) => Page::SharedZero,
+            (6, Page::Reserved) | (7, Page::SharedZero) => Page::Private(Frame::take()?),
+            _ => return None,
+        };
+        self.replace(index, next)?;
+        Some(())
     }
 }

@@ -77,7 +77,7 @@ class ProgramAudit(unittest.TestCase):
                     self.assertEqual(access, int(name in {"wc","grep"}))
 
     def test_catalog_inputs(self):
-        self.assertEqual(list(PROGRAMS), ["calc", "wc", "grep"])
+        self.assertEqual(list(PROGRAMS), ["calc", "wc", "grep", "vmem"])
         for name in PROGRAMS:
             self.assertEqual((OUT/f"{name}.bin").stat().st_size, 8196)
 

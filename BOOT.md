@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the three-entry disk catalog. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the four-entry disk catalog. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -21,7 +21,7 @@ The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmw
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `2a8111d1222c2a81a8c07c0fcdaa55d2ae8e5684b7850c295cb692f8e240578c`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `76424dc62ddc8039fc28f3cc5dc17287cdc50efac9054418c0fafd0218c28845`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -36,13 +36,13 @@ Two successive builds produced VDI SHA-256 `2a8111d1222c2a81a8c07c0fcdaa55d2ae8e
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a 51-sector read-only program partition. The writer supports this layout only.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a 68-sector read-only program partition. The writer supports this layout only.
 
 Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and application objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in each binary and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
 boot/main.rs takes the UEFI memory map into a 128 KiB static buffer and retries stale keys up to three times. It exits boot services, disables maskable interrupts and passes the map and stride to boot/paging.rs. The unsigned image requires x86-64 NX support and four-level paging.
 
-The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for permanent page tables and three for the shell. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
+The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for permanent page tables, three for the shell and one shared zero page. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. The shared zero page is read-only and non-executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
 
 boot/frames.rs tracks the remaining conventional frames with a 128 KiB bitmap. Each bit represents a 4 KiB page below 4 GiB. The allocator searches from the lowest word that may have free bits. It skips low memory below 1 MiB and runtime pages. Each owned frame is cleared on acquisition and release. Only the boot CPU can allocate or release frames, with maskable interrupts disabled.
 
@@ -80,19 +80,30 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **13** requests a final disk flush and S5 power-off. Only the shell can request this. The shell waits for all launched children before accepting another command. There is no multi-session shutdown protocol.
 - **14** starts all four diagnostic modes as a batch. Only the idle shell can start a batch.
 - **15** loads two catalog commands separated by one vertical bar. Both programs must load successfully before either runs. The shell waits for both results.
-- **16** maps one zeroed, writable, non-executable 4 KiB page for the calling child. RDX selects index 0 through 15. Index zero starts at 0x100006000. Each child can hold 64 KiB of additional memory.
-- **17** unmaps the indexed child page and invalidates its translation before releasing the frame. Both page operations return the virtual address on success. Duplicate maps, absent pages on unmap, invalid indices, allocation failure and calls by the shell return all ones.
+- **16** reserves one anonymous, non-executable 4 KiB page for the calling child. Reservation consumes no private frame. RDX selects index 0 through 15. Index zero starts at 0x100006000. Each child can hold 64 KiB of additional memory.
+- **17** unmaps the indexed child page and invalidates its translation before releasing the frame. Both page operations return the virtual address on success. Duplicate maps, absent pages on unmap, invalid indices and calls by the shell return all ones.
 - **18** returns the free frame count to the shell. Run `mem` to display the count in hexadecimal. Multiply by 4096 for available bytes in this allocator.
+- **19** reports the calling child's heap slot state for the index in RDX. Zero means absent, one reserved, two shared zero and three private. Invalid indices and shell requests return all ones. No physical addresses are exposed.
 
 Calls 1, 2, 9, 10 and 15 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
 
+### Anonymous demand paging
+
+Run `run vmem` to reserve all 16 slots. The program reads the last word of eight pages, checks for zero, then writes distinct values to all 16. It checks each transition with operation 19, verifies the stored words and releases every page.
+
+A first read maps the shared zero page read-only. A first write to a reservation or a write to that shared page obtains a cleared private frame. The CPU retries the faulting instruction after the kernel replaces the translation. Copy-on-write is limited to zero pages. There is no process cloning or file-backed paging.
+
+The user page-fault entry exchanges RDX with the hardware error word and tags the error in bit 63. The scheduler saves the remaining registers and reads CR2. It retries only user data faults with error 4 or 6 on a reservation or error 7 on a shared zero mapping. Allocation failure, instruction fetches, unreserved addresses and unexpected protection faults terminate the child with result 14. Kernel fault handling is unchanged.
+
+`pair vmem stale | vmem` deliberately reads an unmapped word in the first program. Expect one successful report and one program failure. The serial test checks the free frame count, launches the diagnostic again and verifies the shell still works.
+
 ### Scheduling and fault recovery
 
 boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. It visits the shell and occupied child slots in round-robin order, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and up to four children. Only the slot count is fixed. Each launch obtains pages from the shared allocator. Extended state such as AVX and per-task TLS is unsupported.
 
-Run **probe** to start four workers together. Each checks that its stack starts clear and stores a distinct value at the same address used by the shell. It loads the mode number into R12 and XMM15 before waiting for timer preemption. Each worker fills all 16 private page slots, rejects a duplicate and an out-of-range map, then verifies both register values and its own stack and heap words after resuming. It unmaps the last page, rejects a second unmap and reads back zero after remapping. Workers leave their pages allocated to exercise cleanup. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
+Run **probe** to start four workers together. Each checks that its stack starts clear and stores a distinct value at the same address used by the shell. It loads the mode number into R12 and XMM15 before waiting for timer preemption. Each worker fills all 16 private page slots, rejects a duplicate and an out-of-range map, then verifies both register values and its own stack and heap words after resuming. It unmaps the last page, rejects a second unmap and reads back zero after remapping. Workers leave their reservations and shared mappings in place to exercise cleanup. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
 
 Run **probe-restart** to launch a diagnostic batch and immediately trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels all outstanding workers, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
 
@@ -117,9 +128,9 @@ Try `pair calc 6 * 7 | wc saved` to run two independent programs. The bar separa
 
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
-The builder packs calc, wc and grep into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198740. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
+The builder packs calc, wc, grep and vmem into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198757. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
 
-boot/process.rs lends each child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches to another address space before releasing its seven initial frames and all outstanding private pages. Shell restart cancels the batch. The smoke runner compares free frame counts before and after each normal serial workload, including failed paired launches, worker faults and shell restart. There is no demand paging, swapping or multicore allocation yet.
+boot/process.rs lends each child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches to another address space before releasing its seven initial frames and all outstanding private pages. Shell restart cancels the batch. The smoke runner compares free frame counts before and after each normal serial workload, including failed paired launches, worker faults and shell restart. Swapping and multicore allocation remain open.
 
 ### Persistent storage
 

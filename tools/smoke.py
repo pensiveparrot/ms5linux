@@ -94,7 +94,7 @@ def exercise(conn, log, phase, token, vm):
         keyboard_demo(vm)
         # A single socket read can contain all three keyboard exchanges.
         demo = receive(b"42\r\nms5> ", b"/ (ahci)")
-        if b"calc\r\nwc\r\ngrep" not in demo:
+        if b"calc\r\nwc\r\ngrep\r\nvmem" not in demo:
             raise RuntimeError("keyboard catalog output missing")
         vbox("controlvm", vm, "screenshotpng", OUT/"console.png")
         conn.sendall(b"clear\r")
@@ -131,7 +131,17 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok")
     conn.sendall(b"apps\r")
-    receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\n")
+    receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\nvmem\r\n")
+    report = b"vmem: 16 reserved, 8 zero-page reads, 8 copy-on-write, 8 direct writes, 16 released\r\n"
+    conn.sendall(b"run vmem\r")
+    receive(b"ms5> ", report)
+    if phase == "write":
+        conn.sendall(b"pair vmem stale | vmem\r")
+        reply = receive(b"ms5> ", b"error: program failed")
+        if reply.count(report) != 1 or free_frames() != baseline:
+            raise RuntimeError("unmapped access affected sibling or leaked pages")
+        conn.sendall(b"run vmem\r")
+        receive(b"ms5> ", report)
     if phase == "bad-app":
         for _ in range(2):
             conn.sendall(b"calc 6 * 7\r")

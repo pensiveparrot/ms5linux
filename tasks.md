@@ -25,6 +25,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Start two catalog applications together, report separate results and cancel incomplete launches before execution.
 - [x] Allocate child frames dynamically from the remaining conventional memory below 4 GiB. Recover from a partial allocation and verify frame counts across launches, exits and faults.
 - [x] Map and unmap up to 16 private pages per child. Test quotas, zeroed reuse, isolation across preemption and teardown with outstanding mappings.
+- [x] Back child reservations on demand. Test shared zero reads, copy-on-write, direct first writes and failure after unmap alongside a healthy sibling.
 - [ ] Generalize executable loading beyond the build catalog and support extended register state and per-task TLS.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [ ] Implement verified EFI boot and device interrupts. Replace polled input and test more keyboard layouts and display modes.

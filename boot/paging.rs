@@ -104,6 +104,7 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     if top > LIMIT {
         return None;
     }
+    let zero = frames.table()?.as_ptr() as usize;
     let root = frames.table()?;
     let pdpt = frames.table()?;
     root[0] = link(pdpt) | 4;
@@ -117,6 +118,8 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
             for leaf in pt {
                 *leaf = if address == 0 || address == guard {
                     0
+                } else if address == zero {
+                    address as u64 | 1 | NX
                 } else if text.contains(&address) {
                     address as u64 | 1
                 } else {
@@ -141,7 +144,7 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     pt[1] = code.as_ptr() as u64 | 5;
     pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
-    crate::process::configure(pdpt.as_ptr());
+    crate::process::configure(pdpt.as_ptr(), zero);
     // Exercise a real partial allocation before admitting the rest of RAM.
     for _ in 0..6 {
         crate::frames::admit(frames.next_page()?)?;

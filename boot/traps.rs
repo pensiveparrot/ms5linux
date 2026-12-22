@@ -59,9 +59,11 @@ ms5_protection:
 ms5_page:
     cmp qword ptr [rsp + 16], 0x33
     jne 6f
-    add rsp, 8
-    mov edx, 14
-    jmp ms5_discard
+    # Reuse the error word for the saved user RDX. Mark the error as
+    # a page fault so the scheduler can retry with every register intact.
+    xchg [rsp], rdx
+    bts rdx, 63
+    jmp ms5_save
 6:
     # IST frame starts with error code, saved RIP, CS and flags.
     # Match fault address, saved instruction and error code for each probe.
