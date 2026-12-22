@@ -1,6 +1,10 @@
 //! Shell-only stopped VM prototypes. The boot CPU serializes access through
 //! the shell call gate. No worker, hardware page tables or vCPU exists yet.
-use super::{decimal, print, serial::Session, store, unpack};
+use super::{
+    decimal, print,
+    serial::{History, Reason, Session},
+    store, unpack,
+};
 use crate::frames::{self, Frame};
 
 const PAGE: usize = 4096;
@@ -179,6 +183,7 @@ impl Machine {
 
 pub struct Table {
     last: u32,
+    history: History,
     slots: [Option<Machine>; 4],
 }
 
@@ -186,13 +191,18 @@ impl Table {
     pub const fn new() -> Self {
         Self {
             last: 0,
+            history: History::new(),
             slots: [const { None }; 4],
         }
     }
 
     pub fn clear(&mut self) {
         for slot in &mut self.slots {
-            *slot = None;
+            if let Some(machine) = slot.take() {
+                if let Some(session) = machine.paused {
+                    self.history.record(machine.id, &session, Reason::Reset);
+                }
+            }
         }
     }
 
@@ -258,8 +268,28 @@ impl Table {
     }
 
     pub fn stop(&mut self, id: u32) -> Status {
-        self.machine(id)?.paused.take().ok_or(IDLE)?;
+        let session = self.machine(id)?.paused.take().ok_or(IDLE)?;
+        self.history.record(id, &session, Reason::Stop);
         Ok(())
+    }
+
+    pub fn exits(&self, id: Option<u32>) {
+        let mut found = false;
+        for record in self.history.entries(id) {
+            found = true;
+            print(b"handle ");
+            decimal(record.id);
+            print(b" exit=");
+            print(record.reason.label());
+            print(b" offset=");
+            decimal(record.offset);
+            print(b" completed=");
+            decimal(record.completed);
+            print(b"\r\n");
+        }
+        if !found {
+            print(b"No recorded serial exits\r\n");
+        }
     }
 
     pub fn serial(&mut self, id: u32, start: Option<(usize, usize)>, steps: u32) -> Status {
@@ -273,10 +303,18 @@ impl Table {
         } else {
             self.machine(id)?.paused.take().ok_or(IDLE)?
         };
-        if let Some(output) = session.advance(steps)? {
+        let result = match session.advance(steps) {
+            Err(fault) => {
+                self.history.record(id, &session, Reason::Fault(fault));
+                return Err(fault.message());
+            }
+            Ok(result) => result,
+        };
+        if let Some(output) = result {
             print(b"Software x86 HLT, virtual COM1: ");
             print(output);
             print(b"\r\n");
+            self.history.record(id, &session, Reason::Halt);
         } else {
             print(if session.waiting() {
                 b"Waiting for virtual COM1 input, instructions remaining="
@@ -364,7 +402,9 @@ impl Table {
     pub fn close(&mut self, id: u32) -> bool {
         for slot in &mut self.slots {
             if slot.as_ref().is_some_and(|m| m.id == id) {
-                *slot = None;
+                if let Some(session) = slot.take().and_then(|m| m.paused) {
+                    self.history.record(id, &session, Reason::Close);
+                }
                 return true;
             }
         }

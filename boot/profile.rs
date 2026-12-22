@@ -236,6 +236,16 @@ impl Root {
                 Err(message) => print(message),
             };
         }
+        if command == Some(b"exits") {
+            let id = match words.next() {
+                None => None,
+                Some(value) => match number(value, 1, u32::MAX) {
+                    Some(id) if words.next().is_none() => Some(id),
+                    _ => return print(b"usage: vm exits [ID]\r\n"),
+                },
+            };
+            return self.handles.exits(id);
+        }
         if command == Some(b"input") {
             const USAGE: &[u8] = b"usage: vm input ID TEXT\r\n";
             let mut args = line.splitn(4, |&b| b == b' ').skip(2);
@@ -394,7 +404,7 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
-            print(b"vm input ID TEXT\r\n");
+            print(b"vm input ID TEXT | vm exits [ID]\r\n");
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");

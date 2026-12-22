@@ -656,6 +656,18 @@ Expect `serial-waiting remaining=255 queued=0` before input and `Software x86 HL
 
 Use `vm input ID TEXT` while waiting or paused. It appends printable ASCII to that diagnostic's 64-byte queue. Spaces after the argument separator count as input. Enter submits the shell command without sending a newline. The shell echoes the command, so use test data. Requests that exceed the available space or contain unsupported bytes leave the queue unchanged. `vm handles` shows the queued count. Use `vm resume ID` to continue. Ending the diagnostic discards unread input.
 
+### Inspect serial diagnostic exits
+
+Run `vm exits` for the eight most recent software diagnostic exits across all handles, newest first. Use `vm exits 1` to filter that history by handle ID, even after closing handle 1. For the OK program above a successful run produces the following record.
+
+```text
+handle 1 exit=halt offset=9 completed=6
+```
+
+The offset is the zero-based byte position of the last attempted instruction relative to the start of the diagnostic. A truncated instruction points to its first byte. The completed count includes a successful HLT and excludes a faulting instruction or a read that was still waiting. An instruction-limit exit reports the last completed instruction.
+
+A pause, an input wait or a rejected start adds no entry. Ending a paused session records `stop`, `close` or `shell-reset`. Fault reasons include `fetch`, `opcode`, `port`, `nonprintable`, `output-full` and `limit`. The history retains no filenames, code, registers or console data. It survives shell restart in RAM and clears on reboot.
+
 ### Check virtualization features
 
 Run `vm caps` in a live or persistent shell. The report describes the CPU presented to ms5linux. Inside VirtualBox, the physical CPU may support features the outer VM hides. If both VMX and SVM are absent, check whether the host firmware and outer hypervisor expose virtualization. You can still create, edit and budget offline plans.

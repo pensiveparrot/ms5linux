@@ -182,8 +182,12 @@ def exercise(conn, log, phase, token, vm):
         (b"write Label baf803eceeeceeeceef4", b"saved in RAM only"),
         (b"vm hex 1 40 Label", b"Loaded bytes=10"),
         (b"vm protect 1 0 1 ro", b"VM page permissions updated"),
+        (b"vm ex\t", b"No recorded serial exits"),
+        (b"vm exits 0", b"usage: vm exits [ID]"),
+        (b"vm exits 1 2", b"usage: vm exits [ID]"),
         (b"vm ser\t 1 0 10 3", b"Software serial paused, instructions remaining=253"),
         (b"vm handles", b"serial-paused remaining=253"),
+        (b"vm exits 1", b"No recorded serial exits"),
         (b"vm resume 1 0", b"usage: vm serial"),
         (b"vm resume 1 257", b"usage: vm serial"),
         (b"vm serial 1 0 10", b"error: resume or stop"),
@@ -196,6 +200,8 @@ def exercise(conn, log, phase, token, vm):
         (b"vm serial 1 0 10 3", b"Software serial paused"),
         (b"vm stop 1", b"Software serial diagnostic stopped"),
         (b"vm stop 1", b"error: no paused diagnostic"),
+        (b"vm exits 1", b"handle 1 exit=stop offset=5 completed=3\r\n"
+         b"handle 1 exit=halt offset=9 completed=6\r\nms5> "),
         (b"vm input 1 idle", b"error: no paused diagnostic"),
         (b"vm serial 1 40 10", b"Waiting for virtual COM1 input, instructions remaining=255"),
         (b"vm resume 1", b"Waiting for virtual COM1 input, instructions remaining=255"),
@@ -219,6 +225,9 @@ def exercise(conn, log, phase, token, vm):
         (b"vm serial 1 4095 2", b"error: VM range not fully backed"),
         (b"vm serial 1 0 121", b"usage: vm serial"),
         (b"vm serial 1 0 0", b"usage: vm serial"),
+        (b"vm exits", b"handle 1 exit=port offset=5 completed=2\r\n"
+         b"handle 1 exit=limit offset=0 completed=256\r\n"
+         b"handle 1 exit=fetch offset=9 completed=5\r\n"),
         (b"vm protect 1 0 1 rw", b"VM page permissions updated"),
         (b"rm Label", b"saved in RAM only"),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
@@ -295,9 +304,20 @@ def exercise(conn, log, phase, token, vm):
         (b"rollback", b"modified Lab"),
         (b"rollback confirm", b"saved in RAM only"),
         (b"run vmem", b"16 released"),
+        (b"vm protect 1 0 1 ro", b"VM page permissions updated"),
+        (b"vm serial 1 40 10", b"Waiting for virtual COM1 input"),
         (b"probe-restart", b"MS5 shell restart fault=6"),
         (b"\x10cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"vm handles", b"VM handles=0"),
+        (b"vm exits 1", b"handle 1 exit=shell-reset offset=3 completed=1\r\n"
+         b"handle 1 exit=port offset=5 completed=2\r\n"
+         b"handle 1 exit=limit offset=0 completed=256\r\n"
+         b"handle 1 exit=fetch offset=9 completed=5\r\n"
+         b"handle 1 exit=stop offset=3 completed=1\r\n"
+         b"handle 1 exit=stop offset=0 completed=1\r\n"
+         b"handle 1 exit=halt offset=9 completed=8\r\n"
+         b"handle 1 exit=stop offset=5 completed=3\r\nms5> "),
+        (b"vm exits 5", b"No recorded serial exits"),
         (b"vm close 5", b"error: unknown VM handle"),
         (b"vm open Lab", b"Stopped VM handle 6"),
         (b"vm handles", b"handle 6 Lab vCPU=2 RAM-MiB=1024 backed-KiB=8 stopped"),

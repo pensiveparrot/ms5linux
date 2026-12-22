@@ -144,6 +144,8 @@ def package():
             or b"error: VM page is read-only" not in loaded
             or b"Read-only pages: none\r\n" not in reopened
             or b"error: protect VM code pages read-only first" not in reopened
+            or b"handle 1 exit=halt offset=7 completed=6\r\nhandle 3 exit=halt offset=7 completed=6" not in reopened
+            or b"handle 2 exit=close offset=0 completed=1" not in reopened
             or b"Software serial paused, instructions remaining=253" not in reopened
             or b"Software serial paused, instructions remaining=255" not in reopened
             or b"Software x86 HLT, virtual COM1: OK\r\n" not in reopened
@@ -243,6 +245,8 @@ def package():
                 or b"serial-paused remaining=255 queued=1" not in log
                 or b"Software x86 HLT, virtual COM1: A B\r\n" not in log
                 or b"Software serial paused, instructions remaining=1\r\n" not in log
+                or b"handle 1 exit=shell-reset offset=3 completed=1\r\n" not in log
+                or b"handle 1 exit=limit offset=0 completed=256\r\nhandle 1 exit=fetch offset=9 completed=5" not in log
                 or b"Software serial diagnostic stopped" not in log
                 or b"error: resume or stop the paused diagnostic first" not in log
                 or b"error: VM instruction limit" not in log

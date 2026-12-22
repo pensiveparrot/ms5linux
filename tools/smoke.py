@@ -542,6 +542,11 @@ def exercise(conn, log, phase, token, vm):
             (b"vm close 3", b"VM handle closed"),
             (b"vm close 1", b"VM handle closed"),
             (b"vm serial 1 4094 10", b"error: unknown VM handle"),
+            (b"vm exits 2", b"handle 2 exit=close offset=0 completed=1\r\nms5> "),
+            (b"vm exits", b"handle 1 exit=halt offset=7 completed=6\r\n"
+             b"handle 3 exit=halt offset=7 completed=6\r\n"
+             b"handle 1 exit=halt offset=9 completed=6\r\n"
+             b"handle 2 exit=close offset=0 completed=1\r\nms5> "),
         ],
         "rollback-write": [
             (b"rollback", b"error: no previous snapshot"),
