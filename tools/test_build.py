@@ -177,6 +177,16 @@ class Migration(unittest.TestCase):
             migrate(self.source, self.target)
         self.assertEqual(self.source.read_bytes(), before)
 
+    def test_migration_flush_failure(self):
+        from unittest.mock import patch
+        self.fixture(legacy(8, b"old"), legacy(9, b"new"))
+        before = self.source.read_bytes()
+        with patch("vdi.os.fsync", side_effect=OSError("flush failed")):
+            with self.assertRaisesRegex(OSError, "flush failed"):
+                migrate(self.source, self.target)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.source.read_bytes(), before)
+
     def test_fallback(self):
         broken = legacy(9, b"bad")
         broken[45] ^= 1

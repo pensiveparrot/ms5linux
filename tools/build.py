@@ -9,9 +9,10 @@ from struct import pack, pack_into, unpack_from
 from uuid import UUID
 from zlib import crc32
 
+from vdi import BLOCK, publish
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build"
-BLOCK = 1 << 20
 BLOCKS = 128
 SECTORS = BLOCKS * 2048
 ESP = 2048
@@ -117,25 +118,12 @@ class Disk:
         self.put(first + 3, payload)
 
     def write(self, path, *, exclusive=False):
-        header = bytearray(2 * BLOCK)
-        pack_into("<64sIIIII", header, 0, b"<<< ms5linux developer disk >>>\n",
-                  0xbeda107f, 0x10001, 400, 1, 0)
-        pack_into("<IIIIIII", header, 340, BLOCK, 2*BLOCK, 0, 0, 0, 512, 0)
-        # VDI v1.1 stores disk size at byte 368.
-        pack_into("<QIIII", header, 368, BLOCK*BLOCKS, BLOCK, 0, BLOCKS, len(self.blocks))
-        pack_into("<I", header, 468, 512)
-        order = sorted(self.blocks)
         digest = hashlib.sha256()
-        header[BLOCK:BLOCK + 4*BLOCKS] = b"\xff" * (4*BLOCKS)
-        for slot, index in enumerate(order):
-            pack_into("<I", header, BLOCK + 4*index, slot)
+        for index in sorted(self.blocks):
             digest.update(pack("<I", index))
             digest.update(self.blocks[index])
-        header[392:424] = identity(digest.digest()) + identity(b"mod" + digest.digest())
-        with path.open("xb" if exclusive else "wb") as output:
-            output.write(header)
-            for index in order:
-                output.write(self.blocks[index])
+        ids = identity(digest.digest()) + identity(b"mod" + digest.digest())
+        publish(path, BLOCKS, self.blocks, self.blocks.__getitem__, ids=ids, replace=not exclusive)
 
 
 def audit(payload, link_map):
@@ -292,7 +280,7 @@ def build(power_test=False):
     disk.fat(payload)
     path = dest/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), obj, efi, path]
+    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), ROOT/"tools/vdi.py", obj, efi, path]
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}

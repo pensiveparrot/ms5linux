@@ -51,7 +51,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 ## M3 · Desktop and disk images — OS-03, VM-01, VM-02
 
 - [ ] Implement compositor, shell, theme, keyboard navigation, accessibility, settings and local application workflows.
-- [ ] Extend the M0 writer with fixed and dynamic allocation, validation, locking, cloning and recovery. Test zero reads, corrupt maps, aliases and interrupted publication.
+- [x] Share a host-side fixed and dynamic VDI codec across builds and offline editing. Test zero reads, corrupt maps, alias locking, independent clones, publication failures and VirtualBox boots.
+- [ ] Add live block allocation, mapping journal, flush and crash recovery. Qualify physical space accounting and disk detach in the guest manager.
 - [ ] Preinstall the manager and disk editor. Complete the offline disk suite on a host with virtualization disabled.
 
 ## M4 · Workstation and VM setup — OS-04, VM-03

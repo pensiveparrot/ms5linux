@@ -3,7 +3,7 @@ from pathlib import Path
 from build import ROOT_SECTORS, SNAPSHOT
 import re
 import socket
-import shutil
+from vdi import clone
 from struct import unpack
 import subprocess
 import time
@@ -449,11 +449,8 @@ def migrated_boot():
 
 def run_copy(image, phases, token, runner=exercise):
     disk = OUT/(uuid.uuid4().hex + ".vdi")
-    # Give each byte copy a distinct VDI identity without registering the source.
-    with image.open("rb") as source, disk.open("xb+") as copy:
-        shutil.copyfileobj(source, copy)
-        copy.seek(392)
-        copy.write(uuid.uuid4().bytes_le)
+    # Boot fixed clones for the control pair and dynamic clones for persistence.
+    clone(image, disk, fixed=phases[0] == "control")
     try:
         for phase in phases:
             if phase in ("recover", "invalid", "bad-app", "bad-extra", "duplicate-extra"):

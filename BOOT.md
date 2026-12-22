@@ -11,15 +11,39 @@ Run from the repository root with Python 3.13.17, rustc 1.100.1 for x86_64-pc-wi
 ~~~powershell
 python tools/build.py
 python tools/test_build.py
+python tools/test_vdi.py
 python tools/smoke.py
 python tools/power_test.py
 ~~~
 
-After all four commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random persistence marker. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all five commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random persistence marker. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
+
+## Offline disk editor
+
+Run these examples from the repository root after building. Use unused names in a trusted local directory with hard-link support. Power off and close the source disk first. Keep the original separate from test machines.
+
+~~~powershell
+python tools/vdi.py create build/blank.vdi 64
+python tools/vdi.py create build/allocated.vdi 64 --fixed
+python tools/vdi.py inspect build/ms5linux-x86_64.vdi
+python tools/vdi.py validate build/ms5linux-x86_64.vdi
+python tools/vdi.py clone build/ms5linux-x86_64.vdi build/working.vdi
+python tools/vdi.py clone build/ms5linux-x86_64.vdi build/fixed-boot.vdi --fixed
+~~~
+
+Creation takes a whole number of MiB. New disks contain zeros and have no partitions. Cloning preserves allocation type by default and gives the copy fresh disk and modification IDs. Use --fixed to materialize all blocks. A bootable source yields a bootable clone. The tool never registers media or starts a VM.
+
+Inspect and validate both check the container and report JSON. capacity_bytes counts guest bytes, allocated_blocks counts mapped MiB blocks, and file_bytes includes two MiB of metadata. Host compression and filesystem allocation can change physical usage. Validation covers structure, not guest filesystems or data integrity. A failed command returns a nonzero status.
+
+The builder, migration tool, extension writer and editor share tools/vdi.py using the existing Python standard library. This implementation accepts standalone VDI 1.1 images with a 400-byte header, 512-byte sectors, 1 MiB blocks, a map at 1 MiB and data at 2 MiB. A single map limits capacity to 256 GiB. Unsupported layouts, parent references, duplicate or missing slots and inconsistent lengths fail before copying. The reader treats free and explicit zero entries as zero-filled blocks.
+
+On Windows the editor opens an existing regular file without sharing and verifies its identity. POSIX locks are advisory. Use a stopped image on a trusted host. The editor stages output on the destination filesystem, flushes it, validates the map and compares each mapped block against the source before publishing with a no-overwrite hard link. Only the build command may replace its own generated image. Work scales with map size and allocated bytes, with one block at a time per stream. Fixed creation writes and verifies the entire capacity. Allow space for the full file.
+
+An interrupted command can leave a private .ms5-vdi- staging directory. Preserve the source and validate any published output before use. The tool has no live block writer, journal, automatic crash cleanup or guest UI. Host power-loss durability of directory changes remains unqualified.
 
 ## Evidence on one Windows host
 
@@ -219,6 +243,6 @@ Use the old powered-off standalone developer disk as input and an unused path fo
 python tools/migrate.py previous.vdi upgraded.vdi
 ~~~
 
-The converter reads the newest valid v1 snapshot, validates names, text and checksums, then creates a fresh v2 disk with two identical generation-zero copies and new disk identifiers. Only text files transfer. It refuses ambiguous generations, a modified template or an existing destination. Boot a copy of the result and verify your files before retiring the original. Differencing disks, raw devices and the older single-marker format are unsupported.
+The converter reads the newest valid v1 snapshot, validates names, text and checksums, then creates a fresh v2 disk with two identical generation-zero copies and new disk identifiers. The converter uses the same staged publication and read-back verification as the disk editor. Only text files transfer. It refuses ambiguous generations, a modified template or an existing destination. Boot a copy of the result and verify your files before retiring the original. Differencing disks, raw devices and the older single-marker format are unsupported.
 
 Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.

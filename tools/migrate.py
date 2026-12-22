@@ -1,32 +1,26 @@
 """Copy text files from a powered-off MS5FS001 developer VDI into a fresh MS5FS002 VDI."""
 import argparse
-from hashlib import sha256
+from hashlib import file_digest
 import json
 from pathlib import Path
 import re
 from struct import unpack_from
-from uuid import uuid4
 from zlib import crc32
 
 from build import BLOCK, BLOCKS, ESP, LENGTH, OUT, snapshot_v2
+from vdi import DATA, FREE, locked, parse, publish
 
 
 def root_offset(stream):
     """Only accept this project's standalone dynamic VDI geometry."""
-    header = stream.read(512)
-    if (len(header) != 512 or
-            unpack_from("<III", header, 64) != (0xbeda107f, 0x10001, 400) or
-            unpack_from("<I", header, 76)[0] != 1 or
-            unpack_from("<II", header, 340) != (BLOCK, 2*BLOCK) or
-            unpack_from("<QIII", header, 368) != (BLOCK*BLOCKS, BLOCK, 0, BLOCKS) or
-            any(header[424:456])):
+    image = parse(stream)
+    if image.fixed or len(image.slots) != BLOCKS:
         raise ValueError("expected a standalone ms5linux developer VDI")
     block, offset = divmod((ESP + LENGTH)*512, BLOCK)
-    stream.seek(BLOCK + 4*block)
-    slot, = unpack_from("<I", stream.read(4))
-    if slot >= unpack_from("<I", header, 388)[0]:
+    slot = image.slots[block]
+    if slot >= FREE-1:
         raise ValueError("unallocated root block")
-    return (slot+2)*BLOCK + offset
+    return DATA + slot*BLOCK + offset
 
 
 def decode(raw):
@@ -47,7 +41,7 @@ def decode(raw):
 
 
 def migrate(source, target):
-    with source.open("rb") as old:
+    with locked(source) as old:
         old.seek(root_offset(old))
         copies = [old.read(512), old.read(512)]
     valid = [(unpack_from("<I", raw, 8)[0], raw, files)
@@ -60,19 +54,18 @@ def migrate(source, target):
 
     template = OUT/"ms5linux-x86_64.vdi"
     expected = json.loads((OUT/"manifest.json").read_text())["sha256"]["build/" + template.name]
-    with template.open("rb") as base:
-        offset = root_offset(base)
-        base.seek(0)
-        image = bytearray(base.read())
-    if sha256(image).hexdigest() != expected:
-        raise ValueError("template changed since build")
-    volume = snapshot_v2(files.items()) * 2
-    if image[offset:offset+len(volume)] != snapshot_v2() * 2:
-        raise ValueError("expected an empty MS5FS002 template")
-    image[offset:offset+len(volume)] = volume
-    image[392:424] = uuid4().bytes_le + uuid4().bytes_le
-    with target.open("xb") as output:
-        output.write(image)
+    with locked(template) as base:
+        if file_digest(base, "sha256").hexdigest() != expected:
+            raise ValueError("template changed since build")
+        image = parse(base)
+        block, offset = divmod((ESP + LENGTH)*512, BLOCK)
+        root = bytearray(image.read(base, block))
+        volume = snapshot_v2(files.items()) * 2
+        if root[offset:offset+len(volume)] != snapshot_v2() * 2:
+            raise ValueError("expected an empty MS5FS002 template")
+        root[offset:offset+len(volume)] = volume
+        indices = (i for i, slot in enumerate(image.slots) if slot < FREE-1)
+        publish(target, BLOCKS, indices, lambda i: root if i == block else image.read(base, i))
     return generation, len(files), len(valid)
 
 
