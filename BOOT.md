@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. There is no authentication, second process or user fault containment.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs a restricted diagnostic worker. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -12,13 +12,13 @@ python tools/test_build.py
 python tools/smoke.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, ticks or halt. Halt stops the CPU and leaves power control to VirtualBox.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `b46f06f63cbfc2cf6a264751e9b5309a94d28e34d27a9c7d9094066072c0e93a`. Six VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `38f208fcc9b099c20dc2ed664815de4451420194f93c067de16cac17e6f064ee`. Six VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
-- **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. A sixth file, invalid path and oversized line are rejected.
+- **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. A sixth file, invalid path and oversized line are rejected. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
@@ -33,25 +33,37 @@ Rust provides bounded slices and direct access to the EFI calling convention and
 
 boot/main.rs takes the UEFI memory map into a 128 KiB static buffer and retries stale keys up to three times. It exits boot services, disables maskable interrupts and passes the map and stride to boot/paging.rs. The unsigned image requires x86-64 NX support and four-level paging.
 
-The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for page tables and three more for the shell. It never frees them. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
+The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,060 conventional frames between 1 MiB and 4 GiB for page tables and four more for shared user code, constants and two private stacks. It never frees them. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
 
-The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. The page fault handler returns with IRETQ only for the three expected fault sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
+The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
 
-### User task and prototype ABI 1
+### User tasks and prototype ABI 1
 
-tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissions, and embeds two pages plus the entry offset. Relative to that base, offset 0x1000 maps user code RX, 0x2000 maps constants read-only and 0x4000 maps a writable non-executable stack. The intervening guard and all other user pages are absent. Low identity mappings remain supervisor-only. The kernel and shell share a page-table root. boot/task.rs enters user mode through IRETQ with interrupts enabled, IOPL zero and Win64 stack alignment.
+tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissions, and embeds two pages plus the entry offset. Relative to that base, offset 0x1000 maps user code RX, 0x2000 maps constants read-only and 0x4000 maps a writable non-executable stack. The intervening guard and all other user pages are absent. Low identity mappings remain supervisor-only. Each task has a separate page-table root and private stack at the same virtual address. Both roots reference the same supervisor mappings, read-only user constants and executable code. boot/task.rs enters user mode through IRETQ with interrupts enabled, IOPL zero and Win64 stack alignment.
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
-- **0** waits for one COM1 byte. When the FIFO is empty, the CPU halts until an interrupt wakes it.
+- **0** waits for one COM1 byte. When the FIFO is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** prints a byte string and returns its length.
 - **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
-- **4** halts the machine. This authority is specific to the single test shell.
+- **4** halts the machine. Only the shell may use operations 0, 1, 2 and 4.
+- **5** identifies the shell as zero or returns the worker mode.
+- **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only while the slot is free.
+- **7** returns the worker result to the shell. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it.
+- **8** requests worker exit on the next timer tick. RDX zero means success.
 
 Calls 1 and 2 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
 
-The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Unhandled user faults halt the guest. Register state isolation between multiple tasks, time calibration and interrupt-driven serial input remain open.
+The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
+
+### Scheduling and fault recovery
+
+boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. With both slots active it alternates tasks, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling has fixed memory cost and no dynamic process allocation. Extended state such as AVX and per-task TLS is unsupported.
+
+Run **probe** to start four workers in sequence. Each checks that its stack starts clear, stores a distinct value at the same address used by the shell and waits for a timer preemption. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The smoke runner repeats the probe on each valid mount.
+
+Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. These checks cover the built-in executable only.
 
 ### Persistent storage
 
@@ -59,4 +71,4 @@ boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstandin
 
 boot/fs.rs selects the highest valid generation. Each 512-byte snapshot contains the eight-byte MS5FS001 signature, a little-endian generation counter, 16 reserved bytes, five records and a CRC32. Each record holds a 16-byte name and 80 bytes of printable ASCII text, padded with zeros. Names allow letters, digits, dots, underscores and hyphens. Empty values are unsupported. Lookup scans at most five records. On mutation the kernel writes and flushes the alternate sector. A failed write stops the monitor. One damaged copy allows recovery with possible loss of the last change. If both fail validation, preserve the disk for inspection and start with a fresh build. CRC checks are for accidental corruption only. Actual power interruption during a write remains untested.
 
-Next gates include verified boot, reclaimable page allocation, multitasking, isolated process address spaces and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.
+Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.

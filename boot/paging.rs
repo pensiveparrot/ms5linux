@@ -133,6 +133,25 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     pt[1] = code.as_ptr() as u64 | 5;
     pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
+    // Share lower supervisor mappings and immutable user pages only.
+    let child_root = frames.table()?;
+    let child_pdpt = frames.table()?;
+    let child_pd = frames.table()?;
+    let child_pt = frames.table()?;
+    let child_stack = frames.table()?;
+    child_root[0] = link(child_pdpt) | 4;
+    child_pdpt[..4].copy_from_slice(&pdpt[..4]);
+    child_pdpt[4] = link(child_pd) | 4;
+    child_pd[0] = link(child_pt) | 4;
+    child_pt[1] = pt[1];
+    child_pt[2] = pt[2];
+    child_pt[4] = child_stack.as_ptr() as u64 | 7 | NX;
+    crate::schedule::configure(
+        root.as_ptr() as usize,
+        child_root.as_ptr() as usize,
+        child_stack.as_ptr() as usize,
+        stack.as_ptr() as usize,
+    );
     // Enable NX and supervisor write protection. Clear PGE to evict any
     // inherited global translations. The new stack has Win64 shadow space.
     asm!(

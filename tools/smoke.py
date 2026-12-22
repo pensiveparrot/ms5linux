@@ -57,6 +57,8 @@ def exercise(conn, log, phase, token):
     receive(b"ms5> ", b"/ (ahci)")
     if ticks() <= first:
         raise RuntimeError("timer failed to advance across input")
+    conn.sendall(b"probe\r")
+    receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
     marker = (b"cat marker", b"\r\n" + token + b"\r\n")
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
@@ -64,6 +66,9 @@ def exercise(conn, log, phase, token):
         "write": [
             (b"pwd", b"/ (ahci)"), absent,
             (b"write marker " + token, b"flushed"),
+            (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
+            marker,
+            (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13"),
             (b"write note old text", b"flushed"),
             (b"write three 3", b"flushed"),
             (b"write four 4", b"flushed"),

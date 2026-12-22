@@ -1,4 +1,4 @@
-//! One ring-3 task and one boot CPU. Interrupt gates keep kernel calls serialized.
+//! Two ring-3 tasks and one boot CPU. Interrupt gates keep kernel calls serialized.
 use crate::{fs::Root, serial};
 use core::{
     arch::{asm, global_asm},
@@ -38,6 +38,8 @@ ms5_tick:
     mov eax, 0xfee000b0
     mov dword ptr [rax], 0
     pop rax
+    cmp qword ptr [rsp + 8], 0x33
+    je ms5_preempt
     iretq
 ms5_spurious:
     iretq
@@ -50,10 +52,20 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
+    if (5..=8).contains(&op) {
+        return crate::schedule::operation(op, ptr);
+    }
+    if crate::schedule::child() && op != 3 {
+        return usize::MAX;
+    }
     match op {
         0 => loop {
+            crate::schedule::shell_ready();
             if let Some(byte) = serial::poll() {
                 return usize::from(byte);
+            }
+            if crate::schedule::running() {
+                return usize::MAX;
             }
             // Interrupts are otherwise masked in calls. The timer uses IST1,
             // so the suspended syscall frame on IST2 remains intact.

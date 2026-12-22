@@ -1,4 +1,4 @@
-//! First user task. No runtime, direct ports or disk access.
+//! Shell and scheduler test worker. No runtime, direct ports or disk access.
 #![no_std]
 #![no_main]
 
@@ -25,8 +25,79 @@ fn stop(_: &core::panic::PanicInfo) -> ! {
     }
 }
 
+// Both tasks address this unused word at the bottom of their private stack.
+const SENTINEL: *mut u64 = 0x100004000usize as *mut u64;
+
+fn worker(mode: usize) -> ! {
+    let clean = unsafe { core::ptr::read_volatile(SENTINEL) == 0 };
+    unsafe {
+        core::ptr::write_volatile(SENTINEL, 0x22);
+    }
+    // Wait for timer preemption and subsequent restoration. The status call
+    // never yields, so cooperative scheduling cannot satisfy this test.
+    while call(7, 0, 0) == 0 {
+        core::hint::spin_loop();
+    }
+    let restored = unsafe { core::ptr::read_volatile(SENTINEL) == 0x22 };
+    let restricted = call(4, 0, 0) == usize::MAX
+        && call(6, 1, 0) == usize::MAX
+        && call(2, b"ls".as_ptr() as usize, 2) == usize::MAX;
+    if clean && restored && restricted {
+        match mode {
+            1 => {
+                call(8, 0, 0);
+            }
+            2 => unsafe {
+                asm!("mov rax, [rcx]",in("rcx") 0x100003000usize,out("rax") _);
+            },
+            3 => unsafe {
+                asm!("ud2");
+            },
+            4 => unsafe {
+                asm!("hlt");
+            },
+            _ => {}
+        }
+    }
+    if mode != 1 || !clean || !restored || !restricted {
+        call(8, 1, 0);
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn probe() {
+    for (mode, expected) in [(1, 1), (2, 14), (3, 6), (4, 13)] {
+        unsafe {
+            core::ptr::write_volatile(SENTINEL, 0x11);
+        }
+        if call(6, mode, 0) != 0 {
+            print(b"FAIL spawn\r\n");
+            return;
+        }
+        let mut result = 0;
+        for _ in 0..10000000 {
+            result = call(7, 0, 0);
+            if result != 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if result != expected || unsafe { core::ptr::read_volatile(SENTINEL) } != 0x11 {
+            print(b"FAIL scheduler-probe\r\n");
+            return;
+        }
+    }
+    print(b"MS5 preemption=ok stacks=private faults=14,6,13\r\n");
+}
+
 #[no_mangle]
 pub extern "win64" fn shell() -> ! {
+    let mode = call(5, 0, 0);
+    if mode != 0 {
+        worker(mode);
+    }
     // Check unknown operations, supervisor pointers and a crossing end address.
     if call(99, 0, 0) != usize::MAX
         || call(1, 0x100000, 1) != usize::MAX
@@ -80,8 +151,14 @@ pub extern "win64" fn shell() -> ! {
         }
         match line.get(..n).unwrap_or_default() {
             b"" => {}
-            b"help" => print(b"pwd ls write NAME TEXT cat NAME rm NAME ticks halt\r\n"),
+            b"help" => {
+                print(b"pwd ls write NAME TEXT cat NAME rm NAME ticks probe probe-restart halt\r\n")
+            }
             b"pwd" => print(b"/ (ahci)\r\n"),
+            b"probe" => probe(),
+            b"probe-restart" => unsafe {
+                asm!("ud2", options(noreturn));
+            },
             b"ticks" => {
                 let ticks = call(3, 0, 0);
                 let mut digits = [0u8; 16];

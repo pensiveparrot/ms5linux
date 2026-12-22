@@ -17,7 +17,7 @@ Keep the initial build useful under either decision. Pin upstream Nix on the bui
 
 ## R02 · Qualify the experimental boot image
 
-[Prototype evidence](BOOT.md) covers only a single host and one built-in user task. The first release deliverable is a developer disk for a disposable VM. It depends on the M0 build inventory. It can proceed while R01 is open because it needs no guest package manager.
+[Prototype evidence](BOOT.md) covers only one host with two fixed user tasks from the same executable. The first release deliverable is a developer disk for a disposable VM. It depends on the M0 build inventory. It can proceed while R01 is open because it needs no guest package manager.
 
 1. Build an EFI loader and kernel that report boot stages to serial. Stop with a visible diagnostic on a missing kernel or unavailable root device.
 2. Add user mode, a shell, a writable disk filesystem and flush support. Distinguish a RAM filesystem from the mounted disk in shell output.

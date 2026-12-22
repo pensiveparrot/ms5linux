@@ -37,15 +37,32 @@ ms5_unexpected:
     mov ecx, 255
     jmp ms5_fatal
 ms5_invalid:
+    cmp qword ptr [rsp + 8], 0x33
+    jne 6f
+    mov edx, 6
+    jmp ms5_discard
+6:
     mov ecx, 6
     jmp ms5_fatal
 ms5_double:
     mov ecx, 8
     jmp ms5_fatal
 ms5_protection:
+    cmp qword ptr [rsp + 16], 0x33
+    jne 6f
+    add rsp, 8
+    mov edx, 13
+    jmp ms5_discard
+6:
     mov ecx, 13
     jmp ms5_fatal
 ms5_page:
+    cmp qword ptr [rsp + 16], 0x33
+    jne 6f
+    add rsp, 8
+    mov edx, 14
+    jmp ms5_discard
+6:
     # IST frame starts with error code, saved RIP, CS and flags.
     # Match fault address, saved instruction and error code for each probe.
     # WR supervisor protection fault, non-present read, NX fetch respectively.
