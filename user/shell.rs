@@ -159,7 +159,8 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS ticks probe probe-restart halt\r\n")
+                print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS ");
+                print(b"ticks probe probe-restart halt shutdown\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
@@ -184,6 +185,9 @@ pub extern "win64" fn shell() -> ! {
                 }
                 print(&digits);
                 print(b"\r\n");
+            }
+            b"shutdown" => {
+                call(13, 0, 0);
             }
             b"halt" => {
                 call(4, 0, 0);

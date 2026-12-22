@@ -115,6 +115,9 @@ pub struct Root {
 }
 
 impl Root {
+    pub fn sync(&mut self) -> bool {
+        self.disk.flush()
+    }
     pub fn read(&self, name: &[u8]) -> Option<&[u8]> {
         if !valid_name(name) {
             return None;

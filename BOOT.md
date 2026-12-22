@@ -12,19 +12,23 @@ Run from the repository root with Python 3.13.17, rustc 1.100.1 for x86_64-pc-wi
 python tools/build.py
 python tools/test_build.py
 python tools/smoke.py
+python tools/power_test.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+
+The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `eef057e1e80309139a4d577a5ed61422057ece4460d206b0be1efd434faf937d`. Nine VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `3f9297b36fd8a134a72a8764e759fcbe4e7197ef5751d7388bb53e66d13c3d00`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
+- **shutdown.log** records a fresh overwrite and final flush. Before cleanup the harness requires VirtualBox to report power-off. **reboot.log** verifies the overwrite and the original marker in another VM.
 - **control.log** shows absence on an independent copy of the pristine image. It also records PS/2 editing, listing and calculation, followed by a clear-screen check.
 - **prompt.png** and **console.png** show the prompt and keyboard session. A fresh VM with COM1 disabled repeats the commands. The harness requires byte-identical **local-prompt.png** and **local.png** screenshots. The harness compares two clear-screen captures separated by a wrapped help command. **wrap.png** and **scroll.png** show line wrapping and the end of the file capacity test.
 - **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot. Both text programs launch and read a new file.
@@ -69,6 +73,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **10** launches a named application from the build catalog. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
 - **11** lists the catalog for the shell. Listing does not verify disk contents.
 - **12** clears the local console and sends terminal clear and home sequences to COM1. Only the shell can request this.
+- **13** requests a final disk flush and S5 power-off. Only the shell can request this. The shell waits for its single child before accepting another command. There is no multi-session shutdown protocol.
 
 Calls 1, 2, 9 and 10 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
 
@@ -78,7 +83,7 @@ The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter
 
 boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. With both slots active it alternates tasks, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and at most one child. The child pool has fixed capacity. Extended state such as AVX and per-task TLS is unsupported.
 
-Run **probe** to start four workers in sequence. Each checks that its stack starts clear, stores a distinct value at the same address used by the shell and waits for a timer preemption. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The smoke runner repeats the probe on each valid mount.
+Run **probe** to start four workers in sequence. Each checks that its stack starts clear, stores a distinct value at the same address used by the shell and waits for a timer preemption. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
 
 Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
 
@@ -111,9 +116,20 @@ boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstandin
 
 boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 name bytes and 240 printable ASCII text bytes, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
 
-Each mutation writes all 16 data sectors of the inactive copy, flushes, writes its header and flushes again. A failed write or flush halts the monitor. This costs 17 sector writes per change. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector. Actual power interruption during writes remains untested.
+Each mutation writes all 16 data sectors of the inactive copy, flushes, writes its header and flushes again. A failed write or flush halts the monitor. This costs 17 sector writes per change. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector.
 
 The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
+
+### Interrupted writes
+
+Run python tools/power_test.py after the regular build. It builds a diagnostic VDI under build/power with a previous marker and a second file. Only this kernel waits for serial acknowledgement before and after each flush. Each trial overwrites the marker on a fresh disk copy. The harness cuts VM power at the selected pause and remounts that disk in a new VM. See the cut and check serial logs in the build directory.
+
+- Before and after the data flush the previous marker must survive.
+- After the header write but before its flush either complete marker is valid.
+- After the header flush only the new marker is valid.
+- The second file must remain unchanged in every case.
+
+This host returned the previous marker at both data pauses and the new marker at both header pauses. VirtualBox may persist pending writes during forced power-off. These tests do not simulate a host power failure, a torn sector or interruption within a device command.
 
 ### Migration from MS5FS001
 

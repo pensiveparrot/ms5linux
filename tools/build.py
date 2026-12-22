@@ -231,7 +231,7 @@ def user_image(payload):
     return pack("<I",entry) + image
 
 
-def build():
+def build(power_test=False):
     OUT.mkdir(exist_ok=True)
     target = "x86_64-pc-windows-gnu"
     base = Path(os.environ.get("RUST_TOOLCHAIN", Path.home()/".rustup"/"toolchains"/("stable-"+target)))
@@ -259,27 +259,36 @@ def build():
         program.extend(record)
         catalog.extend(pack("<16sIB", name.encode(), crc32(record), reads_file))
     (OUT/"apps.idx").write_bytes(catalog)
-    obj, efi = OUT/"boot.obj", OUT/"boot.efi"
+    dest = OUT/"power" if power_test else OUT
+    dest.mkdir(exist_ok=True)
+    obj, efi = dest/"boot.obj", dest/"boot.efi"
+    flags = ["--cfg", "power_test"] if power_test else []
     subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                     "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
-                    "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
+                    *flags, "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
     subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
                     "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
-                    "/map:build/boot.map", "/out:build/boot.efi", obj], cwd=ROOT, check=True)
+                    f"/map:{dest/'boot.map'}", f"/out:{efi}", obj], cwd=ROOT, check=True)
     payload = efi.read_bytes()
-    audit(payload, (OUT/"boot.map").read_text())
-    test_archive_rejection(linker, obj)
+    audit(payload, (dest/"boot.map").read_text())
+    if (b"CUT data-pending" in payload) != power_test:
+        raise ValueError("unexpected power test configuration")
+    if not power_test:
+        test_archive_rejection(linker, obj)
     disk = Disk()
     disk.gpt(program)
+    if power_test:
+        disk.put(ESP + LENGTH, snapshot_v2([(b"marker", b"old"), (b"keep", b"unchanged")]) * 2)
     disk.fat(payload)
-    path = OUT/"ms5linux-x86_64.vdi"
+    path = dest/"ms5linux-x86_64.vdi"
     disk.write(path)
     files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), obj, efi, path]
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
-    (OUT/"manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(path, manifest["sha256"]["build/" + path.name])
+    (dest/"manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(path, manifest["sha256"][path.relative_to(ROOT).as_posix()])
+    return path
 
 
 if __name__ == "__main__":

@@ -18,13 +18,15 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Launch calc, wc and grep by catalog name. Verify per-program damage rejection and read-only file snapshots.
 - [x] Test copying, renaming and appending text files, including name collisions, capacity limits and cold restart.
 - [x] Expand text storage to 32 files, flush records before publishing a generation, test capacity, recover from data-sector damage and boot an upgraded v1 fixture.
-- [ ] Test power loss at each flush boundary and qualify migration from independently created previous-release disks.
+- [x] Cut VirtualBox power before and after both MS5FS002 flushes. Check generation recovery and unrelated file contents on cold boot.
+- [x] Flush SATA on shell shutdown, request ACPI S5, verify VM power-off and read back the last overwrite on restart.
+- [ ] Test physical power loss and qualify migration from independently created previous-release disks.
 - [ ] Generalize executable loading beyond the build catalog and extend frame allocation, register isolation and fault recovery beyond the single child slot.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [ ] Implement verified EFI boot and device interrupts. Replace polled input and test more keyboard layouts and display modes.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
-- [ ] Implement durable general filesystem writes and shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
+- [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [ ] Publish the experimental VDI with exact VirtualBox settings and serial logs.
 
 ## M2 · Installation and recovery — OS-02

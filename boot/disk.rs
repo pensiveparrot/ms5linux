@@ -242,6 +242,19 @@ impl Disk {
         }
     }
 
+    pub fn flush(&mut self) -> bool {
+        unsafe { self.issue(0xea, 0) }
+    }
+
+    // Present only in the disposable power-interruption test image.
+    #[cfg(power_test)]
+    fn boundary(stage: &[u8]) {
+        crate::serial::print(stage);
+        while crate::serial::poll() != Some(b'+') {
+            core::hint::spin_loop();
+        }
+    }
+
     pub fn save(&mut self, second: bool, image: &[[u8; 512]; 17]) -> bool {
         let base = LBA + u32::from(second) * SECTORS;
         // Flush all records before publishing the generation and its CRC.
@@ -250,6 +263,23 @@ impl Disk {
                 return false;
             }
         }
-        unsafe { self.issue(0xea, 0) && self.write_sector(base, &image[0]) && self.issue(0xea, 0) }
+        #[cfg(power_test)]
+        Self::boundary(b"CUT data-pending\r\n");
+        if !self.flush() {
+            return false;
+        }
+        #[cfg(power_test)]
+        Self::boundary(b"CUT data-flushed\r\n");
+        if !self.write_sector(base, &image[0]) {
+            return false;
+        }
+        #[cfg(power_test)]
+        Self::boundary(b"CUT header-pending\r\n");
+        if !self.flush() {
+            return false;
+        }
+        #[cfg(power_test)]
+        Self::boundary(b"CUT header-flushed\r\n");
+        true
     }
 }

@@ -71,6 +71,17 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // so the suspended syscall frame on IST2 remains intact.
             asm!("sti", "hlt", "cli");
         },
+        13 => {
+            if let Some(root) = &mut *addr_of_mut!(ROOT) {
+                if root.sync() {
+                    crate::power::shutdown();
+                } else {
+                    serial::print(b"FAIL shutdown-flush\r\n");
+                    crate::halt();
+                }
+            }
+            usize::MAX
+        }
         12 => {
             serial::clear();
             0

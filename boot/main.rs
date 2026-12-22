@@ -9,6 +9,7 @@ mod kernel;
 mod keyboard;
 mod memory;
 mod paging;
+mod power;
 mod process;
 mod schedule;
 mod serial;
@@ -37,6 +38,8 @@ struct System {
     stdout: *mut Console,
     stderr_and_runtime: [usize; 3],
     boot: *const Services,
+    config_count: usize,
+    config: *const power::Config,
 }
 
 #[repr(C)]
@@ -77,6 +80,7 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize
     }
     let bs = &*(*system).boot;
     console::discover(bs.locate);
+    power::init((*system).config, (*system).config_count);
     let (mut key, mut stride, mut version) = (0, 0, 0);
     for _ in 0..3 {
         let mut size = 131072;

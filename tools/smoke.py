@@ -50,6 +50,8 @@ def exercise(conn, log, phase, token, vm):
                 raise RuntimeError("serial disconnected")
             log.write(chunk)
             log.flush()
+            if b"ACPI S5 unavailable" in data + chunk:
+                raise RuntimeError("ACPI S5 unavailable")
             if b"FAIL " in chunk and phase != "invalid":
                 raise RuntimeError(repr(chunk))
             data.extend(chunk)
@@ -71,6 +73,21 @@ def exercise(conn, log, phase, token, vm):
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
     receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    if phase == "shutdown":
+        conn.sendall(b"write note " + token + b"\r")
+        receive(b"ms5> ", b"flushed")
+        conn.sendall(b"shutdown\r")
+        receive(b"MS5 shutdown flushed\r\n", b"MS5 shutdown flushed")
+        deadline = time.monotonic()+15
+        while time.monotonic() < deadline:
+            state = vbox("showvminfo", vm, "--machinereadable", check=False)
+            # VBox briefly loses the console lock as the VM powers down.
+            if state.returncode and "VBOX_E_INVALID_OBJECT_STATE" in state.stderr:
+                continue
+            state.check_returncode()
+            if 'VMState="poweroff"' in state.stdout.splitlines():
+                return
+        raise RuntimeError("guest did not power down")
     if phase == "control":
         vbox("controlvm", vm, "screenshotpng", OUT/"prompt.png")
         keyboard_demo(vm)
@@ -83,7 +100,7 @@ def exercise(conn, log, phase, token, vm):
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         vbox("controlvm", vm, "screenshotpng", OUT/"clear.png")
         conn.sendall(b"help\r")
-        receive(b"ms5> ", b"probe-restart halt")
+        receive(b"ms5> ", b"probe-restart halt shutdown")
         vbox("controlvm", vm, "screenshotpng", OUT/"wrap.png")
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
@@ -172,6 +189,7 @@ def exercise(conn, log, phase, token, vm):
         "recover": [marker, missing, (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
         "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
+        "reboot": [marker, (b"cat note", b"\r\n" + token + b"\r\n")],
         "control": [absent],
         "migrated": [(b"cat legacy", b"\r\nsaved from v1\r\n"),
                      (b"append legacy  ok", b"flushed"),
@@ -186,7 +204,7 @@ def exercise(conn, log, phase, token, vm):
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
 
-def boot(disk, phase, token):
+def boot(disk, phase, token, runner=exercise):
     vm = "ms5-test-" + uuid.uuid4().hex
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -212,7 +230,7 @@ def boot(disk, phase, token):
                 print("PASS local display and keyboard without COM1", flush=True)
                 return
             with server.accept()[0] as conn, (OUT/f"{phase}.log").open("wb") as log:
-                exercise(conn, log, phase, token, vm)
+                runner(conn, log, phase, token, vm)
             print("PASS", phase, flush=True)
         finally:
             vbox("controlvm", vm, "poweroff", check=False)
@@ -267,23 +285,27 @@ def migrated_boot():
             vbox("closemedium", "disk", target, check=False)
 
 
+def run_copy(image, phases, token, runner=exercise):
+    disk = OUT/(uuid.uuid4().hex + ".vdi")
+    # Give each byte copy a distinct VDI identity without registering the source.
+    with image.open("rb") as source, disk.open("xb+") as copy:
+        shutil.copyfileobj(source, copy)
+        copy.seek(392)
+        copy.write(uuid.uuid4().bytes_le)
+    try:
+        for phase in phases:
+            if phase in ("recover", "invalid", "bad-app"):
+                damage(disk, phase)
+            boot(disk, phase, token, runner)
+    finally:
+        vbox("closemedium", "disk", disk, check=False)
+        disk.unlink(missing_ok=True)
+
+
 def run():
     token = uuid.uuid4().hex.encode()
-    for phases in [("control", "local"), ("write", "restart", "recover", "repaired"), ("bad-app",), ("invalid",)]:
-        disk = OUT/(uuid.uuid4().hex + ".vdi")
-        # Give each byte copy a distinct VDI identity without registering the source.
-        with (OUT/"ms5linux-x86_64.vdi").open("rb") as source, disk.open("xb+") as copy:
-            shutil.copyfileobj(source, copy)
-            copy.seek(392)
-            copy.write(uuid.uuid4().bytes_le)
-        try:
-            for phase in phases:
-                if phase in ("recover", "invalid", "bad-app"):
-                    damage(disk, phase)
-                boot(disk, phase, token)
-        finally:
-            vbox("closemedium", "disk", disk, check=False)
-            disk.unlink(missing_ok=True)
+    for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
+        run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
     migrated_boot()
 
 
