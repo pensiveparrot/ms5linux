@@ -520,6 +520,10 @@ class Profiles(unittest.TestCase):
                 if os.name == "nt" or hasattr(path.stat(), "st_blocks"):
                     self.assertGreater(summary["host_allocated_bytes"], 0)
                 scan = self.call(*action, "--scan")
+                standalone = vdi.inspect_disk(path, scan=True)
+                for key in ("free_blocks", "explicit_zero_blocks", "mapped_zero_blocks", "nonzero_blocks",
+                            "host_allocated_bytes", "remaining_growth_bytes", "compact_savings_bytes"):
+                    self.assertEqual(scan[key], standalone[key])
                 self.assertEqual(scan["mapped_zero_blocks"], 3 if kind == "fixed" else 1)
                 self.assertEqual(scan["dynamic_clone_bytes"], vdi.DATA + vdi.BLOCK)
                 copy = self.call("clone-disk", "--disk-id", disk["uuid"], "--format", "dynamic")
@@ -529,7 +533,7 @@ class Profiles(unittest.TestCase):
     def test_disk_space_shortfalls(self):
         disk = self.call("create-disk", "--size-mib", 65536)
         action = ("disk-space", disk["uuid"], "--scan")
-        with patch("machine.disk_usage") as usage, patch("managed.host_allocation", return_value=None):
+        with patch("vdi.disk_usage") as usage, patch("vdi.host_allocation", return_value=None):
             usage.return_value.free = vdi.DATA - 1
             info = self.call(*action)
             self.assertIsNone(info["host_allocated_bytes"])

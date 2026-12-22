@@ -130,6 +130,8 @@ The host manager validates the source under the registry lock and holds its disk
 
 ### Standalone clone sizing
 
+Standalone inspection and managed disk space queries use the same locked allocation report. Count free and explicit zero slots from the validated map. Only a requested scan reads mapped blocks to estimate compact file length and savings. A pending journal prevents scanning until replay.
+
 The offline editor and managed disk builder share the logical nonzero block scan for compact dynamic copies. A review holds the source lock and counts one MiB per selected block plus two MiB of metadata. Fixed copies use the virtual block count. Default dynamic copies use the existing mapped block count. Execution repeats selection and checks free space on the destination volume before staging. Neither path rewrites the original image.
 
 ### Offline disk comparison

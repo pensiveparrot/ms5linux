@@ -1078,6 +1078,7 @@ Run these examples from the repository root after building. Use unused names in 
 python tools/vdi.py create build/blank.vdi 64
 python tools/vdi.py create build/allocated.vdi 64 --fixed
 python tools/vdi.py inspect build/ms5linux-x86_64.vdi
+python tools/vdi.py inspect build/allocated.vdi --scan
 python tools/vdi.py validate build/ms5linux-x86_64.vdi
 python tools/vdi.py clone build/ms5linux-x86_64.vdi build/working.vdi
 python tools/vdi.py clone build/ms5linux-x86_64.vdi build/fixed-boot.vdi --fixed
@@ -1086,6 +1087,10 @@ python tools/vdi.py clone build/ms5linux-x86_64.vdi build/fixed-boot.vdi --fixed
 Creation takes a whole number of MiB. New disks contain zeros and have no partitions. Cloning preserves allocation type by default and gives the copy fresh disk and modification IDs. Use --fixed to materialize all blocks. A bootable source yields a bootable clone. The tool never registers media or starts a VM.
 
 Inspect and validate both check the container and report JSON. capacity_bytes counts guest bytes, allocated_blocks counts mapped MiB blocks, and file_bytes includes two MiB of metadata. Host compression and filesystem allocation can change physical usage. Validation covers structure, not guest filesystems or data integrity. A failed command returns a nonzero status.
+
+Plain `inspect` reads only metadata. It reports host allocation in `host_allocated_bytes` (null when unavailable), remaining file growth and available space on the source volume. Both `free_blocks` and `explicit_zero_blocks` count unmapped MiB blocks that read as zeros. The first counts free map entries and the second counts explicit zero entries.
+
+Add `--scan` to read every mapped block under the disk lock. The report separates `mapped_zero_blocks` from `nonzero_blocks`. For the empty fixed 64 MiB example, a dynamic copy requires 2 MiB of metadata and saves 64 MiB of file length. `compact_savings_bytes` measures the difference in file lengths. Physical savings depend on the host filesystem. The scan creates no copy and checks clone space on the source volume. Use `clone SOURCE TARGET --dynamic --review` to check another destination. A pending sector write prevents scanning. Plain inspection still identifies the sector for recovery.
 
 The builder, migration tool, extension writer and editor share tools/vdi.py using the existing Python standard library. This implementation accepts standalone VDI 1.1 images with a 400-byte header, 512-byte sectors, 1 MiB blocks, a map at 1 MiB and data at 2 MiB. A single map limits capacity to 256 GiB. Unsupported layouts, parent references, duplicate or missing slots and inconsistent lengths fail before copying. The reader treats free and explicit zero entries as zero-filled blocks.
 

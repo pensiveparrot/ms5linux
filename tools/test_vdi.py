@@ -45,6 +45,51 @@ class Disks(unittest.TestCase):
         self.source = self.root/"a.vdi"
         self.target = self.root/"b.vdi"
 
+    def test_inspect_scan_compact_copy(self):
+        publish(self.source, 4, [0, 2], lambda i: ZERO if i == 0 else b"x"*BLOCK)
+        with self.source.open("r+b") as raw:
+            raw.seek(BLOCK)
+            raw.write(bytes.fromhex("01000000 feffffff 00000000 ffffffff"))
+        before = self.source.read_bytes()
+        with patch("vdi.Image.read", side_effect=AssertionError("unexpected payload read")):
+            summary = inspect_disk(self.source)
+        self.assertEqual(summary["free_blocks"], 1)
+        self.assertEqual(summary["explicit_zero_blocks"], 1)
+        self.assertEqual(summary["allocated_blocks"], 2)
+        self.assertEqual(summary["remaining_growth_bytes"], 2*BLOCK)
+        self.assertNotIn("mapped_zero_blocks", summary)
+        output = subprocess.check_output([sys.executable, Path(__file__).with_name("vdi.py"),
+                                          "inspect", self.source, "--scan"])
+        scan = json.loads(output)
+        self.assertEqual(scan["mapped_zero_blocks"], 1)
+        self.assertEqual(scan["nonzero_blocks"], 1)
+        self.assertEqual(scan["compact_savings_bytes"], BLOCK)
+        clone(self.source, self.target, fixed=False)
+        self.assertEqual(scan["dynamic_clone_bytes"], self.target.stat().st_size)
+        self.assertTrue(compare(self.source, self.target)["equal"])
+        self.assertEqual(before, self.source.read_bytes())
+
+    def test_inspect_scan_pending_write(self):
+        create(self.source, 2)
+        interrupt_write(self.source, 1)
+        before = self.source.read_bytes()
+        self.assertTrue(inspect_disk(self.source)["recovery_required"])
+        with self.assertRaisesRegex(ValueError, "recover before scanning"):
+            inspect_disk(self.source, scan=True)
+        self.assertEqual(before, self.source.read_bytes())
+        recover(self.source)
+        self.assertEqual(inspect_disk(self.source, scan=True)["nonzero_blocks"], 1)
+
+    def test_inspect_scan_sparse_limit(self):
+        create(self.source, MAX_BLOCKS)
+        with patch("vdi.Image.read", side_effect=AssertionError("read a hole")), patch("vdi.disk_usage") as usage:
+            usage.return_value.free = DATA - 1
+            scan = inspect_disk(self.source, scan=True)
+        self.assertEqual(scan["free_blocks"], MAX_BLOCKS)
+        self.assertEqual(scan["dynamic_clone_bytes"], DATA)
+        self.assertEqual(scan["compact_savings_bytes"], 0)
+        self.assertEqual(scan["clone_shortfall_bytes"], 1)
+
     def test_create_and_zero_reads(self):
         for fixed, path in enumerate((self.source, self.target)):
             result = create(path, 3, bool(fixed))

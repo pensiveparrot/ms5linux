@@ -3,7 +3,7 @@ from pathlib import Path
 from build import ROOT_SECTORS, SNAPSHOT
 import re
 import socket
-from vdi import clone, compare, read_sector, write_sector
+from vdi import clone, compare, inspect_disk, read_sector, write_sector
 from struct import unpack
 import subprocess
 import time
@@ -1123,7 +1123,11 @@ def compact_boot(image, token):
         fixed = Path(folder)/"fixed.vdi"
         compact = Path(folder)/"compact.vdi"
         original = clone(image, fixed, fixed=True)
+        scan = inspect_disk(fixed, scan=True)
         review = clone(fixed, compact, fixed=False, review=True)
+        if (scan["dynamic_clone_bytes"] != review["file_bytes"]
+                or scan["compact_savings_bytes"] != fixed.stat().st_size - review["file_bytes"]):
+            raise RuntimeError("standalone scan and clone review disagree")
         if compact.exists() or review["file_bytes"] >= original.info()["file_bytes"]:
             raise RuntimeError("expected a smaller unpublished clone")
         clone(fixed, compact, fixed=False)

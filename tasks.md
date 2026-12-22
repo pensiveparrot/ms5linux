@@ -99,6 +99,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Create and clone managed VDIs without a VM. Preview host allocation, convert between fixed and dynamic storage, omit allocated zero blocks and verify independent cold boots after attaching by UUID.
 - [x] Report host allocation, VDI length and virtual capacity separately in the host manager. Estimate growth and dynamic clone space, then verify against real conversion and journal replay.
 - [x] Estimate initial and fully allocated VDI lengths for individual guest plans and total valid saved plans with `vm space`. Compare installer size with a host import.
+- [x] Share VDI allocation reports between the standalone editor and manager. Check compact savings against a bootable copy and refuse scans with pending writes.
 - [x] Preview standalone VDI clones and compact fixed or dynamic sources by omitting zero blocks. Verify destination space, independent UUIDs, logical equality and cold boot persistence.
 - [x] Compare stopped fixed and dynamic VDIs by path or managed UUID. Check logical equality, sector ranges, independent guest edits and cold boot after journal replay.
 - [ ] Connect live block allocation and flushes to the VM backend. Qualify physical power loss, space accounting and disk detach in the guest manager.

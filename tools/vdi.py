@@ -179,12 +179,61 @@ def recover(path):
         return replay(stream)
 
 
-def inspect_disk(path):
+def host_allocation(stream):
+    """Query the locked file, keeping an unknown allocation distinct from zero."""
+    if os.name != "nt":
+        blocks = getattr(os.fstat(stream.fileno()), "st_blocks", None)
+        return None if blocks is None else blocks * 512
+
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes as w
+
+    class FileStandardInfo(ctypes.Structure):
+        _fields_ = [("allocation", ctypes.c_int64), ("end", ctypes.c_int64),
+                    ("links", w.DWORD), ("deleting", w.BYTE), ("directory", w.BYTE)]
+
+    info = FileStandardInfo()
+    query = ctypes.WinDLL("kernel32").GetFileInformationByHandleEx
+    query.argtypes = (w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD)
+    query.restype = w.BOOL
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    if query(handle, 1, ctypes.byref(info), ctypes.sizeof(info)):  # FileStandardInfo
+        return info.allocation
+    return None
+
+
+def remaining_growth(disk):
+    return DATA + disk["capacity_bytes"] - disk["file_bytes"]
+
+
+def space_report(stream, image, path, *, scan=False):
+    """Measure a validated image under the caller's lock. Only scan reads payloads."""
+    info = image.info()
+    info.update(host_allocated_bytes=host_allocation(stream),
+                free_blocks=image.slots.count(FREE),
+                explicit_zero_blocks=image.slots.count(FREE-1),
+                remaining_growth_bytes=remaining_growth(info))
+    if scan:
+        count = sum(1 for _ in nonzero_blocks(stream, image))
+        compact = DATA + count*BLOCK
+        info.update(nonzero_blocks=count, mapped_zero_blocks=info["allocated_blocks"] - count,
+                    dynamic_clone_bytes=compact, compact_savings_bytes=info["file_bytes"] - compact)
+    free = disk_usage(path.parent).free
+    info.update(host_free_bytes=free, growth_shortfall_bytes=max(0, info["remaining_growth_bytes"]-free))
+    if scan:
+        info["clone_shortfall_bytes"] = max(0, compact-free)
+    return info
+
+
+def inspect_disk(path, *, scan=False):
     with locked(path) as stream:
         raw, length = metadata(stream)
         transaction = pending(raw, length)
         if transaction is None:
-            return validate(raw, length).info()
+            return space_report(stream, validate(raw, length), path, scan=scan)
+        if scan:
+            raise ValueError("pending sector write, recover before scanning")
         image, sector = transaction[:2]
         return dict(image.info(), pending_sector=sector, recovery_required=True)
 
@@ -390,6 +439,9 @@ def main():
     for name in ("create", "inspect", "validate", "clone", "compare", "read-sector", "write-sector", "recover"):
         sub = actions.add_parser(name)
         sub.add_argument("path", type=Path)
+        if name == "inspect":
+            sub.add_argument("--scan", action="store_true",
+                             help="read mapped blocks to estimate compact dynamic clone size")
         if name in ("read-sector", "write-sector"):
             sub.add_argument("sector", type=int, help="zero-based logical sector")
         if name == "write-sector":
@@ -412,7 +464,7 @@ def main():
             print(json.dumps(compare(args.path, args.target), indent=2))
             return
         if args.action == "inspect":
-            print(json.dumps(inspect_disk(args.path), indent=2))
+            print(json.dumps(inspect_disk(args.path, scan=args.scan), indent=2))
             return
         if args.action == "read-sector":
             print(read_sector(args.path, args.sector).hex())

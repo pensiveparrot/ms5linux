@@ -205,10 +205,6 @@ def open_disk(stack, path, expected=None, *, inventory=None):
     return stream, image, info
 
 
-def remaining_growth(disk):
-    return vdi.DATA + disk["capacity_bytes"] - disk["file_bytes"]
-
-
 def plan_disk(root, owner, size, fixed, allocated):
     if not 1 <= size <= vdi.MAX_BLOCKS:
         raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
@@ -230,17 +226,7 @@ def open_managed_disk(doc, stack, key):
 
 def disk_space(doc, stack, key, scan):
     stream, source, info = open_managed_disk(doc, stack, key)
-    path = Path(info["path"])
-    growth = remaining_growth(info)
-    if scan:
-        count = sum(1 for _ in vdi.nonzero_blocks(stream, source))
-        info["mapped_zero_blocks"] = info["allocated_blocks"] - count
-        info["dynamic_clone_bytes"] = vdi.DATA + count * vdi.BLOCK
-    free = disk_usage(path.parent).free
-    info.update(host_allocated_bytes=managed.host_allocation(stream), host_free_bytes=free,
-                remaining_growth_bytes=growth, growth_shortfall_bytes=max(0, growth-free))
-    if scan:
-        info["clone_shortfall_bytes"] = max(0, info["dynamic_clone_bytes"]-free)
+    info.update(vdi.space_report(stream, source, Path(info["path"]), scan=scan))
     return info
 
 
@@ -456,7 +442,7 @@ def check_group(doc, stack, selectors):
             volumes[device] = dict(disks=[], free=disk_usage(Path(disk["path"]).parent).free, growth=0)
         volume = volumes[device]
         volume["disks"].append(disk["uuid"])
-        volume["growth"] += remaining_growth(disk)
+        volume["growth"] += vdi.remaining_growth(disk)
     return dict(machines=machines, budget=compute_budget(machines), execution_available=False,
                 volumes=[dict(disks=v["disks"], growth_bytes=compare(v["growth"], v["free"]))
                          for v in volumes.values()])

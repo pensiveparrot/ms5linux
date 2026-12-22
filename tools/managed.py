@@ -175,30 +175,6 @@ def inspect_locked(record, stream, stats):
     return info
 
 
-def host_allocation(stream):
-    """Query the locked file, keeping an unknown allocation distinct from zero."""
-    if os.name != "nt":
-        blocks = getattr(os.fstat(stream.fileno()), "st_blocks", None)
-        return None if blocks is None else blocks * 512
-
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes as w
-
-    class FileStandardInfo(ctypes.Structure):
-        _fields_ = [("allocation", ctypes.c_int64), ("end", ctypes.c_int64),
-                    ("links", w.DWORD), ("deleting", w.BYTE), ("directory", w.BYTE)]
-
-    info = FileStandardInfo()
-    query = ctypes.WinDLL("kernel32").GetFileInformationByHandleEx
-    query.argtypes = (w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD)
-    query.restype = w.BOOL
-    handle = msvcrt.get_osfhandle(stream.fileno())
-    if query(handle, 1, ctypes.byref(info), ctypes.sizeof(info)):  # FileStandardInfo
-        return info.allocation
-    return None
-
-
 def inventory(doc):
     result = []
     for record in doc["managed_disks"].values():
@@ -210,7 +186,7 @@ def inventory(doc):
         try:
             with vdi.locked(path) as stream:
                 info = inspect_locked(record, stream, os.fstat(stream.fileno()))
-                entry["host_allocated_bytes"] = host_allocation(stream)
+                entry["host_allocated_bytes"] = vdi.host_allocation(stream)
                 entry.update(info, status="recovery_required" if info.get("recovery_required") else "available")
         except (OSError, ValueError) as error:
             entry.update(status="unavailable", error=str(error))
