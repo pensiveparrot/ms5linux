@@ -184,6 +184,8 @@ Test [RAM disk moves](BOOT.md#move-a-ram-disk-between-stopped-handles) in both l
 
 Check `vm-packed.log` and `vm-packed-reopen.log` for 64 sparse sectors saved in 14 files. Compare the restored disk, export it to VDI, import it under a new name and compare both archives after cold boot. Verify the final group of sector 63 and inventory an explicitly compact blank disk.
 
+Check save previews against a full root and a conflicting part name in both live boots. Ensure a compaction preview cannot confirm removal. In `vm-max-reopen.log`, check a dense archive stays unchanged, preview both encodings of 11 sparse sectors, fill all 32 slots and invalidate the first preview with `df`. Confirm a fresh preview and require 29 free slots. In `vm-compact-reopen.log`, restore the three-file current archive and the 32-file previous archive after a cold restart and require zero differing sectors.
+
 For maximum archives, check `vm-max.log` and `vm-max-reopen.log` from the compact boot drill. Reject 12 dense sectors with no generation change. Save 11 in 32 files, compare the restored copy, export to a standalone VDI and verify sector 11 after a cold restart. The kernel probe also forces failure on the eighth disk frame of a clone, checks frame and ID rollback and frees one group while retaining the last sector.
 
 Exercise [virtual sector transfers](BOOT.md#transfer-a-virtual-sector) on both live boots. Fill 64 slots, reject a 65th, overwrite one with zeros and reuse it at the last sector. Copy the last sector of a 256 GiB plan, clear the original and verify the copy after source closure. In the compact boot drill, write across a page boundary, reject a read into a protected range without partial changes and verify zero occupied sectors after cold boot.

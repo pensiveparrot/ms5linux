@@ -109,6 +109,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Preview and confirm an atomic guest archive replacement. Reuse slots on full volumes and recover the prior disk after cold restart.
 - [x] Expand sparse RAM disks to 64 nonzero sectors and retain up to 11 in the existing archive format. Verify partial clone cleanup, frame release, full-root persistence and host conversion.
 - [x] Save up to 64 sparse sectors in compact archives. Verify guest and host conversion, cold restore and dense overflow refusal.
+- [x] Preview guest archive space and compact a saved disk on a full filesystem. Compare both generations after cold restart.
 - [ ] Connect live block allocation and flushes to the VM backend. Qualify physical power loss, space accounting and disk detach in the guest manager.
 - [ ] Preinstall the manager and disk editor. Complete the offline disk suite on a host with virtualization disabled.
 

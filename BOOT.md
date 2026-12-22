@@ -649,7 +649,17 @@ Restore creates an independent detached disk with a fresh ID. Use that ID to [at
 
 By default, a blank disk uses one file, one nonzero sector uses three files, eight use 24 and eleven use all 32. For 12 to 64 nonzero sectors the shell automatically skips empty 32-byte groups. Use `vm media save 1 backup compact` to request this format for smaller disks too. A disk with one occupied group in each of 64 sectors uses 14 files. Dense data can exceed the 7,680-byte limit even in compact mode. Updates keep compact archives compact.
 
-Check `df` for free slots before saving. A larger RAM disk stays usable in memory after a refused save. If an archive fills all 32 slots, export it to a separate VDI on the host before freeing slots. To work with the disk inside the guest, restore it to RAM first and verify its detached ID before removing the saved archive to make room for a VM plan. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
+Run `vm media preview 1 backup` or `vm media preview 1 backup compact` to check destination names, required slots and remaining free slots. Preview writes nothing and reserves no names. Save repeats these checks. A larger RAM disk stays usable in memory after a refused save. If an archive fills all 32 slots, try compaction first. If it cannot shrink, export it to a separate VDI on the host before freeing slots. To work with the disk inside the guest, restore it to RAM first and verify its detached ID before removing the saved archive to make room for a VM plan. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
+
+### Compact a saved RAM disk
+
+Run `vm media compact backup` to check how many file slots you could reclaim. The shell validates the saved archive and reports the old and new slot counts. No detached disk or free file slot is needed. If the preview shows savings, enter the following as your next filesystem command.
+
+~~~text
+vm media compact backup confirm
+~~~
+
+The shell validates the archive again and replaces it in one filesystem generation. It leaves unrelated files alone. If no slots can be freed, the current and previous generations stay unchanged. Before another save, you can restore the original with `vm media restore backup previous`. Compaction frees guest file slots only. The host VDI keeps its allocated blocks.
 
 ### Update a saved RAM disk
 

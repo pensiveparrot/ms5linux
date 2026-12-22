@@ -317,6 +317,35 @@ impl Root {
         Ok(())
     }
 
+    pub(in crate::fs) fn compact_archive(
+        &mut self, name: &[u8], confirm: bool, reviewed: Option<Review>,
+    ) -> Status {
+        let (saved, old) = read_archive(self.current, self.pipeline, name)?;
+        let request = Review::CompactArchive(part(name, 0));
+        if confirm && reviewed.as_ref() != Some(&request) {
+            return Err(b"error: preview compaction of this archive first\r\n");
+        }
+        let size = saved.archive(self.pipeline, true)?;
+        let parts = size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES;
+        // Reuse only validated parts. Never consume another slot or rotate
+        // the previous snapshot for an archive that cannot shrink.
+        if parts >= old {
+            print(b"Archive unchanged: no file slots saved\r\n");
+        } else if confirm {
+            self.publish_media(name, old, parts);
+        } else {
+            print(b"Compact archive file slots=");
+            decimal(old as u32);
+            print(b" -> ");
+            decimal(parts as u32);
+            print(b"\r\nTo compact, type vm media compact ");
+            print(name);
+            print(b" confirm\r\n");
+            self.review = Some(request);
+        }
+        Ok(())
+    }
+
     // Only a fully validated archive can contribute reusable slots.
     fn stage_media(&mut self, id: u32, name: &[u8], old: usize, compact: bool) -> Result<usize, &'static [u8]> {
         let size = self.handles.detached(id)?.archive(self.pipeline, compact)?;
@@ -350,12 +379,24 @@ impl Root {
         self.publish();
     }
 
-    pub(in crate::fs) fn save_media(&mut self, id: u32, name: &[u8], compact: bool) -> Status {
+    pub(in crate::fs) fn save_media(
+        &mut self, id: u32, name: &[u8], compact: bool, preview: bool,
+    ) -> Status {
         if !valid_name(name) || name.len() > 13 {
             return Err(BAD_NAME);
         }
         let parts = self.stage_media(id, name, 0, compact)?;
-        self.publish_media(name, 0, parts);
+        if preview {
+            print(b"Archive file slots=");
+            decimal(parts as u32);
+            print(b" free after save=");
+            let free = self.current.files.iter().filter(|f| f.name[0] == 0)
+                .fold(0usize, |n, _| n.saturating_add(1));
+            decimal(free.saturating_sub(parts) as u32);
+            print(b"\r\n");
+        } else {
+            self.publish_media(name, 0, parts);
+        }
         Ok(())
     }
 

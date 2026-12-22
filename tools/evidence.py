@@ -82,7 +82,8 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, "vm-exchange", "vm-removed", "vm-max", "vm-max-reopen", "vm-packed", "vm-packed-reopen", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
+    for phase in (*phases, "vm-exchange", "vm-removed", "vm-max", "vm-max-reopen", "vm-compact-reopen",
+                  "vm-packed", "vm-packed-reopen", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -185,6 +186,22 @@ def package():
             < restored.find(b"vm sector 1 read 11 0") < restored.find(b"Verified bytes=")
             < restored.find(b"MS5 halted")):
         raise ValueError("missing maximum archive and cold restart evidence")
+
+    compacted = files["build/vm-compact-reopen.log"]
+    if not (0 < restored.find(b"Archive unchanged: no file slots saved")
+            < restored.find(b"Archive file slots=32 free after save=0")
+            < restored.find(b"Archive file slots=3 free after save=29")
+            < restored.find(b"Compact archive file slots=32 -> 3")
+            < restored.find(b"slots used=32 free=0")
+            < restored.find(b"error: preview compaction of this archive first")
+            < restored.rfind(b"vm media compact full confirm\r\n")
+            < restored.rfind(b"flushed\r\n") < restored.find(b"slots used=3 free=29")
+            < restored.find(b"MS5 halted")
+            and 0 < compacted.find(b"full MiB=262144 nonzero=11 files=3\r\n")
+            < compacted.find(b"full MiB=262144 nonzero=11 files=32\r\n")
+            < compacted.find(b"vm media restore full previous\r\n")
+            < compacted.find(b"Different sectors=0") < compacted.find(b"MS5 halted")):
+        raise ValueError("missing full filesystem compaction or previous snapshot evidence")
 
     exchanged = files["build/vm-exchange.log"]
     if not (0 < exchanged.find(b"vm media restore imported\r\n")
@@ -335,7 +352,11 @@ def package():
                 or b"error: insufficient free file slots for archive" not in log
                 or b"cat snap.23\r\noccupied\r\n" not in log
                 or log.count(b"error: invalid or incomplete RAM disk archive") != 5
-                or log.count(b"error: preview removal of this archive first") != 3
+                or log.count(b"error: preview removal of this archive first") != 4
+                or not (0 < log.find(b"Archive file slots=2 free after save=22")
+                        < log.find(b"Compact archive file slots=24 -> 2")
+                        < log.find(b"error: preview removal of this archive first")
+                        < log.find(b"error: preview compaction of this archive first"))
                 or b"Invalid archive: snap" not in log or b"Archives valid=1 invalid=1" not in log
                 or not (0 < log.find(b"Remove archive files=24\r\nsnap\r\nsnap.01\r\n")
                         < log.find(b"slots used=8 free=24", log.find(b"Remove archive files=24"))

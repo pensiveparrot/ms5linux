@@ -323,7 +323,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
@@ -346,12 +346,17 @@ impl Root {
                 }
                 return;
             }
-            if op == b"remove" {
+            if matches!(op, b"remove" | b"compact") {
                 let (Some(name), confirm @ (None | Some(b"confirm")), None) =
                     (words.next(), words.next(), words.next()) else {
                     return print(USAGE);
                 };
-                if let Err(message) = self.remove_archive(name, confirm.is_some(), reviewed) {
+                let result = if op == b"compact" {
+                    self.compact_archive(name, confirm.is_some(), reviewed)
+                } else {
+                    self.remove_archive(name, confirm.is_some(), reviewed)
+                };
+                if let Err(message) = result {
                     print(message);
                 }
                 return;
@@ -377,8 +382,9 @@ impl Root {
                 return;
             }
             return match (op, words.next(), words.next()) {
-                (b"save", Some(name), mode @ (None | Some(b"compact"))) if words.next().is_none() => {
-                    if let Err(message) = self.save_media(id, name, mode.is_some()) {
+                (b"save" | b"preview", Some(name), mode @ (None | Some(b"compact")))
+                    if words.next().is_none() => {
+                    if let Err(message) = self.save_media(id, name, mode.is_some(), op == b"preview") {
                         print(message);
                     }
                 }
@@ -644,6 +650,7 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
+            print(b"vm media compact NAME [confirm] | vm media preview DISK NAME [compact]\r\n");
             print(b"vm media save DISK NAME [compact] | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");
             print(b"vm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\n");
             print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");

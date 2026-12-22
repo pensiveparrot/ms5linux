@@ -555,6 +555,7 @@ def exercise(conn, log, phase, token, vm):
         "vm-max-reopen": [
             (b"vm media archives", b"limit MiB=262144 nonzero=11 files=32"),
             (b"vm media restore limit", b"Detached RAM disk 1"),
+            (b"vm media compact limit", b"Archive unchanged: no file slots saved"),
             (b"vm media remove limit", b"limit.31\r\nTo remove, type vm media remove limit confirm"),
             (b"vm media remove limit confirm", b"flushed"),
             (b"vm create Large 1 512 dynamic 262144", b"flushed"),
@@ -563,7 +564,35 @@ def exercise(conn, log, phase, token, vm):
             (b"vm media attach 1 1", b"\r\nRAM disk attached\r\n"),
             (b"vm sector 1 read 11 0", b"Transferred 512 bytes"),
             (b"vm verify 1 0 Large", b"Verified bytes="),
+            (b"vm media detach 1", b"Detached RAM disk 3"),
+            (b"vm media discard 3 confirm", b"Detached RAM disk discarded"),
+            (b"vm media attach 1 2", b"\r\nRAM disk attached\r\n"),
+            (b"vm load 1 512 Large", b"Loaded bytes="),
+            (b"rm Large", b"flushed"),
+            *((f"vm sector 1 write {i} 512".encode(), b"Transferred 512 bytes") for i in range(11)),
+            (b"vm media detach 1", b"Detached RAM disk 4"),
             (b"vm close 1", b"VM handle closed"),
+            (b"vm media preview 4 full", b"Archive file slots=32 free after save=0"),
+            (b"vm media preview 4 full compact", b"Archive file slots=3 free after save=29"),
+            (b"vm media save 4 full", b"flushed"),
+            (b"vm media compact full", b"Compact archive file slots=32 -> 3"),
+            (b"df", b"slots used=32 free=0"),
+            (b"vm media compact full confirm", b"error: preview compaction"),
+            (b"vm media compact full", b"To compact, type vm media compact full confirm"),
+            (b"vm media compact full confirm", b"flushed"),
+            (b"vm media compact full", b"Archive unchanged: no file slots saved"),
+            (b"df", b"slots used=3 free=29"),
+            (b"vm media discard 4 confirm", b"Detached RAM disk discarded"),
+        ],
+        "vm-compact-reopen": [
+            (b"vm media archives", b"full MiB=262144 nonzero=11 files=3"),
+            (b"vm media archives previous", b"full MiB=262144 nonzero=11 files=32"),
+            (b"vm media restore full", b"Detached RAM disk 1"),
+            (b"vm media restore full previous", b"Detached RAM disk 2"),
+            (b"vm media compare 1 2", b"Different sectors=0"),
+            (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
+            (b"vm media discard 2 confirm", b"Detached RAM disk discarded"),
+            (b"write checked ok", b"flushed"),
         ],
         "vm-exchange": [
             (b"vm media restore backup", b"Detached RAM disk 1"),
@@ -1322,6 +1351,7 @@ def compact_boot(image, token):
             if report["capacity_mib"] != 262144 or report["nonzero_sectors"] != 11:
                 raise RuntimeError("wrong maximum archive export")
             boot(maximum, "vm-max-reopen", token, ram_mib=1024)
+            boot(maximum, "vm-compact-reopen", token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", maximum, check=False)
         if not compare(image, fixed)["equal"]:
