@@ -133,6 +133,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Open, list and release stopped kernel VM handles with two private pages. Test stale IDs, slot exhaustion, partial allocation, page bounds and shell restart cleanup.
 - [x] Map, list and unmap bounded private page ranges on stopped handles. Check overlap, gaps, allocation failure, stale IDs and zeroing after reuse.
 - [x] Load and verify bounded files in stopped VM memory. Test page crossings, failed writes across holes, 64-bit offsets, independent handles and cold boot.
+- [x] Protect stopped VM page ranges in software. Test cross-page writes, unmapping, verification, permission rollback on gaps and handle reuse.
 - [ ] Implement hardware guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06

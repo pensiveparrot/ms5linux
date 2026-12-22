@@ -9,14 +9,46 @@ const OOM: &[u8] = b"error: insufficient VM frames\r\n";
 const UNKNOWN: &[u8] = b"error: unknown VM handle\r\n";
 type Status = Result<(), &'static [u8]>;
 
+const READ_ONLY: &[u8] = b"error: VM page is read-only\r\n";
+const UNBACKED: &[u8] = b"error: range contains unbacked pages\r\n";
+
+struct Page {
+    frame: Frame,
+    read_only: bool,
+}
+
+impl Page {
+    fn new(frame: Frame) -> Self {
+        Self {
+            frame,
+            read_only: false,
+        }
+    }
+
+    fn read(&self, offset: usize) -> Option<u8> {
+        // Each frame owns an aligned page in the supervisor identity map.
+        if offset >= PAGE {
+            return None;
+        }
+        unsafe { Some(*(self.frame.address() as *const u8).add(offset)) }
+    }
+
+    fn writable(&mut self, offset: usize) -> Option<&mut u8> {
+        if self.read_only || offset >= PAGE {
+            return None;
+        }
+        unsafe { Some(&mut *(self.frame.address() as *mut u8).add(offset)) }
+    }
+}
+
 struct Machine {
     id: u32,
     name: [u8; 16],
     cpus: u32,
     ram: u32,
-    low: Frame,
-    high: Frame,
-    extra: [Option<(u32, Frame)>; EXTRA],
+    low: Page,
+    high: Page,
+    extra: [Option<(u32, Page)>; EXTRA],
 }
 
 impl Machine {
@@ -42,13 +74,18 @@ impl Machine {
         for slot in &self.extra {
             match slot {
                 None => free = free.saturating_add(1),
-                Some((n, _)) if selected.contains(n) => matches = matches.saturating_add(1),
+                Some((n, page)) if selected.contains(n) => {
+                    if !map && page.read_only {
+                        return Err(READ_ONLY);
+                    }
+                    matches = matches.saturating_add(1);
+                }
                 _ => {}
             }
         }
         if !map {
             if matches != count {
-                return Err(b"error: range contains unbacked pages\r\n");
+                return Err(UNBACKED);
             }
             for slot in &mut self.extra {
                 if slot.as_ref().is_some_and(|(n, _)| selected.contains(n)) {
@@ -71,7 +108,7 @@ impl Machine {
             if n == end {
                 break;
             }
-            *slot = Some((n, take().ok_or(OOM)?));
+            *slot = Some((n, Page::new(take().ok_or(OOM)?)));
             n = n.saturating_add(1);
         }
         let mut staged = pending.iter_mut();
@@ -91,25 +128,49 @@ impl Machine {
             print(b" ");
             decimal(*number);
         }
+        print(b"\r\nRead-only pages:");
+        let mut any = false;
+        for (number, page) in [
+            (0, &self.low),
+            (self.page_count().saturating_sub(1), &self.high),
+        ]
+        .into_iter()
+        .chain(self.extra.iter().flatten().map(|(n, p)| (*n, p)))
+        {
+            if page.read_only {
+                print(b" ");
+                decimal(number);
+                any = true;
+            }
+        }
+        if !any {
+            print(b" none");
+        }
         print(b"\r\n");
     }
 
-    // A borrow cannot outlive the machine or cross an unassigned page.
-    fn byte(&mut self, address: usize) -> Option<&mut u8> {
-        let end = (self.ram as usize).checked_mul(1 << 20)?;
-        let frame = if address < PAGE {
-            &self.low
-        } else if address < end && address >= end.checked_sub(PAGE)? {
-            &self.high
-        } else if address < end {
-            let number = (address / PAGE) as u32;
-            &self.extra.iter().flatten().find(|(n, _)| *n == number)?.1
-        } else {
+    fn page(&mut self, number: u32) -> Option<&mut Page> {
+        if number >= self.page_count() {
             return None;
-        };
-        let offset = address % PAGE;
-        // Each Frame owns an aligned page in the supervisor identity map.
-        unsafe { Some(&mut *(frame.address() as *mut u8).add(offset)) }
+        }
+        if number == 0 {
+            return Some(&mut self.low);
+        }
+        if number == self.page_count().checked_sub(1)? {
+            return Some(&mut self.high);
+        }
+        Some(
+            &mut self
+                .extra
+                .iter_mut()
+                .flatten()
+                .find(|(n, _)| *n == number)?
+                .1,
+        )
+    }
+
+    fn at(&mut self, address: usize) -> Option<&mut Page> {
+        self.page(u32::try_from(address / PAGE).ok()?)
     }
 }
 
@@ -158,8 +219,8 @@ impl Table {
             name: label,
             cpus,
             ram,
-            low,
-            high,
+            low: Page::new(low),
+            high: Page::new(high),
             extra: [const { None }; EXTRA],
         });
         self.last = id;
@@ -178,6 +239,22 @@ impl Table {
             .ok_or(UNKNOWN)
     }
 
+    pub fn protect(&mut self, id: u32, first: u32, count: u32, read_only: bool) -> Status {
+        let machine = self.machine(id)?;
+        let end = first.checked_add(count).ok_or(UNBACKED)?;
+        if count == 0 || count as usize > EXTRA + 2 || end > machine.page_count() {
+            return Err(UNBACKED);
+        }
+        // Validate the entire range under the same exclusive handle borrow.
+        for number in first..end {
+            machine.page(number).ok_or(UNBACKED)?;
+        }
+        for number in first..end {
+            machine.page(number).ok_or(UNBACKED)?.read_only = read_only;
+        }
+        Ok(())
+    }
+
     pub fn transfer(&mut self, id: u32, start: usize, data: &[u8], load: bool) -> Status {
         const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
         let machine = self.machine(id)?;
@@ -189,14 +266,16 @@ impl Table {
         // serializes mappings and close for the duration of this borrow.
         let mut address = start;
         while address < end {
-            machine.byte(address).ok_or(RANGE)?;
+            if machine.at(address).ok_or(RANGE)?.read_only && load {
+                return Err(READ_ONLY);
+            }
             address = address.saturating_add(PAGE - address % PAGE);
         }
         for (addr, &value) in (start..end).zip(data) {
-            let byte = machine.byte(addr).ok_or(RANGE)?;
+            let page = machine.at(addr).ok_or(RANGE)?;
             if load {
-                *byte = value;
-            } else if *byte != value {
+                *page.writable(addr % PAGE).ok_or(READ_ONLY)? = value;
+            } else if page.read(addr % PAGE) != Some(value) {
                 return Err(b"error: VM bytes differ\r\n");
             }
         }
@@ -245,7 +324,7 @@ impl Table {
     }
 
     fn byte(&mut self, id: u32, address: usize) -> Option<&mut u8> {
-        self.machine(id).ok()?.byte(address)
+        self.machine(id).ok()?.at(address)?.writable(address % PAGE)
     }
 }
 
@@ -290,11 +369,20 @@ pub fn probe() -> Option<()> {
     table.change(b, 1, 2, true).ok()?;
     table.transfer(a, edge, b"ABCD", true).ok()?;
     table.transfer(a, edge, b"ABCD", false).ok()?;
-    if table.transfer(b, edge, b"ABCD", false).is_ok()
-        || *table.byte(a, PAGE)? != b'C'
+    if table.transfer(b, edge, b"ABCD", false).is_ok() || *table.byte(a, PAGE)? != b'C' {
+        return None;
+    }
+    table.protect(a, 1, 1, true).ok()?;
+    if table.transfer(a, edge, b"XXXX", true) != Err(READ_ONLY)
+        || table.change(a, 1, 2, false) != Err(READ_ONLY)
+        || table.protect(a, 1, 3, false).is_ok()
+        || table.byte(a, PAGE).is_some()
     {
         return None;
     }
+    table.transfer(a, edge, b"ABCD", false).ok()?;
+    table.transfer(b, edge, b"XXXX", true).ok()?;
+    table.protect(a, 1, 1, false).ok()?;
     *table.byte(a, PAGE)? = 31;
     *table.byte(a, 3 * PAGE - 1)? = 32;
     let baseline = unsafe { frames::free() };
@@ -303,7 +391,7 @@ pub fn probe() -> Option<()> {
     if result != Err(OOM)
         || unsafe { frames::free() } != baseline
         || table.byte(a, 3 * PAGE).is_some()
-        || *table.byte(b, PAGE)? != 0
+        || *table.byte(b, PAGE)? != b'X'
         || table.change(a, 2, 2, false).is_ok()
         || *table.byte(a, 3 * PAGE - 1)? != 32
     {

@@ -570,7 +570,7 @@ vm pages 1
 
 The first command assigns pages 10 through 12. With the two fixed pages, `vm handles` reports 20 KiB backed. Removing page 11 leaves 10 and 12 assigned. Page numbers start at zero and refer to 4 KiB guest pages. Use the ID from `vm open` in place of 1.
 
-Both `vm map ID FIRST_PAGE COUNT` and `vm unmap ID FIRST_PAGE COUNT` require positive decimal arguments. The first and last pages stay fixed. You can assign up to 16 additional pages per handle, for 72 KiB total. Mapping requires the entire range to be free. Unmapping requires the entire range to be assigned. A failed request leaves all pages unchanged. Released pages are cleared. These commands only change the kernel's software mapping for a stopped VM.
+Both `vm map ID FIRST_PAGE COUNT` and `vm unmap ID FIRST_PAGE COUNT` require positive decimal arguments. The first and last pages stay fixed. You can assign up to 16 additional pages per handle, for 72 KiB total. Mapping requires the entire range to be free. Unmapping requires every page in the range to be assigned and writable. A failed request leaves all pages unchanged. Released pages are cleared. These commands only change the kernel's software mapping for a stopped VM.
 
 ### Load a file into stopped VM memory
 
@@ -582,6 +582,8 @@ vm open Demo
 write message hello
 vm map 1 1 1
 vm load 1 4094 message
+vm protect 1 0 2 ro
+vm pages 1
 vm verify 1 4094 message
 vm close 1
 ```
@@ -589,6 +591,12 @@ vm close 1
 The five bytes start two bytes before the end of page zero and continue onto page one. `vm load ID BYTE_OFFSET FILE` copies the current MS5FS002 file into the stopped handle. `vm verify ID BYTE_OFFSET FILE` compares the current file with those bytes. Use a decimal guest physical byte offset. Tab completes the file name.
 
 Files must contain 1 through 240 bytes. The full range must be backed before either command proceeds. Loading overwrites only the selected bytes. Verification reports a count or an error without printing the contents. Neither command changes the disk, starts a processor or executes the data. Later file edits leave the copy in memory alone. Closing the handle discards it.
+
+### Protect stopped VM pages
+
+Use `vm protect ID FIRST_PAGE COUNT ro` to make a range read-only. Use `rw` to restore write access. In the example above, the range starts at page zero and covers both pages containing the message. Run `vm pages ID` to see the read-only page numbers.
+
+All pages start writable. Both fixed and additional pages can be protected. Every requested page must be backed or the permissions remain unchanged. A single read-only page blocks the entire load or unmap. Verification still reads the protected bytes. The shell can restore write access or close the handle at any time. These software checks apply only to stopped handles and do not configure hardware memory protection.
 
 ### Check virtualization features
 

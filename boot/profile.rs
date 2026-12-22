@@ -221,6 +221,20 @@ impl Root {
         print(LIMIT);
         let mut words = line.split(|&b| b == b' ').skip(1);
         let command = words.next();
+        if command == Some(b"protect") {
+            const USAGE: &[u8] = b"usage: vm protect ID FIRST_PAGE COUNT ro|rw\r\n";
+            let id = words.next().and_then(|s| number(s, 1, u32::MAX));
+            let first = words.next().and_then(|s| number(s, 0, u32::MAX));
+            let count = words.next().and_then(|s| number(s, 1, u32::MAX));
+            let (Some(id), Some(first), Some(count), Some(mode @ (b"ro" | b"rw")), None) =
+                (id, first, count, words.next(), words.next()) else {
+                return print(USAGE);
+            };
+            return match self.handles.protect(id, first, count, mode == b"ro") {
+                Ok(()) => print(b"VM page permissions updated\r\n"),
+                Err(message) => print(message),
+            };
+        }
         if let Some(op @ (b"load" | b"verify")) = command {
             const USAGE: &[u8] = b"usage: vm load|verify ID BYTE_OFFSET FILE\r\n";
             let id = words.next().and_then(|s| number(s, 1, u32::MAX));
@@ -309,6 +323,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
             print(b"vm load|verify ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");
