@@ -1,0 +1,11 @@
+# ms5linux
+
+A design for an independently written, Linux-compatible desktop operating system. The target is a daily driver with a red and black desktop, built-in productivity tools, compatibility with Linux, Windows and macOS applications, and peer communication during Internet outages.
+
+**Specification stage.** No kernel, installer, VirtualBox disk or test results are available yet. No compatibility or safety claims have been validated.
+
+- [Implementation specification](SPEC.md) covers the kernel, applications, package management, installer and release plan.
+- [MS5P protocol draft](MS5P.md) defines offline communication, transport limits and interoperability tests.
+- [Verification and VirtualBox plan](TESTING.md) defines the evidence required to ship and how to test future images.
+
+The first runnable milestone is an x86-64 UEFI guest that boots from a VDI, opens a shell and preserves a file across a cold restart. The desktop and application compatibility milestones follow separately.

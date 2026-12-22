@@ -1,0 +1,53 @@
+# Verification and VirtualBox release plan
+
+All items are planned. No tests have run against an OS build. A passing result applies only to the recorded build and configuration.
+
+## Deliverables
+
+For every bootable release publish a dynamically allocated standalone ms5linux-x86_64.vdi, a bootable ms5linux-x86_64.iso, signed checksums, source revision, dependency inventory, build instructions, machine settings, compatibility matrix, test report and recovery notes. Keep binaries in release storage. Never distribute personal accounts, passwords, signing secrets, machine IDs or reused host keys. Generate unique guest identities on first boot.
+
+Produce the VDI from the same offline closure as the ISO. Partition a blank virtual drive, install the bootloader and system, reset first-boot state, shut down cleanly and export without snapshot parents or host paths. Verify the exported download on a second host. Provide an optional OVA only after testing import.
+
+## Future VirtualBox quick start
+
+These are proposed settings for the first x86-64 build. Publish the exact tested VirtualBox and host versions with each release.
+
+1. Verify the release signature and checksum. Make a working copy of the VDI. Create a new 64-bit VM, skip unattended installation and enable EFI. Allocate two virtual CPUs, 4 GiB RAM and 128 MiB video memory.
+2. Select VMSVGA with 3D disabled, SATA AHCI port 0 for the existing VDI, PS/2 input and an Intel PRO/1000 MT Desktop adapter. Begin with the cable disconnected. Disable shared folders, clipboard, drag-and-drop and USB passthrough. Use the EFI framebuffer until the display driver loads.
+3. Boot the VDI directly without an ISO. At the first shell milestone run pwd, ls and a file creation test. At desktop milestones complete the local account wizard, open Explorer and save a text document. Shut down fully, restart and confirm the file survived.
+4. Take a clean snapshot. Connect NAT for update tests. Use an isolated internal network with separate guest identities for MS5P and NAS tests. Record serial output and boot stage if startup fails.
+5. For installer tests create a separate VM with an empty 64 GiB virtual disk and the ISO in its optical drive. Install offline, eject the ISO and cold boot. Never attach a raw host drive. Compare installed system contents with the release manifest.
+
+## Dependency order and exit criteria
+
+- **M0 — build foundation.** Define source layout, ABI documents, host Nix lock, reproducible cross-build, EFI image builder, serial test runner and dependency audit. Two clean hosts must produce identical unsigned payloads. Explain any differing packaging metadata.
+- **M1 — persistent guest.** Boot EFI from VDI, initialize interrupts, memory, scheduler, ring-3 processes, AHCI and persistent files. Run a first-party shell. Verify isolation, cold restart and durable writes. Publish a clearly marked developer disk.
+- **M2 — install and recover.** Boot ISO, install offline, create accounts, switch Nix profiles, interrupt an upgrade and restore the prior generation. Verify a second attached disk stays byte-identical.
+- **M3 — local desktop.** Login, window management, dragon theme, licensed wallpaper, input, sound, settings, accessibility, file manager, editor, calculator and terminal pass user workflows without network.
+- **M4 — connected workstation.** Pass browser, network, NAS, printing, development, media, office, backup and MS5P suites. Exercise real hardware and disconnected operation. Require independent security review before real credentials or sensitive documents.
+- **M5 — compatibility.** Track Linux, Windows and macOS separately. Progress from command-line fixtures to graphical programs, GPU workloads, installers, updates, games and professional tools. Publish per-version gaps and translation overhead.
+- **M6 — daily-driver candidate.** Complete the full declared matrix, physical device qualification, migration and recovery drills, extended usage trials, accessibility review and external audit. A release with missing mandatory cases stays experimental.
+
+## Required suites
+
+Assign each normative requirement a stable ID before implementation. Store the ID, preconditions, input fixtures, expected result, timeout and cleanup in the test inventory. A result must include commit, artifact digest, firmware, CPU, RAM, device IDs, host or guest versions, seed, duration, actual result and redacted evidence.
+
+- **Boot and kernel.** Exercise low memory, multicore contention, interrupted syscalls, invalid user pointers, handle lifetime, deadlock detection, timer drift, process crashes, privilege boundaries and device removal. Confirm one failed application cannot halt the system.
+- **Storage and installer.** Inject power loss at every durable transaction boundary. Test damaged media, disk-full writes, encrypted recovery, restore to a new disk, dual boot, mistaken target selection and cancellation. Compare checksums of unrelated volumes and restored files.
+- **Desktop and apps.** Automate each workflow in SPEC.md with keyboard and pointer. Check reference screenshots, text scaling, screen reader output, Unicode, shortcuts, application restart, unsaved data recovery and concurrent audio. Validate exported files with independent readers.
+- **Network.** Exercise IPv4-only, IPv6-only, dual stack, captive networks, expired certificates, flaky Wi-Fi, VPN transitions, NAS reconnect and offline boot. Run MS5P.md scenarios with both simulated and physical links.
+- **Compatibility.** Maintain a corpus of legally available programs with versioned reference output from original platforms. Compare exit status, files, rendering, audio, accessibility and timings. A launch-only result is partial.
+- **Security and reliability.** Run parser robustness tests, boundary checks, permission-denial tests, update authenticity tests, independent reviews, privacy inspection and recovery exercises. Include a 72-hour mixed workload, 100 cold boots and 100 suspend/resume cycles on applicable profiles.
+- **Hardware.** Cover laptops, desktops, integrated and discrete graphics, wired and wireless networking, external displays, Bluetooth headsets, USB storage, printers and battery operation. Record unsupported functions per device.
+
+## Provisional performance budgets
+
+On a declared reference host with the proposed VM profile, target a cold desktop login screen within 15 seconds, idle memory below 1 GiB excluding reclaimable cache, idle CPU below 2% of allocated capacity and p95 input-to-visible-response below 50 ms. Target 60 Hz composition on accelerated hardware. Measure audio underruns, battery drain, boot I/O, NAS throughput, translation overhead and peak memory separately.
+
+Record 30 trials with fixed workloads and cold/warm cache labels. Publish median, p95 and worst case. Investigate regressions exceeding 10% against the last accepted build. Revise budgets only with published rationale and retain prior measurements.
+
+## Release decision
+
+Require 100% of declared mandatory cases to pass on each advertised profile. Count skipped, flaky, missing and untested cases as unresolved. Publish totals and exclusions. Require zero unresolved critical or high-severity safety, security or data-loss defects. Block release on missing provenance, failed recovery, unsigned artifacts or unexplained dependency imports.
+
+A complete pass establishes evidence for that matrix only. It cannot prove all future applications, machines or inputs will work. Keep a public defect list, versioned support policy and rollback instructions with each build.

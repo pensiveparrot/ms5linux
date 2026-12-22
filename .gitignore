@@ -1,0 +1,46 @@
+# Linux desktop and filesystem metadata
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+.DS_Store
+
+# Editors, crash dumps and local configuration
+*.swp
+*.swo
+/core
+/core.[0-9]*
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Out-of-tree builds and Nix result links
+/build/
+/out/
+/target/
+/result
+/result-*
+.direnv/
+*.o
+*.a
+*.so
+*.so.*
+*.ko
+*.d
+*.log
+
+# Generated installation media, firmware binaries and VM state
+*.efi
+*.iso
+*.img
+*.vdi
+*.vmdk
+*.qcow2
+*.ova
+*.vbox
+*.vbox-prev
+*.sav
+/Snapshots/
