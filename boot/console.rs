@@ -51,11 +51,11 @@ struct Screen {
 static mut SCREEN: Option<Screen> = None;
 #[derive(Clone, Copy)]
 struct Cell {
-    glyph: u8,
+    glyph: u16,
     groups: Groups,
 }
 const BLANK: Cell = Cell {
-    glyph: b' ',
+    glyph: b' ' as u16,
     groups: Groups::Empty,
 };
 static mut CELLS: [Cell; 160 * 80] = [BLANK; 160 * 80];
@@ -125,7 +125,7 @@ impl Screen {
         }
     }
 
-    fn glyph(&self, x: usize, y: usize, ch: u8, color: u32) {
+    fn glyph(&self, x: usize, y: usize, ch: u16, color: u32) {
         for (row, bits) in (0usize..8).zip(font::rows(ch)) {
             for col in 0..5usize {
                 if bits & (16 >> col) != 0 {
@@ -143,7 +143,7 @@ impl Screen {
 
     fn label(&self, mut x: usize, y: usize, text: &[u8], color: u32) {
         for &ch in text {
-            self.glyph(x, y, ch, color);
+            self.glyph(x, y, ch.into(), color);
             x = x.saturating_add(WIDTH);
         }
     }
@@ -153,7 +153,7 @@ impl Screen {
         self.rect(0, 0, self.width, 58, PANEL);
         self.rect(0, 56, self.width, 2, RED);
         self.rect(24, 15, 28, 26, RED);
-        self.glyph(33, 21, b'M', BG);
+        self.glyph(33, 21, b'M'.into(), BG);
         self.label(66, 21, b"ms5linux", FG);
         #[cfg(live)]
         self.label(184, 21, b"/  LIVE   RAM files only", RED);
@@ -176,7 +176,7 @@ impl Screen {
         );
     }
 
-    fn paint(&self, x: usize, y: usize, ch: u8) {
+    fn paint(&self, x: usize, y: usize, ch: u16) {
         let left = x.saturating_mul(WIDTH).saturating_add(24);
         let top = y.saturating_mul(HEIGHT).saturating_add(72);
         self.rect(left, top, WIDTH, HEIGHT, BG);
@@ -253,7 +253,7 @@ impl Screen {
                         self.x = self.cols;
                     }
                 }
-                32..=126 | 128..=255 => {
+                32..=126 | 128..=u16::MAX => {
                     // Delay wrapping until another printable character arrives.
                     if self.x == self.cols {
                         self.newline();

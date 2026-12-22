@@ -206,11 +206,18 @@ def exercise(conn, log, phase, token, vm):
         type_keys("2a 04 84 29 a9 aa 3c bc 12 92 0a 8a 1c 9c "
                   "3c bc 03 83 0b 8b 1e 9e 2e ae 1c 9c", "\u00a3\u00ac\u00e9\u20ac".encode())
         command(b"layout dvorak", b"layout: dvorak")
-        command(b"layout bad", b"usage: layout us|uk|dvorak")
+        command(b"layout bad", b"usage: layout us|uk|dvorak|greek")
         command(b"layout", b"layout: dvorak")
         type_keys("10 90 11 91 12 92 13 93 14 94 15 95 3a ba 1f 9f 2a 1f 9f aa", b"',.pyfOo")
         type_keys("3b bb 10 90 11 91 12 92 13 93 14 94 15 95", b"qwerty")
         command(b"layout", b"layout: us")
+        command(b"layout gr\t", b"layout: greek")
+        type_keys("2a 1e 9e aa 16 96 23 a3 27 a7 31 b1 1e 9e", "Αθη\u0301να".encode())
+        type_keys("3b bb 1e 9e 3d bd 11 91 1f 9f 3a ba 11 91 2a 1f 9f aa 3b bb",
+                  "aςσΣσ".encode())
+        command(b"layout", b"layout: us")
+        type_keys("3d bd 17 97 2a 27 a7 aa 27 a7 0e 8e 15 95 2a 27 a7 aa 27 a7 3b bb",
+                  "υ\u0308\u0301".encode())
         command(b"layout us", b"layout: us")
         capture("layout")
         # Render identical text from two encodings, including a mark at the wrap boundary.
@@ -220,6 +227,7 @@ def exercise(conn, log, phase, token, vm):
             receive(b"ms5> ", b"\x1b[2J\x1b[H")
             for sample in ("Caf\u00e9  No\u00ebl  pi\u00f1ata  fa\u00e7ade  \u00c5ngstr\u00f6m",
                            "\u00c0\u00c9\u00ce\u00d6\u00dc  \u00c6\u00d8\u00df  \u00bfQu\u00e9?  \u00a3 \u00a5 \u00d7 \u00f7",
+                           "Αθήνα  Ελληνικά  Μαΐου  ΰ  Ϊ  Ϋ  Ώ  ς σ",
                            "x" * (cols - len("ms5> write keys ") - 1) + "\u00e9!"):
                 data = normalize(form, sample).encode()
                 typed = data.replace(b"e\xcc\x81", b"ex\x08\xcc\x81")

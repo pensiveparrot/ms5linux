@@ -1,12 +1,13 @@
 //! Original 5-column bitmap alphabet. Each byte is one row, high row first.
 //! The eighth row accommodates descenders. Entries follow printable ASCII order.
-pub const UNKNOWN: u8 = 130;
+pub const UNKNOWN: u16 = 130;
 
-pub fn glyph_id(ch: char) -> u8 {
+pub fn glyph_id(ch: char) -> u16 {
     match ch as u32 {
-        0..=127 | 160..=255 => ch as u8,
+        0..=127 | 160..=255 | 0x386 | 0x388..=0x38a | 0x38c | 0x38e..=0x3a1 | 0x3a3..=0x3ce => {
+            ch as u16
+        }
         0x20ac => 128,
-        0x3a9 => 129,
         _ => UNKNOWN,
     }
 }
@@ -24,11 +25,18 @@ const ACCENTS: &[(u8, u8, &[u8])] = &[
     (b'Y', 0xdd, &[1]),
 ];
 
-pub fn combine(base: u8, ch: char) -> u8 {
+pub fn combine(base: u16, ch: char) -> u16 {
     let mark = (ch as u32).wrapping_sub(0x300);
     if mark > 0x6f {
         return base;
     }
+    if base > 255 {
+        return GREEK_MARKS
+            .iter()
+            .find(|&&(letter, accent, _)| letter == base && accent == mark)
+            .map_or(UNKNOWN, |&(_, _, composed)| composed);
+    }
+    let base = base as u8;
     if base == b'y' && mark == 8 {
         return 0xff;
     }
@@ -36,7 +44,7 @@ pub fn combine(base: u8, ch: char) -> u8 {
         if base.to_ascii_uppercase() == letter {
             for (i, &m) in marks.iter().enumerate() {
                 if mark == m as u32 {
-                    return start.wrapping_add(i as u8).wrapping_add(base & 32);
+                    return start.wrapping_add(i as u8).wrapping_add(base & 32).into();
                 }
             }
         }
@@ -82,11 +90,116 @@ fn latin_letter(byte: u8) -> u64 {
     0
 }
 
-pub fn rows(byte: u8) -> [u8; 8] {
+// Modern Greek. Dialytika compose first in the two three-scalar forms.
+const GREEK_MARKS: &[(u16, u32, u16)] = &[
+    (0x391, 1, 0x386),
+    (0x395, 1, 0x388),
+    (0x397, 1, 0x389),
+    (0x399, 1, 0x38a),
+    (0x39f, 1, 0x38c),
+    (0x3a5, 1, 0x38e),
+    (0x3a9, 1, 0x38f),
+    (0x399, 8, 0x3aa),
+    (0x3a5, 8, 0x3ab),
+    (0x3b1, 1, 0x3ac),
+    (0x3b5, 1, 0x3ad),
+    (0x3b7, 1, 0x3ae),
+    (0x3b9, 1, 0x3af),
+    (0x3bf, 1, 0x3cc),
+    (0x3c5, 1, 0x3cd),
+    (0x3c9, 1, 0x3ce),
+    (0x3b9, 8, 0x3ca),
+    (0x3c5, 8, 0x3cb),
+    (0x3ca, 1, 0x390),
+    (0x3cb, 1, 0x3b0),
+];
+
+// U+0391..U+03A9 followed by U+03B1..U+03C9. Uppercase has a gap at U+03A2.
+const GREEK: [u64; 50] = [
+    0x0e11111f11111100,
+    0x1e11111e11111e00,
+    0x1f10101010101000,
+    0x04040a0a11111f00,
+    0x1f10101e10101f00,
+    0x1f01020408101f00,
+    0x1111111f11111100,
+    0x0e11111f11110e00,
+    0x0e04040404040e00,
+    0x1112141814121100,
+    0x04040a0a11111100,
+    0x111b151511111100,
+    0x1119151311111100,
+    0x1f00000e00001f00,
+    0x0e11111111110e00,
+    0x1f11111111111100,
+    0x1e11111e10101000,
+    0,
+    0x1f10080408101f00,
+    0x1f04040404040400,
+    0x11110a0404040400,
+    0x040e1515150e0400,
+    0x11110a040a111100,
+    0x1515150e04040400,
+    0x0e111111110a1b00,
+    0x00000d1212120d00,
+    0x0c12121c12121c10,
+    0x0000110a04040408,
+    0x0e10080e11110e00,
+    0x00000e100c100e00,
+    0x1e02040810100e02,
+    0x0000161911111101,
+    0x040a111f110a0400,
+    0x0000040404040200,
+    0x0000121418141200,
+    0x080404040a0a1100,
+    0x0000121212161910,
+    0x00001111120a0400,
+    0x1e08040e10100e02,
+    0x00000e1111110e00,
+    0x00001f0a0a0a0900,
+    0x00000e1111111e10,
+    0x00000e1010100e02,
+    0x00000f1212120c00,
+    0x00001f0404040200,
+    0x0000111111110e00,
+    0x00000a1515150e04,
+    0x0000110a04040a11,
+    0x0000151515150e04,
+    0x0000111115150a00,
+];
+
+fn greek(mut id: u16) -> u64 {
+    let mut top = 0;
+    for &(base, mark, composed) in GREEK_MARKS {
+        if id == composed {
+            id = base;
+            top = if mark == 8 { 0x0a00 } else { 0x0204 };
+            break;
+        }
+    }
+    if matches!(id, 0x3ca | 0x3cb) {
+        id = if id == 0x3ca { 0x3b9 } else { 0x3c5 };
+        top = 0x040a;
+    }
+    let upper = id <= 0x3a9;
+    let index = id.wrapping_sub(if upper { 0x391 } else { 0x3b1 - 25 });
+    let body = GREEK.get(index as usize).copied().unwrap_or_default();
+    if upper && top != 0 {
+        // Move the seven capital rows down one pixel to leave a mark above.
+        (top & 0xff00) << 48 | (body >> 8)
+    } else {
+        top << 48 | body
+    }
+}
+
+pub fn rows(id: u16) -> [u8; 8] {
+    if id > 255 {
+        return greek(id).to_be_bytes();
+    }
+    let byte = id as u8;
     match byte {
         128 => 0x07081e081e080700,
-        129 => 0x0e111111110a1b00,
-        UNKNOWN => 0x1f11151115111f00,
+        _ if id == UNKNOWN => 0x1f11151115111f00,
         160..=191 => SYMBOLS
             .get(byte.wrapping_sub(160) as usize)
             .copied()

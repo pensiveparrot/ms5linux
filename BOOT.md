@@ -880,13 +880,23 @@ The handoff loads CR3 and switches RSP to the aligned stack top before calling k
 
 boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The default mode on this host was 1024 by 768. Earlier boot faults still require serial diagnostics.
 
-boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 supplement (U+00A0 through U+00FF), € and Ω. Non-breaking space is blank. The font combines the 53 Latin-1 base-letter and accent pairs into the same glyphs as their precomposed forms. Unsupported glyphs use a placeholder. Each cell stores a glyph ID and the grouping state so editing and scrolling retain the preceding character's context. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
+boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 supplement (U+00A0 through U+00FF), €, and the 69 modern Greek letters and monotonic forms in U+0386 through U+03CE. Non-breaking space is blank. The font combines the 53 Latin-1 base-letter and accent pairs into the same glyphs as their precomposed forms. Unsupported glyphs use a placeholder. Each cell stores a glyph ID and the grouping state so editing and scrolling retain the preceding character's context. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
 ### Keyboard layouts and display checks
 
 Run `display` to see the firmware framebuffer size in pixels and the console grid in cells. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
 
-Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk` or `layout dvorak`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
+Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk`, `layout dvorak` or `layout greek`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
+
+For Greek text, type the ASCII command and filename first, for example `write keys `. Press **F3** to switch to Greek and clear modifiers. The letter rows follow the physical US keys below.
+
+~~~text
+qwertyuiop   ;ςερτυθιοπ
+asdfghjkl    ασδφγηξκλ
+zxcvbnm      ζχψωβνμ
+~~~
+
+Press the physical semicolon key **after** a vowel for tonos. Shift+semicolon adds dialytika. For ΐ, type I without Shift, then Shift+semicolon, then semicolon. Backspace removes the whole group. Press **F1** to resume US commands. File contents retain the original UTF-8 bytes. Searches remain byte-sensitive and filenames remain ASCII. Polytonic Greek is outside this subset.
 
 Press **F2**, type up to six hexadecimal digits using the physical US keys and press Enter to insert one Unicode scalar. For example, F2 then 20AC then Enter inserts €. Backspace removes a digit during entry and Esc cancels. Non-hex and excess digits are ignored. Enter discards invalid scalars and control codes. Outside entry, Backspace removes one console group. For example, type e, press F2, enter 301 and press Enter. The console shows é. One Backspace removes the letter and the acute accent together.
 

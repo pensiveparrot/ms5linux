@@ -117,6 +117,10 @@ def package():
                 raise ValueError(f"empty or stale evidence: {name}")
 
     for mode in MODES:
+        log = files[f"build/{mode}.log"]
+        for sample in ("Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
+            if b"cat keys\r\n" + sample.encode() + b"\r\n" not in log:
+                raise ValueError(f"missing Greek keyboard read-back: {mode}")
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
 

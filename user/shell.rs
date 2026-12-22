@@ -423,7 +423,7 @@ pub extern "win64" fn shell() -> ! {
                     "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
-                    "display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n",
+                    "display layout [us|uk|dvorak|greek] F1=us F2=Unicode F3=Greek irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }
             }
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),

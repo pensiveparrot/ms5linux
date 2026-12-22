@@ -365,11 +365,19 @@ class Unicode(unittest.TestCase):
                     cases.extend((code, ord(parts[0]), ord(parts[1])-0x300))
             self.assertEqual(len(cases), 53*3)
             pairs.write_bytes(cases)
+            greek = Path(directory)/"greek.bin"
+            records = bytearray()
+            for code in range(0x386, 0x3cf):
+                if chr(code).isalpha():
+                    parts = normalize("NFD", chr(code))
+                    records.extend((chr(code) + parts).encode("utf-16le").ljust(8, b"\0"))
+            self.assertEqual(len(records), 69*8)
+            greek.write_bytes(records)
             obj = Path(directory)/"check.obj"
             exe = Path(directory)/"check.exe"
             subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                             "-O", source, "-o", obj], check=True,
-                           env=dict(os.environ, MS5_ACCENTS=str(pairs)))
+                           env=dict(os.environ, MS5_ACCENTS=str(pairs), MS5_GREEK=str(greek)))
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
             subprocess.run([exe], check=True, timeout=15)

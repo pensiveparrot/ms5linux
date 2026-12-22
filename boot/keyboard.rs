@@ -10,6 +10,7 @@ enum Layout {
     Us,
     Uk,
     Dvorak,
+    Greek,
 }
 
 static mut LAYOUT: Layout = Layout::Us;
@@ -61,7 +62,7 @@ const DVORAK_SHIFT: &[u8] =
 const _: () = assert!(DVORAK.len() == KEYS.len() && DVORAK_SHIFT.len() == KEYS.len());
 
 impl Layout {
-    fn key(self, scan: u8, shift: bool, caps: bool) -> Option<u8> {
+    fn key(self, scan: u8, shift: bool, caps: bool) -> Option<char> {
         let i = scan as usize;
         let (plain, upper) = match self {
             Self::Dvorak => (*DVORAK.get(i)?, *DVORAK_SHIFT.get(i)?),
@@ -74,6 +75,25 @@ impl Layout {
                 0x56 => (b'\\', b'|'),
                 _ => (*KEYS.get(i)?, *UPPER.get(i)?),
             },
+            Self::Greek => {
+                // Physical US letter positions. Enter combining marks after the vowel.
+                let key = *KEYS.get(i)?;
+                if key == b';' {
+                    return Some(if shift { '\u{308}' } else { '\u{301}' });
+                }
+                if key == b'q' {
+                    return Some(if shift { ':' } else { ';' });
+                }
+                if key.is_ascii_lowercase() {
+                    let letters = if shift ^ caps {
+                        "ΑΒΨΔΕΦΓΗΙΞΚΛΜΝΟΠ ΡΣΤΘΩΣΧΥΖ"
+                    } else {
+                        "αβψδεφγηιξκλμνοπ ρστθωςχυζ"
+                    };
+                    return letters.chars().nth(key.wrapping_sub(b'a') as usize);
+                }
+                (key, *UPPER.get(i)?)
+            }
             Self::Us => (*KEYS.get(i)?, *UPPER.get(i)?),
         };
         let byte = if shift ^ (caps && plain.is_ascii_lowercase()) {
@@ -81,7 +101,7 @@ impl Layout {
         } else {
             plain
         };
-        (byte != 0).then_some(byte)
+        (byte != 0).then_some(byte as char)
     }
 }
 
@@ -91,15 +111,17 @@ pub unsafe fn layout(command: &[u8]) {
         b"layout" => LAYOUT,
         b"layout us" => Layout::Us,
         b"layout uk" => Layout::Uk,
+        b"layout greek" => Layout::Greek,
         b"layout dvorak" => Layout::Dvorak,
         _ => {
-            crate::serial::print(b"usage: layout us|uk|dvorak\r\n");
+            crate::serial::print(b"usage: layout us|uk|dvorak|greek\r\n");
             return;
         }
     };
     crate::serial::print(match LAYOUT {
         Layout::Us => b"layout: us\r\n",
         Layout::Uk => b"layout: uk\r\n",
+        Layout::Greek => b"layout: greek\r\n",
         Layout::Dvorak => b"layout: dvorak\r\n",
     });
 }
@@ -157,9 +179,13 @@ pub fn receive() -> Option<char> {
                     CAPS = !CAPS;
                 }
                 0xba => CAPS_DOWN = false,
-                0x3b => {
+                0x3b | 0x3d => {
                     COMPOSE = None;
-                    LAYOUT = Layout::Us;
+                    LAYOUT = if scan == 0x3b {
+                        Layout::Us
+                    } else {
+                        Layout::Greek
+                    };
                     CAPS = false;
                     CAPS_DOWN = false;
                     SHIFT = 0;
@@ -190,8 +216,8 @@ pub fn receive() -> Option<char> {
                     }
                 }
                 _ => {
-                    if let Some(byte) = LAYOUT.key(scan, SHIFT != 0, CAPS) {
-                        return Some(byte as char);
+                    if let Some(ch) = LAYOUT.key(scan, SHIFT != 0, CAPS) {
+                        return Some(ch);
                     }
                 }
             }
