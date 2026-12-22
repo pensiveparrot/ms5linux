@@ -415,6 +415,9 @@ def package():
                         < log.find(b"vm serial 19 disk 16383 502 10 3")
                         < log.find(b"vm resume 19") < log.find(b"Software x86 HLT, virtual COM1: DK")
                         < log.find(b"handle 19 exit=halt offset=9 completed=6")
+                        < log.find(b"vm serial 19 disk 0 0 52 9")
+                        < log.find(b"Software x86 HLT, virtual COM1: UP")
+                        < log.find(b"handle 19 exit=halt offset=51 completed=27")
                         < log.find(b"Changed sectors=8 file slots=1 -> 24\r\n")
                         < log.find(b"cat keepfile\r\nuntouched\r\n"))
                 or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"

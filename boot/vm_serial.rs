@@ -191,7 +191,26 @@ impl Input {
     }
 }
 
+// Polling-only COM1. Divisor writes configure the latch without transmitting
+// data. No virtual register is forwarded to the host UART.
+#[derive(Default)]
+struct Registers {
+    line: u8,
+    divisor_low: u8,
+    divisor_high: u8,
+    fifo_enabled: bool,
+    modem: u8,
+    scratch: u8,
+}
+
+impl Registers {
+    fn dlab(&self) -> bool {
+        self.line & 0x80 != 0
+    }
+}
+
 pub struct Session {
+    uart: Registers,
     cpu: Cpu,
     last_ip: usize,
     code: [u8; 120],
@@ -211,6 +230,7 @@ impl Session {
             .ok_or(FETCH)?
             .copy_from_slice(code);
         Ok(Self {
+            uart: Registers::default(),
             cpu: Cpu::default(),
             last_ip: 0,
             code: snapshot,
@@ -254,6 +274,13 @@ impl Session {
             let ip = self.cpu.ip;
             self.last_ip = ip;
             match self.cpu.step(code)? {
+                Exit::In(0x3f8) if self.uart.dlab() => self.cpu.al = self.uart.divisor_low,
+                Exit::In(0x3f9) if self.uart.dlab() => self.cpu.al = self.uart.divisor_high,
+                Exit::In(0x3f9) => self.cpu.al = 0, // Interrupts disabled.
+                Exit::In(0x3fa) => self.cpu.al = if self.uart.fifo_enabled { 0xc1 } else { 1 },
+                Exit::In(0x3fb) => self.cpu.al = self.uart.line,
+                Exit::In(0x3fc) => self.cpu.al = self.uart.modem,
+                Exit::In(0x3ff) => self.cpu.al = self.uart.scratch,
                 Exit::In(0x3f8) => {
                     let Some(byte) = self.input.pop() else {
                         // Retry the same IN on resume. It has not retired yet.
@@ -279,6 +306,20 @@ impl Session {
                         .map(Some)
                         .ok_or(Fault::OutputFull);
                 }
+                Exit::Out(0x3f8, byte) if self.uart.dlab() => self.uart.divisor_low = byte,
+                Exit::Out(0x3f9, byte) if self.uart.dlab() => self.uart.divisor_high = byte,
+                Exit::Out(0x3f9, 0) => {}
+                Exit::Out(0x3fa, value @ 0..=7) => {
+                    self.uart.fifo_enabled = value & 1 != 0;
+                    if value & 2 != 0 {
+                        self.input.head = 0;
+                        self.input.len = 0;
+                    }
+                    // Transmission is immediate. Bit 2 cannot erase captured output.
+                }
+                Exit::Out(0x3fb, line @ (0 | 3 | 0x80 | 0x83)) => self.uart.line = line,
+                Exit::Out(0x3fc, modem @ 0..=15) => self.uart.modem = modem,
+                Exit::Out(0x3ff, byte) => self.uart.scratch = byte,
                 Exit::Out(0x3f8, byte @ 0x20..=0x7e) => {
                     *self.output.get_mut(self.used).ok_or(Fault::OutputFull)? = byte;
                     self.used = self.used.checked_add(1).ok_or(Fault::OutputFull)?;
@@ -374,6 +415,61 @@ mod tests {
         assert_eq!(s.remaining(), 245);
         let mut empty = Session::new(code).unwrap();
         assert_eq!(empty.advance(256), Err(Fault::Limit));
+    }
+
+    #[test]
+    fn divisor_latch_survives_slices_without_touching_data() {
+        let code = [
+            0xba, 0xfb, 3, 0xb0, 0x83, 0xee, // Enable divisor access.
+            0xba, 0xf8, 3, 0xb0, 0x41, 0xee, 0xec,
+            0xba, 0xf9, 3, 0xb0, 0xff, 0xee, 0xec,
+            0xba, 0xfb, 3, 0xb0, 3, 0xee,
+            0xba, 0xf8, 3, 0xec, 0xee, 0xf4,
+        ];
+        let mut s = Session::new(&code).unwrap();
+        s.enqueue(b"Q").unwrap();
+        assert_eq!(s.advance(6), Ok(None));
+        s.cpu.al = 0;
+        assert_eq!(s.advance(1), Ok(None));
+        assert_eq!(s.cpu.al, 0x41);
+        assert_eq!(s.advance(3), Ok(None));
+        s.cpu.al = 0;
+        assert_eq!(s.advance(1), Ok(None));
+        assert_eq!(s.cpu.al, 0xff);
+        assert_eq!((s.queued(), s.used), (1, 0));
+        assert_eq!(s.advance(7), Ok(Some(&b"Q"[..])));
+    }
+
+    #[test]
+    fn uart_state_is_private_and_fifo_reset_preserves_transmitted_bytes() {
+        let mut s = Session::new(&[
+            0xba, 0xf8, 3, 0xb0, b'X', 0xee,
+            0xba, 0xfa, 3, 0xb0, 5, 0xee, 0xec,
+            0xb0, 7, 0xee, 0xec,
+            0xba, 0xfc, 3, 0xb0, 3, 0xee,
+            0xba, 0xff, 3, 0xb0, b'Y', 0xee, 0xec,
+            0xba, 0xf8, 3, 0xee, 0xf4,
+        ]).unwrap();
+        s.enqueue(b"Q").unwrap();
+        assert_eq!(s.advance(7), Ok(None));
+        assert_eq!((s.cpu.al, s.queued()), (0xc1, 1));
+        assert_eq!(s.advance(3), Ok(None));
+        assert_eq!((s.cpu.al, s.queued()), (0xc1, 0));
+        assert_eq!(s.advance(6), Ok(None));
+        let mut other = Session::new(&[0xba, 0xff, 3, 0xec, 0xf4]).unwrap();
+        assert_eq!(other.advance(2), Ok(None));
+        assert_eq!((other.cpu.al, other.uart.modem, other.uart.fifo_enabled), (0, 0, false));
+        assert_eq!(s.uart.modem, 3);
+        s.cpu.al = 0;
+        assert_eq!(s.advance(4), Ok(Some(&b"XY"[..])));
+    }
+
+    #[test]
+    fn unsupported_uart_modes_still_fault() {
+        for (port, value) in [(0xf9, 1), (0xfa, 8), (0xfb, 4), (0xfc, 16), (0xfe, 0)] {
+            let mut s = Session::new(&[0xba, port, 3, 0xb0, value, 0xee, 0xf4]).unwrap();
+            assert_eq!(s.advance(4), Err(Fault::Port));
+        }
     }
 
     #[test]

@@ -885,6 +885,32 @@ Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, 
 
 This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `IN AL, DX`, `OUT DX, AL`, `NOP`, `TEST AL, imm8`, short relative jumps (`JMP`, `JZ`, `JNZ`) and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
 
+### Initialize virtual COM1
+
+The polling diagnostic accepts the seven register writes used by `boot/serial.rs`. In a fresh session, try the following example. It pauses after setting the low divisor byte, then finishes setup and prints `UP`.
+
+~~~text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write Uart BAF903B000EEBAFB03B080EEBAF803B001EEBAF903B000EE
+append Uart BAFB03B003EEBAFA03B007EEBAFC03B003EEBAF803B055EEB050EEF4
+vm hex 1 0 Uart
+vm protect 1 0 1 ro
+vm serial 1 0 52 9
+vm resume 1
+vm exits 1
+vm close 1
+~~~
+
+Expect 247 instructions remaining at pause and a halt at offset 51 after 27 instructions. Each diagnostic starts with fresh register state.
+
+- Line control at `0x3FB` accepts zero or 3, optionally with bit 7 set. While bit 7 is set, `0x3F8` and `0x3F9` read and write the low and high divisor bytes without touching input or output.
+- With bit 7 clear, `0x3F8` transfers data and `0x3F9` accepts only zero to keep interrupts disabled.
+- Write values 0 through 7 to `0x3FA`. Bit 0 enables FIFO status, bit 1 clears queued input and bit 2 leaves already captured output intact. Reads report no pending interrupt with `0x01` or `0xC1` when FIFO status is enabled.
+- Modem control at `0x3FC` retains the low four bits and rejects other bits. Scratch at `0x3FF` stores one byte.
+
+The diagnostic models register state only. It does not simulate baud timing, physical signals, loopback or interrupt delivery.
+
 ### Run a serial diagnostic from a saved disk
 
 Use a fresh session on a persistent root with unused names. These commands place a ten-byte diagnostic at the end of sector 62, save the disk and close the handle.

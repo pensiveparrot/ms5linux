@@ -175,6 +175,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Queue virtual COM1 input independently per software session. Check empty reads, bounded input, pause and resume, queue wraparound and isolation across handles.
 - [x] Retain eight software diagnostic exits without guest payloads. Test fault offsets, completed counts, eviction, filtering, handle closure and shell restart.
 - [x] Poll virtual COM1 line status in the software diagnostic. Test conditional branches, queue preservation, output capacity, polling limits and exit records on live boots.
+- [x] Model polling COM1 initialization in software. Verify the kernel startup sequence, private divisor and scratch state, FIFO reset and unsupported modes.
 - [x] Run bounded serial diagnostics from attached sectors. Test range errors, pause isolation, exit offsets and a compact disk after export, reimport and cold boot.
 - [ ] Implement hardware guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
