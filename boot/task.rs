@@ -109,7 +109,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         },
         18 => crate::frames::free(),
         23 => cfg!(live) as usize, // Shell-only boot mode query.
-        24..=30 => {
+        24..=31 => {
             // A writable editor record must fit entirely in the private stack page.
             if !(BASE + 16384..=BASE + 20480 - 256).contains(&ptr) || len > 240 {
                 return usize::MAX;

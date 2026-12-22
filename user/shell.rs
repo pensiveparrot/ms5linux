@@ -249,7 +249,7 @@ fn shortcut(typed: &[u8]) -> &[u8] {
     }
 }
 
-fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
+fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usize, usize)> {
     document[16..].fill(0);
     for (out, byte) in document[16..].iter_mut().zip(query) {
         *out = *byte;
@@ -258,7 +258,7 @@ fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
     const LIST: usize = 28;
     const CURRENT: usize = 29;
     const PREVIOUS: usize = 30;
-    let mut view = LIST;
+    let mut view = if deleted { 31 } else { LIST };
     let mut index = 0usize;
     loop {
         let count = call(view, ptr, index);
@@ -274,13 +274,23 @@ fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
                 14 => if index == last { 0 } else { index.saturating_add(1) },
                 2 => index.saturating_sub(5),
                 6 => index.saturating_add(5).min(last),
-                32 => {
+                32 if !deleted => {
                     view = if view == LIST { CURRENT } else { LIST };
                     break;
                 }
-                9 if view != LIST => {
+                9 if !deleted && view != LIST => {
                     view = if view == CURRENT { PREVIOUS } else { CURRENT };
                     break;
+                }
+                10 | 13 if deleted => {
+                    let mut size = 0usize;
+                    for &byte in &document[16..] {
+                        if byte == 0 {
+                            break;
+                        }
+                        size = size.saturating_add(1);
+                    }
+                    return Some((size, 27));
                 }
                 10 | 13 if view != PREVIOUS => {
                     let size = call(24, ptr, 0);
@@ -297,15 +307,15 @@ fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
 fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
-        "  Type a number or command.\r\n",
+        "  Number or command\r\n",
         "  F5  Commands   F6  Files\r\n\r\n",
         "  1  Programs       2  Calculator demo\r\n",
         "  3  List files     4  Storage usage\r\n",
         "  5  VM features    6  RAM disks\r\n",
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
-        "  menu  Shortcuts   help  Commands\r\n",
-        "  new NAME   edit NAME   shutdown\r\n\r\n",
+        "  menu  Shortcuts  help  Commands\r\n",
+        "  new NAME  edit NAME  deleted  shutdown\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
     }
@@ -622,9 +632,9 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
-            b"files" => pending = browse(&mut document, b""),
+            b"files" | b"deleted" => pending = browse(&mut document, b"", command == b"deleted"),
             [b'f', b'i', b'l', b'e', b's', b' ', query @ ..] => {
-                pending = browse(&mut document, query);
+                pending = browse(&mut document, query, false);
             }
             [b'e', b'd', b'i', b't', b' ', name @ ..]
             | [b'n', b'e', b'w', b' ', name @ ..] if name.len() <= 16 => {
@@ -640,7 +650,7 @@ pub extern "win64" fn shell() -> ! {
             }
             b"help" => {
                 for chunk in concat!(
-                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L\r\n",
+                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted\r\n",
                     "Arrows Home End Del Ctrl-U clear\r\n",
                     "Tab complete. Up/Down history\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
@@ -648,9 +658,9 @@ pub extern "win64" fn shell() -> ! {
                     "ls|previous|cat|sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\n",
                     "grep [-v|-x|--] TEXT, cut, wc -l|-w|-c|-m\r\n",
                     "sed s/old/new/[g]\r\n",
-                    "xargs cat|sort|du (32 names)\r\n",
-                    "Fields: awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
-                    "paste -s [-d CHAR]  > NAME save  >> NAME append\r\n",
+                    "xargs cat|sort|du\r\n",
+                    "awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
+                    "paste -s [-d CHAR]  > NAME  >> NAME\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",

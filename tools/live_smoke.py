@@ -37,6 +37,8 @@ def exercise(conn, log, phase, token, vm):
     receive(prompt, b"usage: vm caps")
     conn.sendall(b"df\r")
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
+    conn.sendall(b"deleted\r")
+    receive(prompt, b"No previous snapshot.")
     conn.sendall(b"files\r")
     receive(prompt, b"No files yet. Use new NAME to create one.")
     conn.sendall(b"previous\r")
@@ -202,7 +204,18 @@ def exercise(conn, log, phase, token, vm):
         (b"edit memoir\r\x08ok", b"saved in RAM only"),
         (b"previous memoir", b"\r\n" + full_note + b"\r\n"),
         (b"cat memoir", b"\r\n" + full_note[:-2] + b"ok\r\n"),
+        (b"deleted", b"No missing files in the previous snapshot."),
         (b"rm memoir", b"saved in RAM only"),
+        (b"del\t\r\x07", b"DELETED     1 / 1\r\n  memoir    240 bytes\r\n\r\n" + full_note[:-2] + b"ok"),
+        (b"deleted\r\r\x08\x07", b"canceled"),
+        (b"cat memoir", b"error: absent"),
+        (b"deleted\r\r", b"saved in RAM only"),
+        (b"cat memoir", b"\r\n" + full_note[:-2] + b"ok\r\n"),
+        (b"deleted", b"No missing files in the previous snapshot."),
+        (b"rm memoir", b"saved in RAM only"),
+        (b"write scratch temporary", b"saved in RAM only"),
+        (b"deleted", b"No missing files in the previous snapshot."),
+        (b"rm scratch", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),
         (b"du", b"\r\n32 session\r\n32 bytes total\r\n"),
@@ -225,7 +238,7 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10\x10", b"calc 6 * 7\r\n42\r\n"),
         (b"irqs", b"sata=00000000"),
     ]:
-        # Ctrl-G cancels the editor and returns directly to the shell.
+        # Ctrl-G closes the browser or cancels editing without a trailing Enter.
         conn.sendall(line if line.endswith(b"\x07") else line + b"\r")
         receive(prompt, expected)
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
@@ -754,6 +767,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media remove snap confirm", b"error: preview removal of this archive first"),
         (b"vm media remove snap", b"Remove archive files=24"),
         (b"vm media remove snap confirm", b"saved in RAM only"),
+        (b"deleted\r\x1b[A\x07", b"DELETED     24 / 24\r\n  snap.23    "),
         (b"df", b"slots used=8 free=24"),
         (b"vm media archives", b"Archives valid=0 invalid=0"),
         (b"vm media archives previous", b"snap MiB=8 nonzero=8 files=24"),
@@ -806,7 +820,7 @@ def exercise(conn, log, phase, token, vm):
         (b"6", b"vm media\r\nOffline profile only."),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
-        conn.sendall(line+b"\r")
+        conn.sendall(line if line.endswith(b"\x07") else line + b"\r")
         receive(prompt, expected)
     conn.sendall(b"shutdown\r")
     receive(b"MS5 shutdown discarding RAM files\r\n", b"MS5 shutdown discarding RAM files")

@@ -44,6 +44,8 @@ Guest disk saves now verify all 16 data sectors and the snapshot header before r
 
 **[Extract text](BOOT.md#extract-characters-and-fields).** Use `cut note -c 1-5` for the first five Unicode code points or `cut note -f 2 -d ,` for the second comma-separated field.
 
+**Recover a removed note.** Run `deleted` immediately after `rm NAME`. Enter opens a draft under the missing name. Enter again saves it. Esc cancels. Only the previous filesystem snapshot is available, so recover before making another change.
+
 **Browse local files.** Press F6 at an empty prompt or type `files`. Use `files Hello` to search names and contents for that exact capitalization. Use Up and Down to preview files, Left and Right to move five entries, and Enter to edit. Press Space to read the entire file and Tab to check the same name in the previous filesystem snapshot. Press Space again to return to the list. Esc closes the browser. Live files disappear on shutdown.
 
 **Edit a note.** Run `new note`, type your text and press Enter. Reopen it with `edit note`. Use the arrow keys to move, Enter to save and Esc to cancel. Check the result with `cat note` and the prior version with `previous note`. The editor accepts one nonempty line up to 240 UTF-8 bytes. Canceling a new note leaves no file.

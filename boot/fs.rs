@@ -384,7 +384,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu files clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu files deleted clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -765,13 +765,22 @@ impl Root {
     pub fn browse(&mut self, record: &mut [u8; 256], selected: usize, view: usize) -> usize {
         self.review = None;
         let (key, body) = record.split_at_mut(16);
-        let query = unpack(body);
+        let deleted = view == 31;
+        if deleted && !self.has_previous {
+            print(b"No previous snapshot.\r\n");
+            return 0;
+        }
+        let query = if deleted { &b""[..] } else { unpack(body) };
         if query.len() > 106 || !crate::text::valid(query) {
             return usize::MAX;
         }
         let mut entries = [None; 32];
         let mut count = 0usize;
-        for file in self.current.files.iter().filter(|f| f.name[0] != 0 && f.matches(query)) {
+        let source = if deleted { &*self.previous } else { &*self.current };
+        for file in source.files.iter().filter(|f| f.name[0] != 0 && f.matches(query)) {
+            if deleted && self.read(unpack(&file.name)).is_some() {
+                continue;
+            }
             let mut next = file;
             for slot in &mut entries {
                 match slot {
@@ -786,7 +795,9 @@ impl Root {
             }
         }
         if count == 0 {
-            print(if query.is_empty() {
+            print(if deleted {
+                b"No missing files in the previous snapshot.\r\n"
+            } else if query.is_empty() {
                 b"No files yet. Use new NAME to create one.\r\n"
             } else {
                 b"No matching files.\r\n"
@@ -798,6 +809,23 @@ impl Root {
         };
         store(key, &file.name);
         crate::serial::clear();
+        if deleted {
+            // The editor saves this draft through the create-only path.
+            let text = unpack(&file.text);
+            store(body, text);
+            print(b"  DELETED     ");
+            decimal(selected.saturating_add(1) as u32);
+            print(b" / ");
+            decimal(count as u32);
+            print(b"\r\n  ");
+            print(unpack(&file.name));
+            print(b"    ");
+            decimal(text.len() as u32);
+            print(b" bytes\r\n\r\n");
+            print(text);
+            print(b"\r\n\r\n  Next save replaces this snapshot.\r\n  Up/Down  Move    Enter  Open draft\r\n  Esc      Close\r\n");
+            return count;
+        }
         if view != 28 {
             let name = unpack(&file.name);
             let previous = view == 30;

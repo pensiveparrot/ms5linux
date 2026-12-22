@@ -122,6 +122,11 @@ editing. Esc closes the browser. Use arrows, Backspace and Delete to edit.
 Press Enter to save or Esc to cancel. The editor accepts 1 to 240 bytes
 of text on one line. Use cat note to check your changes.
 
+To try recovery before shutdown, run rm note and then deleted.
+Press Enter to open a draft and Enter again to save. Esc cancels.
+Only the previous snapshot is available. Another filesystem change
+replaces it, so recover before making further changes.
+
 Expect 42 from calc. The VM tools manage offline plans and RAM disks.
 They cannot start a nested OS yet.
 
