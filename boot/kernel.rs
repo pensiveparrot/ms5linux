@@ -1,26 +1,11 @@
 use crate::serial::{input, print};
 
-pub fn start(map: &[u8], stride: usize) -> ! {
+pub extern "win64" fn start() -> ! {
     print(b"MS5 KERNEL boot-services=off\r\n");
-    let mut free = 0u64;
-    if stride < 40 {
-        crate::halt();
+    unsafe {
+        crate::traps::install();
     }
-    for entry in map.chunks_exact(stride) {
-        if entry.get(..4) == Some(&[7, 0, 0, 0]) {
-            if let Some(bytes) = entry.get(24..32) {
-                if let Ok(pages) = bytes.try_into() {
-                    free = free.saturating_add(u64::from_le_bytes(pages));
-                }
-            }
-        }
-    }
-    if free == 0 {
-        print(b"FAIL no-free-pages\r\n");
-        crate::halt();
-    }
-    print(b"MS5 memory-map=ok probing AHCI\r\n");
-
+    print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
     let Some(disk) = (unsafe { crate::disk::Disk::mount() }) else {
         print(b"FAIL root-ahci\r\n");
         crate::halt();

@@ -11,7 +11,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M1 · Persistent guest — OS-01
 
-- [ ] Implement verified EFI boot, interrupts, memory protection, scheduler, user processes and shell.
+- [x] Install bootstrap page tables, a guarded stack and exception handlers. Exercise write protection, guard faults and NX in VirtualBox.
+- [ ] Implement verified EFI boot, timer and device interrupts, process address spaces, scheduler, user processes and shell.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery in the serial monitor.
 - [ ] Implement durable general filesystem writes and shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.

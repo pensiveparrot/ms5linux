@@ -30,6 +30,12 @@ def exercise(conn, log, phase, token):
             if b"FAIL " in chunk and phase != "invalid":
                 raise RuntimeError(repr(chunk))
             data.extend(chunk)
+        if expected == b"MS5 KERNEL boot-services=off":
+            for stage in (b"MS5 trap-14 write-protection=ok",
+                          b"MS5 trap-14 guard=ok nx=ok",
+                          b"MS5 paging=owned stack=guarded text=rx data=nx"):
+                if stage not in data:
+                    raise RuntimeError(f"missing boot evidence {stage!r}")
         if expected not in data:
             raise RuntimeError(repr(data[-500:]))
 

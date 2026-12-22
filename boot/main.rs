@@ -5,7 +5,9 @@ mod disk;
 mod fs;
 mod kernel;
 mod memory;
+mod paging;
 mod serial;
+mod traps;
 
 use core::{arch::asm, panic::PanicInfo};
 
@@ -82,7 +84,9 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize
         match (bs.exit)(image, key) {
             0 => {
                 asm!("cli");
-                kernel::start(core::slice::from_raw_parts(map, size), stride);
+                paging::enter(core::slice::from_raw_parts(map, size), stride);
+                serial::print(b"FAIL paging\r\n");
+                halt();
             }
             0x8000000000000002 => continue, // stale map key
             _ => break,

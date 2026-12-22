@@ -122,6 +122,22 @@ class Disk:
 
 def audit(payload, link_map):
     pe = unpack_from("<I", payload, 60)[0]
+    # Keep the PE layout synchronized with boot/paging.rs.
+    count = unpack_from("<H", payload, pe + 6)[0]
+    if not count or pe > 3500 or unpack_from("<H", payload, pe + 20)[0] != 240:
+        raise ValueError("unsupported EFI header")
+    first = pe + 264
+    size, rva = unpack_from("<II", payload, first + 8)
+    if rva != 4096 or not 0 < size <= 1048576:
+        raise ValueError("unsupported EFI text layout")
+    end = (rva + size + 4095) & ~4095
+    for i in range(count):
+        section = first + 40*i
+        flags = unpack_from("<I", payload, section + 36)[0]
+        if bool(flags & 0x20000000) != (i == 0) or (i == 0 and flags & 0x80000000):
+            raise ValueError("unexpected executable section permissions")
+        if i and unpack_from("<I", payload, section + 12)[0] < end:
+            raise ValueError("section overlaps EFI text pages")
     if unpack_from("<II", payload, pe + 144) != (0, 0):
         raise ValueError("unexpected imports")
     # LLD lists public and private symbols after the Lib:Object column header.
@@ -132,6 +148,8 @@ def audit(payload, link_map):
     if not any(row[1:2] == ["efi_main"] for row in symbols):
         raise ValueError("missing EFI entry")
     for row in symbols:
+        if len(row) == 4 and row[1] == "__ImageBase" and row[-1] == "<linker-defined>":
+            continue
         if len(row) < 4 or row[-1] != "boot.obj":
             raise ValueError(f"unexpected link input {row[-1]}")
 
