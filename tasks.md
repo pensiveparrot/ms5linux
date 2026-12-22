@@ -157,6 +157,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
 - [x] Create and review stopped machine profiles on the development host. Save CPU, RAM, VDI identity, read-only ISO and boot order. Test cancellation, process restart, media changes and two external boots.
 - [x] Add host manager presets for a prepared 64 GiB installer disk and an independent recovery clone. Reopen saved profiles in separate processes, install offline, eject the ISO and verify both recovery generations on the external host.
+- [x] Inspect attached and detached RAM disk sectors in a read-only hex and ASCII viewer. Check sparse reads and disk boundaries.
 - [x] Compare previous disk archives with current sectors and open a previous copy from the console registry.
 - [x] Select a matching saved disk in the registry and open a private RAM copy. Test cancel, mismatched capacity and damaged archives.
 - [x] Browse saved VM plans in a paged console registry, inspect settings and open a stopped handle by selection.

@@ -654,6 +654,25 @@ Fixed, dynamic and installer plans start with a blank volatile disk. Diskless pl
 
 **Closing a handle discards its attached disk.** Detach first to keep it in the same shell session. No VDI file or installation marker is created.
 
+### View a RAM disk sector
+
+Run `vm media view 1 0` for sector zero of detached disk 1. For a stopped
+VM with a disk attached, use `vm media view attached 1 0` with its handle
+ID. The last argument is a decimal logical block address (LBA).
+
+Each screen shows 64 bytes. The left column gives the hexadecimal offset
+within the 512-byte sector. Each row shows eight hex bytes and their ASCII
+text. A dot represents a nonprintable byte.
+
+- Up and Down move one page. Home and End select the first and last pages.
+- Left and Right change sector while keeping the page. Navigation stops
+  at the disk boundaries.
+- Press Esc or Enter to return to the shell. Over serial, Ctrl-G also exits.
+
+Reading an unwritten sector shows zeros without allocating disk storage.
+The viewer clears pending edit confirmations. Preview any planned write
+again after viewing the disk.
+
 ### Edit detached RAM disks
 
 Start with a fresh boot. The commands below work without a VM or hardware virtualization. Use the disk IDs printed by the shell if they differ.

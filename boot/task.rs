@@ -115,7 +115,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             };
             root.registry(ptr, len)
         }
-        24..=32 => {
+        24..=32 | 34 => {
             // A writable editor record must fit entirely in the private stack page.
             if !(BASE + 16384..=BASE + 20480 - 256).contains(&ptr) || len > 240 {
                 return usize::MAX;
@@ -124,6 +124,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 return usize::MAX;
             };
             let record = &mut *(ptr as *mut [u8; 256]);
+            if op == 34 {
+                return root.view_sector(record, len);
+            }
             if op == 32 {
                 return root.wizard(record, len);
             }

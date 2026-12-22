@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+Follow `PLAYTEST.txt` to patch a disk with a VM plan. Run `vm media view 1 0` and check the first row for `4D 53 35 56 4D 30 30 31` and `MS5VM001`. Press End and expect page 8 with the last row at `1F8`. Press Right then Home to see zeros on the next sector. Exit with Esc. After opening the previous copy, verify `vm media view attached 1 0` shows zeros.
+
 In the packaged playtest, update `demo` as described in `PLAYTEST.txt`. Run `vm registry` and press P. Verify the previous generation has zero occupied sectors and differs by one sector. Cancel with Esc. Reopen with A and verify one occupied sector. The live smoke tests compare eight changed sectors, unchanged disks, deletion and corruption, then check data read from a previous copy.
 
 On a fresh boot follow [the saved disk example](BOOT.md#browse-saved-vm-plans). Cancel with Esc first. Expect `vm handles` to show zero handles. Repeat and press Enter. Expect one stopped handle. Both live boots also check two matching archives, cancellation at full file capacity, and rejection of a damaged archive alongside a different-size disk.

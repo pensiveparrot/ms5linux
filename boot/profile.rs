@@ -5,6 +5,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 mod caps;
 use super::{handles::{MediaSource, SectorMode, SerialSource}, serial};
 
+const VIEW_USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\n";
 const EDIT_USAGE: &[u8] = b"vm media patch DISK LBA OFFSET FILE [confirm]\r\nvm media verify DISK LBA OFFSET FILE\r\nvm media zero DISK LBA [confirm]\r\n";
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
@@ -528,6 +529,52 @@ impl Root {
         0
     }
 
+    pub(crate) fn view_sector(&mut self, record: &mut [u8; 256], key: usize) -> usize {
+        self.review = None;
+        let mut words = unpack(&record[..112]).split(|&b| b == b' ');
+        let parsed = (|| {
+            if words.next()? != b"vm" || words.next()? != b"media" || words.next()? != b"view" {
+                return None;
+            }
+            let first = words.next()?;
+            let source = if first == b"attached" {
+                MediaSource::Attached(number(words.next()?, 1, u32::MAX)?)
+            } else {
+                MediaSource::Detached(number(first, 1, u32::MAX)?)
+            };
+            let start = number(words.next()?, 0, u32::MAX)?;
+            words.next().is_none().then_some((source, start))
+        })();
+        let Some((source, start)) = parsed else {
+            print(VIEW_USAGE);
+            return usize::MAX;
+        };
+        // The shell owns the cursor. Recheck the device and bounds on each read.
+        let mut lba = u32::from_le_bytes([record[112], record[113], record[114], record[115]]);
+        let mut page = record[116];
+        match key {
+            0 => { lba = start; page = 0; }
+            1 => page = 0,
+            5 => page = 7,
+            16 => page = page.saturating_sub(1),
+            14 => page = page.saturating_add(1).min(7),
+            2 => lba = lba.saturating_sub(1),
+            6 => lba = lba.saturating_add(1),
+            _ => return usize::MAX,
+        }
+        match self.handles.view_sector(source, lba, page, key == 6) {
+            Ok(actual) => {
+                record[112..116].copy_from_slice(&actual.to_le_bytes());
+                record[116] = page;
+                0
+            }
+            Err(message) => {
+                print(message);
+                usize::MAX
+            }
+        }
+    }
+
     pub(super) fn profile(&mut self, line: &[u8], reviewed: Option<super::Review>) {
         print(LIMIT);
         let mut words = line.split(|&b| b == b' ').skip(1);
@@ -539,7 +586,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\nvm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
@@ -953,6 +1000,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(VIEW_USAGE);
             print(EDIT_USAGE);
             print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
             print(b"vm media compact NAME [confirm] | vm media preview DISK NAME [compact]\r\n");

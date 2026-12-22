@@ -599,6 +599,47 @@ impl Table {
         })
     }
 
+    pub(super) fn view_sector(&mut self, source: MediaSource, lba: u32, page: u8, advance: bool)
+        -> Result<u32, &'static [u8]>
+    {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let disk = self.media_source(source)?;
+        let lba = if advance { lba.min(disk.sectors.saturating_sub(1)) } else { lba };
+        if lba >= disk.sectors || page > 7 {
+            return Err(b"error: sector outside VM disk\r\n");
+        }
+        let mut data = [0; SECTOR];
+        disk.read(lba, &mut data)?;
+        crate::serial::clear();
+        let id = match source {
+            MediaSource::Attached(id) => { print(b"  VM handle "); id }
+            MediaSource::Detached(id) => { print(b"  RAM disk "); id }
+        };
+        decimal(id);
+        print(b"    READ ONLY\r\n  LBA ");
+        decimal(lba);
+        print(b"    Page ");
+        decimal(u32::from(page).saturating_add(1));
+        print(b"/8\r\n\r\n");
+        for (row, bytes) in data.chunks_exact(8).enumerate() {
+            if row / 8 != usize::from(page) {
+                continue;
+            }
+            let offset = row.wrapping_mul(8);
+            print(&[HEX[(offset >> 8) & 15], HEX[(offset >> 4) & 15], HEX[offset & 15], b' ']);
+            for &byte in bytes {
+                print(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)], b' ']);
+            }
+            print(b" ");
+            for &byte in bytes {
+                print(&[if (32..=126).contains(&byte) { byte } else { b'.' }]);
+            }
+            print(b"\r\n");
+        }
+        print(b"\r\n  Up/Down page   Left/Right sector\r\n  Home/End first/last page   Esc exit\r\n");
+        Ok(lba)
+    }
+
     pub fn inspect_disk(&self, id: u32) -> Status {
         let disk = self.detached(id)?;
         print(b"Volatile disk MiB=");

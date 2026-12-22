@@ -366,6 +366,24 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
     }
 }
 
+fn view_sector(document: &mut [u8; 256], command: &[u8]) {
+    document.fill(0);
+    for (out, byte) in document.iter_mut().zip(command) {
+        *out = *byte;
+    }
+    let mut key = 0;
+    while call(34, document.as_mut_ptr() as usize, key) == 0 {
+        loop {
+            key = call(0, 0, 0);
+            match key {
+                1 | 2 | 5 | 6 | 14 | 16 => break,
+                7 | 10 | 13 | 27 | 256..=258 => return,
+                _ => continue,
+            }
+        }
+    }
+}
+
 fn registry() {
     let mut index = 0usize;
     let mut plan = None;
@@ -796,6 +814,9 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"menu" => menu(),
             b"vm registry" => registry(),
+            cmd if cmd == b"vm media view" || cmd.starts_with(b"vm media view ") => {
+                view_sector(&mut document, cmd);
+            }
             b"vm wizard" => print(b"usage: vm wizard NAME\r\n"),
             cmd if cmd.starts_with(b"vm wizard ") => {
                 wizard(&mut document, cmd.get(10..).unwrap_or_default());
