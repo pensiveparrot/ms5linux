@@ -163,7 +163,11 @@ def package():
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
-    if (loaded.count(b"Verified bytes=240") != 2
+    if (loaded.count(b"Verified bytes=240") != 3
+            or loaded.count(b"Transferred 512 bytes (RAM only)") != 2
+            or b"vm sector 1 read 0 4000\r\nOffline profile only. Native VM execution unavailable.\r\n"
+               b"error: VM page is read-only" not in loaded
+            or b"RAM disk sectors=16384 nonzero=0/8 volatile" not in reopened
             or b"Read-only pages: 1\r\n" not in loaded
             or b"error: VM page is read-only" not in loaded
             or b"Read-only pages: none\r\n" not in reopened
@@ -263,7 +267,13 @@ def package():
                 or b"error: range contains unbacked pages" not in log
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
-                or log.count(b"error: unknown VM handle") != 7
+                or log.count(b"error: unknown VM handle") != 8
+                or b"error: RAM disk full (8 nonzero sectors)" not in log
+                or b"RAM disk sectors=8192 nonzero=7/8 volatile" not in log
+                or b"error: sector outside VM disk" not in log
+                or b"RAM disk sectors=536870912 nonzero=1/8 volatile" not in log
+                or b"vm verify 8 480 session\r\nOffline profile only. Native VM execution unavailable.\r\n"
+                   b"Verified bytes=32" not in log
                 or b"Page 1 left-only\r\nPage 2 right-only\r\nDifferent VM pages=2" not in log
                 or b"Page 268435455 contents\r\nDifferent VM pages=1" not in log
                 or b"Page 0 contents\r\nPage 1 contents permissions\r\nDifferent VM pages=2" not in log

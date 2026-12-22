@@ -322,6 +322,29 @@ impl Root {
             }
             return self.audit_plans();
         }
+        if command == Some(b"sector") {
+            const USAGE: &[u8] = b"usage: vm sector ID [read|write LBA BYTE_OFFSET]\r\n";
+            let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
+                return print(USAGE);
+            };
+            let request = match words.next() {
+                None => None,
+                Some(op @ (b"read" | b"write")) => {
+                    let lba = words.next().and_then(|s| number(s, 0, u32::MAX));
+                    let offset = words.next().and_then(unsigned);
+                    let (Some(lba), Some(offset), None) = (lba, offset, words.next()) else {
+                        return print(USAGE);
+                    };
+                    Some((op == b"write", lba, offset))
+                }
+                _ => return print(USAGE),
+            };
+            return match self.handles.sector(id, request) {
+                Ok(()) if request.is_some() => print(b"Transferred 512 bytes (RAM only)\r\n"),
+                Ok(()) => (),
+                Err(message) => print(message),
+            };
+        }
         if command == Some(b"protect") {
             const USAGE: &[u8] = b"usage: vm protect ID FIRST_PAGE COUNT ro|rw\r\n";
             let id = words.next().and_then(|s| number(s, 1, u32::MAX));
@@ -528,6 +551,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
             print(b"vm input ID TEXT | vm exits [ID]\r\n");
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
@@ -545,8 +569,8 @@ impl Root {
                     return print(b"error: invalid VM profile\r\n");
                 };
                 if op == Some(b"open") {
-                    let (cpus, ram) = (value.cpus, value.ram);
-                    match self.handles.open(name, cpus, ram) {
+                    let (cpus, ram, capacity) = (value.cpus, value.ram, value.capacity);
+                    match self.handles.open(name, cpus, ram, capacity) {
                         Ok(id) => {
                             print(b"Stopped VM handle ");
                             decimal(id);

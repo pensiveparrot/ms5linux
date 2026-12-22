@@ -585,9 +585,31 @@ vm handles
 vm close 1
 ```
 
-Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count and RAM size. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle starts with two private 4 KiB pages at the beginning and end of its guest address range. No disk is opened or created and no guest CPU starts.
+Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count, RAM size and disk capacity. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle starts with two private 4 KiB pages at the beginning and end of its guest address range. No host disk is opened or created and no guest CPU starts.
 
 Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
+
+### Transfer a virtual sector
+
+Use a fresh shell and unused filenames. Substitute the handle number returned by `vm open` if it differs.
+
+~~~text
+vm create TestDisk 1 512 dynamic 8
+vm open TestDisk
+write sample hello
+vm load 1 0 sample
+vm sector 1 write 16383 0
+vm sector 1
+vm sector 1 read 16383 512
+vm verify 1 512 sample
+vm close 1
+~~~
+
+Expect one occupied sector and five verified bytes. The first number after `read` or `write` is the zero-based disk sector. The second is a byte offset in the handle's guest memory. A write copies 512 bytes from memory into the RAM disk. A read copies a sector back into writable memory. Every touched page must be mapped.
+
+Fixed, dynamic and installer plans start with a blank volatile disk. Diskless plans reject sector commands. Up to eight sectors can hold nonzero data anywhere within the planned capacity. Unwritten sectors read as zeros. Writing 512 zero bytes releases a slot. Use `vm sector ID` to check usage. Stop any paused diagnostic before accessing the disk.
+
+**Closing a handle discards its disk.** Shell restart and shutdown also discard it. No VDI file or installation marker is created.
 
 ### Copy a stopped VM handle
 
@@ -607,7 +629,7 @@ vm pages 2
 vm close 2
 ~~~
 
-Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps the original name, vCPU count, RAM size, page contents and permissions. Each mapped page costs another 4 KiB, up to 72 KiB per handle. Unmapped ranges stay unbacked. Later changes to one handle leave the other intact.
+Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps the original name, vCPU count, RAM size, page contents and permissions. Each mapped page costs another 4 KiB, up to 72 KiB per handle. A populated RAM disk adds another 4 KiB and is copied independently. Unmapped ranges stay unbacked. Later changes to one handle leave the other intact.
 
 The copy needs a free handle slot. Resume the source diagnostic to completion or stop it first. Copying leaves saved plans and disks untouched. For a persistent host profile with its own VDI, use [clone-profile](#clone-a-stopped-machine).
 

@@ -67,7 +67,58 @@ fn print_diff(number: u32, reason: &[u8]) {
     print(b"\r\n");
 }
 
+const SECTOR: usize = 512;
+const SLOTS: usize = PAGE / SECTOR;
+const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
+
+// One lazy, private frame stores up to eight arbitrary nonzero sectors.
+// Empty slots are never read, even after their sector has been discarded.
+struct Scratch {
+    sectors: u32,
+    keys: [Option<u32>; SLOTS],
+    data: Option<Page>,
+}
+
+impl Scratch {
+    fn read(&self, lba: u32, out: &mut [u8; SECTOR]) -> Status {
+        let Some(slot) = self.keys.iter().position(|key| *key == Some(lba)) else {
+            out.fill(0);
+            return Ok(());
+        };
+        let page = self.data.as_ref().ok_or(OOM)?;
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = page.read(slot * SECTOR + i).ok_or(RANGE)?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, lba: u32, bytes: &[u8; SECTOR]) -> Status {
+        let found = self.keys.iter().position(|key| *key == Some(lba));
+        if bytes.iter().all(|&byte| byte == 0) {
+            if let Some(slot) = found {
+                *self.keys.get_mut(slot).ok_or(RANGE)? = None;
+                if self.keys.iter().all(Option::is_none) {
+                    self.data = None;
+                }
+            }
+            return Ok(());
+        }
+        let slot = found.or_else(|| self.keys.iter().position(Option::is_none))
+            .ok_or(&b"error: RAM disk full (8 nonzero sectors)\r\n"[..])?;
+        if self.data.is_none() {
+            self.data = Some(Page::new(unsafe { Frame::take() }.ok_or(OOM)?));
+        }
+        let page = self.data.as_mut().ok_or(OOM)?;
+        for (i, &byte) in bytes.iter().enumerate() {
+            *page.writable(slot * SECTOR + i).ok_or(RANGE)? = byte;
+        }
+        *self.keys.get_mut(slot).ok_or(RANGE)? = Some(lba);
+        Ok(())
+    }
+}
+
 struct Machine {
+    disk: Scratch,
     id: u32,
     name: [u8; 16],
     cpus: u32,
@@ -288,6 +339,7 @@ impl Table {
         name: &[u8],
         cpus: u32,
         ram: u32,
+        capacity: u32,
         mut take: impl FnMut() -> Option<Frame>,
     ) -> Result<u32, &'static [u8]> {
         let (slot, id) = self.vacant()?;
@@ -297,6 +349,11 @@ impl Table {
         let low = take().ok_or(OOM)?;
         let high = take().ok_or(OOM)?;
         self.publish(slot, Machine {
+            disk: Scratch {
+                sectors: capacity.saturating_mul(2048),
+                keys: [None; SLOTS],
+                data: None,
+            },
             id,
             name: label,
             cpus,
@@ -316,6 +373,11 @@ impl Table {
         let (slot, id) = self.vacant()?;
         let original = self.stopped(source)?;
         let mut copy = Machine {
+            disk: Scratch {
+                sectors: original.disk.sectors,
+                keys: original.disk.keys,
+                data: None,
+            },
             id,
             name: original.name,
             cpus: original.cpus,
@@ -329,6 +391,9 @@ impl Table {
             if let Some((number, page)) = entry {
                 *target = Some((*number, page.duplicate(take().ok_or(OOM)?)));
             }
+        }
+        if let Some(page) = &original.disk.data {
+            copy.disk.data = Some(page.duplicate(take().ok_or(OOM)?));
         }
         self.publish(slot, copy)
     }
@@ -349,8 +414,8 @@ impl Table {
         self.duplicate(source, || unsafe { Frame::take() })
     }
 
-    pub fn open(&mut self, name: &[u8], cpus: u32, ram: u32) -> Result<u32, &'static [u8]> {
-        self.allocate(name, cpus, ram, || unsafe { Frame::take() })
+    pub fn open(&mut self, name: &[u8], cpus: u32, ram: u32, capacity: u32) -> Result<u32, &'static [u8]> {
+        self.allocate(name, cpus, ram, capacity, || unsafe { Frame::take() })
     }
 
     fn machine(&mut self, id: u32) -> Result<&mut Machine, &'static [u8]> {
@@ -497,6 +562,36 @@ impl Table {
         Ok(())
     }
 
+    pub fn sector(&mut self, id: u32, request: Option<(bool, u32, usize)>) -> Status {
+        let machine = self.stopped(id)?;
+        if machine.disk.sectors == 0 {
+            return Err(b"error: diskless VM plan\r\n");
+        }
+        let Some((write, lba, start)) = request else {
+            print(b"RAM disk sectors=");
+            decimal(machine.disk.sectors);
+            print(b" nonzero=");
+            decimal(machine.disk.keys.iter().flatten().count() as u32);
+            print(b"/8 volatile\r\n");
+            return Ok(());
+        };
+        if lba >= machine.disk.sectors {
+            return Err(b"error: sector outside VM disk\r\n");
+        }
+        let mut bytes = [0; SECTOR];
+        if write {
+            // Gather the entire source before committing or allocating.
+            let end = start.checked_add(SECTOR).ok_or(RANGE)?;
+            for (addr, byte) in (start..end).zip(&mut bytes) {
+                *byte = machine.at(addr).and_then(|p| p.read(addr % PAGE)).ok_or(RANGE)?;
+            }
+            machine.disk.write(lba, &bytes)
+        } else {
+            machine.disk.read(lba, &mut bytes)?;
+            self.transfer(id, start, &bytes, true)
+        }
+    }
+
     pub fn pages(&mut self, id: u32) -> Status {
         self.machine(id)?.pages();
         Ok(())
@@ -562,12 +657,12 @@ pub unsafe fn probe() -> Option<()> {
     let before = frames::free();
     let table = &mut *core::ptr::addr_of_mut!(super::HANDLES);
     let mut single = Some(unsafe { Frame::take()? });
-    table.allocate(b"partial", 1, 512, || single.take()).err()?;
+    table.allocate(b"partial", 1, 512, 0, || single.take()).err()?;
     if unsafe { frames::free() } != before {
         return None;
     }
-    let a = table.open(b"A", 1, 512).ok()?;
-    let b = table.open(b"B", 1, 512).ok()?;
+    let a = table.open(b"A", 1, 512, 1).ok()?;
+    let b = table.open(b"B", 1, 512, 0).ok()?;
     let end = 512 << 20;
     for addr in [0, PAGE - 1, end - PAGE, end - 1] {
         *table.byte(a, addr)? = 42;
@@ -610,10 +705,14 @@ pub unsafe fn probe() -> Option<()> {
         return None;
     }
     table.transfer(a, edge, b"ABCD", false).ok()?;
-    // Fail on the final extra page. Earlier copies must be reclaimed, including
+    if table.sector(b, Some((false, 0, 0))).is_ok() {
+        return None;
+    }
+    table.sector(a, Some((true, 2047, edge))).ok()?;
+    // Fail on the disk frame. Earlier copies must be reclaimed, including
     // the protected page, without publishing a handle or spending its ID.
     let free = frames::free();
-    let mut supply = (0..3).map(|_| Frame::take()).flatten();
+    let mut supply = (0..4).map(|_| Frame::take()).flatten();
     if table.duplicate(a, || supply.next()) != Err(OOM) || frames::free() != free || table.last != b {
         return None;
     }
@@ -622,10 +721,17 @@ pub unsafe fn probe() -> Option<()> {
     if table.byte(copy, PAGE).is_some() || *table.byte(copy, end - 1)? != 42 {
         return None;
     }
+    table.sector(copy, Some((false, 2047, 0))).ok()?;
+    table.transfer(copy, 0, b"ABCD", false).ok()?;
     table.protect(copy, 1, 1, false).ok()?;
     table.transfer(copy, edge, b"XXXX", true).ok()?;
     table.transfer(a, edge, b"ABCD", false).ok()?;
     if !table.close(copy) || frames::free() != free {
+        return None;
+    }
+    // A zero overwrite releases the last disk frame.
+    table.sector(a, Some((true, 2047, 512))).ok()?;
+    if frames::free() != free.saturating_add(1) {
         return None;
     }
     table.transfer(b, edge, b"XXXX", true).ok()?;
@@ -655,7 +761,7 @@ pub unsafe fn probe() -> Option<()> {
     if !table.close(a) {
         return None;
     }
-    let c = table.open(b"C", 1, 512).ok()?;
+    let c = table.open(b"C", 1, 512, 0).ok()?;
     if table.byte(a, 0).is_some()
         || table.close(a)
         || *table.byte(c, 0)? != 0
