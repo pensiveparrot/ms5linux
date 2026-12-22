@@ -154,6 +154,75 @@ class Profiles(unittest.TestCase):
             self.call("unregister", "Lab")
             self.assertEqual(source.read_bytes(), before)
 
+    def test_guest_reuse_and_rename(self):
+        from hashlib import sha256
+        self.call("create", "Lab", "--disk", self.disk)
+        for kind in ("fixed", "dynamic"):
+            with self.subTest(kind=kind):
+                source = self.guest(f"MS5VM001 1 512 {kind} 3".encode())
+                original = source.read_bytes()
+                disk = self.call("create-disk", "--format", kind, "--size-mib", "3")
+                path = Path(disk["path"])
+                vdi.write_sector(path, 6143, b"x"*512)
+                before = path.read_bytes()
+                action = ("import-profile", source, "Lab", "--disk-id", disk["uuid"])
+                with self.assertRaisesRegex(ValueError, "already registered"):
+                    self.call(*action)
+                args = (*action, "--host-name", "My guest")
+                inventory = self.call("disks")
+                with patch("machine.disk_usage", side_effect=AssertionError("new disk planned")):
+                    review = self.call(*args)
+                    self.assertEqual(review["source"]["name"], "Lab")
+                    self.assertEqual(review["reuse"]["sha256"], sha256(before).hexdigest())
+                    self.assertEqual(self.call("disks"), inventory)
+                    machine = self.call(*args, "--confirm", review["confirmation"])
+                self.assertEqual(machine["name"], "My guest")
+                self.assertEqual(machine["disk"]["uuid"], disk["uuid"])
+                self.assertEqual(self.call("check", machine["id"])["machine"], machine)
+                with self.assertRaisesRegex(ValueError, "already attached"):
+                    self.call(*action, "--host-name", "Another")
+                self.call("unregister", machine["id"])
+                self.assertEqual(self.call("disks"), inventory)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_guest_reuse_review_binding(self):
+        source = self.guest(b"MS5VM001 1 512 dynamic 3")
+        first, second = [self.call("create-disk", "--size-mib", "3") for _ in range(2)]
+        action = ("import-profile", source, "Lab")
+        args = (*action, "--disk-id", first["uuid"])
+        token = self.call(*args)["confirmation"]
+        for changed in (action, (*action, "--disk-id", second["uuid"]), (*args, "--host-name", "Other")):
+            with self.assertRaisesRegex(ValueError, "review"):
+                self.call(*changed, "--confirm", token)
+        path = Path(first["path"])
+        vdi.write_sector(path, 1, b"a"*512)
+        token = self.call(*args)["confirmation"]
+        vdi.write_sector(path, 1, b"b"*512)
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.call(*args, "--confirm", token)
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*args)
+        self.assertEqual(self.call("list"), [])
+        self.assertEqual(len(self.call("disks")), 2)
+
+    def test_guest_reuse_constraints(self):
+        disk = self.call("create-disk", "--size-mib", "3")
+        for settings in ("fixed 3", "dynamic 4", "install 65536"):
+            source = self.guest(f"MS5VM001 1 512 {settings}".encode())
+            with self.assertRaisesRegex(ValueError, "matching|fresh target"):
+                self.call("import-profile", source, "Lab", "--disk-id", disk["uuid"])
+        source = self.guest(b"MS5VM001 1 512 dynamic 128")
+        clone = self.call("clone-disk", "--disk", source)
+        with self.assertRaisesRegex(ValueError, "own boot disk"):
+            self.call("import-profile", clone["path"], "Lab", "--disk-id", clone["uuid"])
+        target = self.call("create", "Installer", "--install-ms5")["disk"]
+        self.call("unregister", "Installer")
+        source = self.guest(b"MS5VM001 1 512 dynamic 65536")
+        with self.assertRaisesRegex(ValueError, "prepared installer"):
+            self.call("import-profile", source, "Lab", "--disk-id", target["uuid"])
+        self.assertFalse(self.call("list"))
+
     def test_guest_install_review(self):
         source = self.guest(b"MS5VM001 2 1024 install 65536")
         args = ("import-profile", source, "Lab")

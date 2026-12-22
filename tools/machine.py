@@ -451,8 +451,15 @@ def guest_profile(args, report, files):
     cpu, ram, mode, size = decode_plan(raw)
     # Use normal creation defaults and validation. Never interpret guest text
     # as CLI flags, media paths, registry keys or device configuration.
-    create = parser().parse_args(["create", "--", args.name])
+    host_name = args.name if args.host_name is None else args.host_name
+    create = parser().parse_args(["create", "--", host_name])
     create.cpus, create.ram_mib = cpu, ram
+    if args.disk_id is not None:
+        if mode == b"install":
+            raise ValueError("installer plans require a fresh target")
+        if args.disk_id == report["source_uuid"]:
+            raise ValueError("the plan source cannot be its own boot disk")
+        create.disk_id = args.disk_id
     if mode == b"install":
         create.install_ms5 = True
     elif mode == b"fixed":
@@ -542,13 +549,26 @@ def run(args):
         if args.detach_disk:
             item["disk"] = None
         attachment = args.disk
+        reuse = None
         if args.disk_id is not None:
             attachment = Path(managed.lookup(doc, args.disk_id)["path"])
         if attachment and (not item["disk"] or Path(item["disk"]["path"]) != attachment.absolute()):
-            item["disk"] = disk_info(stack, attachment, inventory=inventory)
+            stream, _, disk = open_disk(stack, attachment, inventory=inventory)
+            if args.disk_id is not None and disk["uuid"] != args.disk_id:
+                raise ValueError("managed disk identity changed")
+            item["disk"] = disk
             if any(other["disk"] and other["disk"]["uuid"] == item["disk"]["uuid"]
                    for other in machines.values() if other["id"] != item["id"]):
                 raise ValueError("disk already attached, detach or clone it first")
+            if incoming is not None:
+                fixed = args.fixed_mib is not None
+                capacity = (args.fixed_mib if fixed else args.size_mib) * vdi.BLOCK
+                if disk["format"] != ("fixed" if fixed else "dynamic") or disk["capacity_bytes"] != capacity:
+                    raise ValueError("select a disk matching the plan format and capacity")
+                if "target_id" in disk:
+                    raise ValueError("cannot reuse a prepared installer target")
+                stream.seek(0)
+                reuse = dict(disk=disk, sha256=file_digest(stream, "sha256").hexdigest())
         new_disk = creating and not attachment
         builder = None
         source_report = None
@@ -578,10 +598,11 @@ def run(args):
                 if not item[medium] or boot_binding(item, medium) != item["boot_next"]:
                     del item["boot_next"]
         if incoming is not None:
-            binding = json.dumps([str(root), incoming, item["iso"], order, DEVICES], sort_keys=True)
+            binding = json.dumps([str(root), incoming, item["name"], reuse, item["iso"], order, DEVICES],
+                                 sort_keys=True)
             token = sha256(binding.encode()).hexdigest()
             if confirmation is None:
-                return dict(saved=False, machine=item, source=incoming, confirmation=token)
+                return dict(saved=False, machine=item, source=incoming, reuse=reuse, confirmation=token)
             if confirmation != token:
                 raise ValueError("profile or media changed, review the import again")
         if args.review:
@@ -618,6 +639,8 @@ def parser():
     incoming = actions.add_parser("import-profile", help="review a plan from a stopped ms5linux guest")
     incoming.add_argument("source", type=Path, help="standalone ms5linux VDI")
     incoming.add_argument("name", help="guest profile filename")
+    incoming.add_argument("--host-name", help="choose a different name for the new host profile")
+    incoming.add_argument("--disk-id", help="reuse a matching detached fixed or dynamic VDI by UUID")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
     space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")

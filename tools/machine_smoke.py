@@ -75,6 +75,8 @@ def exercise(conn, log, phase, token, vm):
         inherited, token = token
         conn.sendall(b"cat profile\r")
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
+        conn.sendall(b"vm create Copy 1 1024 fixed 128\r")
+        receive(b"ms5> ", b"flushed")
     if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write", "resume-write",
                  "scratch-fixed-write", "scratch-dynamic-write"):
         conn.sendall(b"write profile " + token + b"\r")
@@ -212,6 +214,19 @@ def run():
             manager("configure", name, "--detach-disk")
             manager("unregister", name)
         print("PASS independent host firmware variable stores across external boots")
+        request = ("import-profile", dynamic["path"], "Copy", "--host-name", "Reattached",
+                   "--disk-id", fixed["uuid"])
+        review = manager(*request)
+        if review["reuse"]["sha256"] != saved or manager("list"):
+            raise RuntimeError("unexpected disk or registry during import review")
+        attached = manager(*request, "--confirm", review["confirmation"])
+        if attached["name"] != "Reattached" or attached["cpus"] != 1:
+            raise RuntimeError("imported host name or CPU count changed")
+        boot("Reattached", fixed, "reuse-restart", first)
+        manager("unregister", "Reattached")
+        if digest(Path(fixed["path"])) != saved:
+            raise RuntimeError("import changed the reused disk")
+        print("PASS renamed guest plan booted from the existing fixed disk")
         disks = manager("disks")
         if (manager("list") or digest(source) != original or any(d["attached_to"] for d in disks)
                 or {d["uuid"] for d in disks} != {fixed["uuid"], dynamic["uuid"]}):

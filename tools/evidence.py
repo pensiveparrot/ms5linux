@@ -63,6 +63,7 @@ def evidence_files():
     yield OUT/"preset.log"
     yield OUT/"removal.log"
     yield OUT/"staging.log"
+    yield OUT/"reuse-restart.log"
     for kind in ("fixed", "dynamic"):
         for phase in ("write", "restart"):
             yield OUT/f"scratch-{kind}-{phase}.log"
@@ -261,6 +262,9 @@ def package():
             raise ValueError(f"missing or mismatched profile marker: {prefix}")
         profiles[prefix] = profile[1]
     inherited = b"cat profile\r\n" + profiles["machine"] + b"\r\n"
+    if (b"vm create Copy 1 1024 fixed 128" not in files["build/clone-write.log"]
+            or inherited not in files["build/reuse-restart.log"]):
+        raise ValueError("missing reused guest disk marker")
     if (profiles["machine"] == profiles["clone"]
             or inherited not in files["build/clone-write.log"].split(b"write profile ", 1)[0]):
         raise ValueError("clone did not inherit an independent profile marker")

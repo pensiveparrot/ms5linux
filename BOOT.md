@@ -289,7 +289,7 @@ python tools/machine.py guest-plans build/working.vdi
 
 The manager reads the newest valid snapshot once. It lists valid plans by filename and reports malformed records starting with `MS5VM001 ` under `rejected`. Other files stay out of the report. Each plan's `issues` covers registered names, configured CPU and RAM limits, free storage for that disk and installer availability where required. The RAM limit uses total host memory less the host and video reserves. Launch checks use available memory separately.
 
-Compare `totals` with `vm space` after converting bytes to MiB. Totals include every valid plan, even blocked ones. For multiple imports, check `initial_shortfall_bytes` for the extra free space needed for all initial images and `name_conflicts` for guest names that differ only in case. The host can register only one name from each group. Estimates exclude filesystem overhead. Discovery reserves no resources and creates no profiles or disks.
+Compare `totals` with `vm space` after converting bytes to MiB. Totals include every valid plan, even blocked ones. For multiple imports, check `initial_shortfall_bytes` for the extra free space needed for all initial images and `name_conflicts` for guest names that differ only in case. Use distinct host names for conflicting plans. Storage estimates assume a new disk per plan. Estimates exclude filesystem overhead. Discovery reserves no resources and creates no profiles or disks.
 
 Select a plan by name and run the first command below. Review the source generation, settings and media. To proceed, replace TOKEN in the second command with the returned confirmation value.
 
@@ -300,7 +300,19 @@ python tools/machine.py import-profile build/working.vdi Lab --confirm TOKEN
 
 For a name starting with a hyphen, put any confirmation option immediately after `import-profile` and use `--` before the disk path.
 
-The manager locks the source, reads the newest valid snapshot and validates the record independently. The review token binds the registry location, source path and UUID, generation, filename, record, ISO metadata, boot order and devices. It confirms a review and grants no permissions. The host chooses media paths. Review reserves no disk or machine ID. Confirmation creates a separate disk and a stopped profile with networking and shared folders disabled. The source stays unchanged.
+The manager locks the source, reads the newest valid snapshot and validates the record independently. The review token binds the registry location, source path and UUID, generation, filename, record, ISO metadata, boot order and devices. It confirms a review and grants no permissions. The host chooses media paths. Review reserves no disk or machine ID. By default confirmation creates a separate disk and a stopped profile with networking and shared folders disabled. The source stays unchanged.
+
+#### Reuse a disk or change the host name
+
+Use `--host-name` to avoid an existing name without editing the guest file. For a fixed or dynamic plan, use `--disk-id` to attach a detached VDI from this registry with the same format and capacity. Either option works independently. For example, given a fixed 128 MiB plan named Copy, select a matching UUID from `disks` and repeat the same options at confirmation.
+
+```text
+python tools/machine.py disks
+python tools/machine.py import-profile build/working.vdi Copy --host-name Reattached --disk-id UUID
+python tools/machine.py import-profile build/working.vdi Copy --host-name Reattached --disk-id UUID --confirm TOKEN
+```
+
+Check the host name and the path, UUID and SHA-256 under `reuse`. Review and confirmation each read the full VDI file, which may take time on large disks. Any change to the selected name, disk or contents requires a new review. Imports create a new profile. With `--disk-id` the manager attaches the existing disk directly, so later guest writes affect it. Clone first if you need an independent copy. The plan source and prepared installer targets cannot be reused. Installer plans always get fresh targets.
 
 ### Installation and recovery presets
 
