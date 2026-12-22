@@ -1,6 +1,9 @@
 //! Bounded filters over a mounted file table, with optional single-record output.
 use super::{number, print, unpack, valid_name, Cut, Root, Snapshot, Substitution, TEXT_BYTES};
 
+#[path = "awk.rs"]
+mod awk;
+
 const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
 
 fn grep(rows: &mut [&[u8]], args: &[u8]) -> Option<usize> {
@@ -63,7 +66,7 @@ fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 4]) -> Option<&'a
     decimal(n, digits)
 }
 
-fn decimal(mut n: usize, digits: &mut [u8; 4]) -> Option<&[u8]> {
+fn decimal(mut n: usize, digits: &mut [u8]) -> Option<&[u8]> {
     let mut start = digits.len();
     loop {
         start = start.checked_sub(1)?;
@@ -293,6 +296,17 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     while let Some(stage) = pipeline.next() {
         if separator.is_some() {
             return print(b"error: paste must be last\r\n");
+        }
+        if let Some(args) = stage.strip_prefix(b"awk ") {
+            match awk::apply(args, rows, &mut free) {
+                Ok(Some(value)) => {
+                    storage[0] = value;
+                    rows = &mut storage[..1];
+                }
+                Ok(None) => {}
+                Err(message) => return print(message),
+            }
+            continue;
         }
         if stage == b"xargs" || stage.starts_with(b"xargs ") {
             // A single input row can expand into several output rows.

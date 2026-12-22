@@ -46,6 +46,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Edit UTF-8 commands in place with PS/2 and COM1 navigation, grouped deletion and insertion. Reject unsupported serial sequences before execution.
 - [x] Recall seven shell commands with PS/2 arrows and serial Ctrl-P and Ctrl-N. Check wraparound, draft restoration, UTF-8 editing, invalid input exclusion and shell restart.
 - [x] Report guest file slots and text capacity with df, du and stat. Test Unicode byte lengths, full tables, previous snapshots, disk restart and RAM sessions. Keep help output within the syscall limit.
+- [x] Select and reorder fields and sum unsigned values in guest awk pipelines. Verify custom separators, UTF-8, empty streams, invalid selectors, overflow, redirected totals and full-volume accounting.
 - [x] Expand filenames from pipeline rows with xargs cat, sort and du. Test repeated names, snapshot isolation, chained expansion, invalid arguments, full-volume reads and failed redirection.
 - [x] Substitute literal UTF-8 text in pipelines with sed. Test first and global matches, deletion, previous-snapshot input, redirection, capacity limits and recovery after rejection.
 - [x] Match literal rows, select UTF-8 ranges and count lines, words, bytes or code points in built-in pipelines. Verify empty selections, redirected counts, snapshot preservation and a full disk after restart.

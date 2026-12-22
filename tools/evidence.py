@@ -153,6 +153,9 @@ def package():
                 or b"cat draft | grep \xf0\x9f\x8c\x8d | wc -c\r\n10\r\n" not in log
                 or b"cat draft | wc -m\r\n7\r\n" not in log
                 or b"cat draft | cut -f 3 -d , >> draft\r\nerror: empty output" not in log
+                or b"cat draft | awk -F, '{print NF,$2,$3,$NF}'\r\n4 \xf0\x9f\x8c\x8d  z\r\n" not in log
+                or b"cat draft | awk -F, '{print $3}' >> draft\r\nerror: empty output" not in log
+                or b"cat draft | awk -F, '{print $2,$2}' | wc -m\r\n4\r\n" not in log
                 or b"ls | sort | xargs du\r\n3 a\r\n2 b\r\n" not in log
                 or b"cat names | xargs cat | wc -c\r\n96\r\n" not in log
                 or b"cat names | xargs cat > b\r\nerror: too many files" not in log
@@ -312,6 +315,12 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"awk '{print NR,$2,$1}'\r\n1 alpha2 6\r\n2 alpha1 5\r\n" not in edits
+            or b"cat max total | awk '{sum += $1} END {print sum}' > total\r\nerror: sum overflow" not in edits
+            or edits.count(b"cat total\r\n17\r\n") != 2
+            or b"ls | xargs du | awk '{sum += $1} END {print sum}'\r\n726\r\n" not in restart
+            or b"cat long | awk '{print NF,$NF}'\r\n120 c\r\n" not in restart):
+        raise ValueError("missing guest field projection and sum evidence")
     if (b"ls | sort | xargs cat\r\nprefix\r\nfirst\r\nsecond\r\n" not in edits
             or b"cat names | xargs sort\r\nfirst\r\nsecond\r\nsecond\r\n" not in edits
             or b"cat names | xargs cat > joined\r\nerror: absent" not in edits

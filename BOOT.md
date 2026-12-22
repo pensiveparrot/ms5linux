@@ -209,6 +209,26 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 
 The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
 
+## Select fields and calculate totals
+
+Try these commands in a fresh live session.
+
+```text
+write east apples,12
+write west pears,8
+cat east west | awk -F, '{print NR,$2,$1}'
+cat east west | awk -F, '{sum += $2} END {print sum}' > total
+cat total
+ls | xargs du | awk '{sum += $1} END {print sum}'
+```
+
+The first pipeline prints `1 12 apples` and `2 8 pears` on separate lines. The saved total is `20`. The last pipeline reports 18 stored bytes across all three files.
+
+- `{print ...}` accepts comma-separated selectors. `NR` numbers rows starting at one. `NF` counts fields. `$0` keeps the entire row, `$1` selects its first field and `$NF` selects its last. Missing fields print as empty strings. A single space separates output columns.
+- By default, repeated spaces separate fields and leading and trailing spaces are ignored. Use `-F,` to split at every comma, retaining empty fields. The separator can be one visible ASCII character except the pipeline operators `|` and `>`.
+- `{sum += $1} END {print sum}` accepts one selector in place of `$1`. Empty input yields zero. Each selected value and the total must fit in an unsigned 64-bit decimal integer. Missing values, non-digits and overflow reject the command before redirection.
+- This built-in subset recognizes the two forms above with optional surrounding single quotes. Use the spacing shown. Quotes do not escape pipeline operators. Each output row must fit in 240 UTF-8 bytes.
+
 ## Read files selected by a pipeline
 
 Use `xargs` when one stage produces filenames and the next needs their contents or sizes. Try this in a fresh live session.
@@ -247,7 +267,7 @@ The preview prints `green apple red pear`. The redirected command saves `green a
 - Use `sed s/old/new/` for the first match in each row. Add `g` for all non-overlapping matches. Matching is literal and case-sensitive. Unmatched rows pass through unchanged.
 - Use `#` instead of `/` to include slashes, as in `sed s#one/two#three#`. Spaces inside either string are significant. The shell reserves `|` and `>` for pipelines and redirection. Regular expressions, backreferences and escaping are unsupported.
 - An empty replacement deletes matching text. A blank result is still one row for `wc -l`. Saving a blank row is rejected.
-- Each output row must fit in 240 UTF-8 bytes. Changed substitution rows and formatted `xargs du` rows share a 7,680-byte workspace per command. Exceeding either limit stops the pipeline before it prints any rows or saves a file.
+- Each output row must fit in 240 UTF-8 bytes. Changed substitution rows, formatted `xargs du` rows and generated `awk` rows share a 7,680-byte workspace per command. Exceeding either limit stops the pipeline before it prints any rows or saves a file.
 
 ## Match, extract and count pipeline rows
 

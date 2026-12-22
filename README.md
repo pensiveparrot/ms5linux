@@ -26,6 +26,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Shell pipelines](BOOT.md#sort-and-limit-guest-output).** Try `ls | sort | head -n 5` or combine files with `cat first second | sort -u`. Use `previous | sort` to inspect names in the prior snapshot.
 
+**[Field selection and totals](BOOT.md#select-fields-and-calculate-totals).** Run `ls | xargs du | awk '{sum += $1} END {print sum}'` to total stored bytes or use `awk '{print $NF}'` to select each row's last field.
+
 **[Read selected files](BOOT.md#read-files-selected-by-a-pipeline).** Try `ls | grep note | xargs du` to see matching file sizes or `cat names | xargs cat` to read the files in a saved list.
 
 **[Pipeline substitution](BOOT.md#substitute-text-in-a-pipeline).** Preview a literal edit with `cat note | sed s/old/new/g`. Add `> note` to save it.

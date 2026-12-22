@@ -357,7 +357,7 @@ impl Root {
                 }
                 return shared_next(
                     stage,
-                    b"sort head tail paste grep cut wc sed xargs".split(|&c| c == b' '),
+                    b"sort head tail paste grep cut wc sed xargs awk".split(|&c| c == b' '),
                 );
             }
             if command == b"cat" || command == b"sort" {
