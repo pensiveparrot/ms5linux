@@ -15,13 +15,15 @@ python tools/smoke.py
 python tools/power_test.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+After all four commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random persistence marker. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `fe485861cb5cd8682707652ab4ef6a89a0e9a32960b00309dd03764345fe9351`. Eleven base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `4b3ab148f3c5fc723add75e8ce550a77c24d20eb1a2126bcc7d49ee4f6ee7ef1`. Thirteen base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -53,11 +55,17 @@ The handoff loads CR3 and switches RSP to the aligned stack top before calling k
 
 ### Local console
 
-boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The tested VirtualBox mode was 1024 by 768. Earlier boot faults still require serial diagnostics.
+boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The default mode on this host was 1024 by 768. Earlier boot faults still require serial diagnostics.
 
 boot/font.rs defines original glyphs for printable ASCII. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
-boot/keyboard.rs decodes translated PS/2 scan codes for a US keyboard. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards and hotplug remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
+### Keyboard layouts and display checks
+
+Run `display` to see the firmware framebuffer size in pixels and the console grid in cells. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
+
+Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk` or `layout dvorak`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. COM1 bytes pass through unchanged. The console accepts ASCII, so UK Shift+3 and Shift+grave produce no character. AltGr and Unicode are unsupported.
+
+boot/keyboard.rs decodes translated PS/2 scan codes. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards and hotplug remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
 
 ### Input interrupts
 
@@ -75,7 +83,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 
 - **0** consumes the next keyboard or serial event. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
-- **2** submits a printable filesystem command or the `irqs` diagnostic and returns the submitted length. The kernel prints results and errors directly.
+- **2** submits a printable filesystem command, `layout`, `display` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.

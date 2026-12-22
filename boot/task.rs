@@ -116,17 +116,20 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 }
                 serial::print(data);
             } else if data.iter().all(|c| (32..=126).contains(c)) {
-                if let Some(root) = &mut *addr_of_mut!(ROOT) {
-                    if matches!(op, 9 | 10 | 15) {
-                        return crate::schedule::launch(root, op, data);
-                    }
-                    if data == b"irqs" {
-                        crate::input::report();
-                    } else {
+                match (op, data) {
+                    (2, b"irqs") => crate::input::report(),
+                    (2, b"display") => crate::console::report(),
+                    (2, b"layout") => crate::keyboard::layout(data),
+                    (2, _) if data.starts_with(b"layout ") => crate::keyboard::layout(data),
+                    _ => {
+                        let Some(root) = &mut *addr_of_mut!(ROOT) else {
+                            return usize::MAX;
+                        };
+                        if op != 2 {
+                            return crate::schedule::launch(root, op, data);
+                        }
                         root.command(data);
                     }
-                } else {
-                    return usize::MAX;
                 }
             } else {
                 return usize::MAX;

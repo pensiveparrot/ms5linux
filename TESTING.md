@@ -10,7 +10,7 @@ Produce the VDI from the same offline closure as the ISO. Partition a blank virt
 
 ## Current console check
 
-Run the [boot prototype suite](BOOT.md) on the Windows test profile. In a disposable EFI VM with PS/2 input, check that a corrected command, an application list and a calculation appear on both the framebuffer and COM1. Check [input interrupts](BOOT.md#input-interrupts) with `irqs`. Require nonzero PS/2 and COM1 counts, a rising serial count during the workload and zero queue overflows. Repeat with the UART disabled and compare both screenshots. Test scrolling and clear separately. This test covers the text console at the firmware resolution. Desktop workflows remain open.
+Run the [boot prototype suite](BOOT.md) on the Windows test profile. In a disposable EFI VM with PS/2 input, check that a corrected command, an application list and a calculation appear on both the framebuffer and COM1. Check [input interrupts](BOOT.md#input-interrupts) with `irqs`. Require nonzero PS/2 and COM1 counts, a rising serial count during the workload and zero queue overflows. Repeat with the UART disabled and compare both screenshots. Test [additional keyboard layouts and display modes](BOOT.md#keyboard-layouts-and-display-checks) at 800 by 600 and 1280 by 1024. Verify UK punctuation, Dvorak letters, Caps Lock with Shift, extended Enter and F1 recovery by reading back a saved file. Reject unknown layouts without changing the selected map. Check framebuffer dimensions, scrolling and repeatable clear output. Desktop workflows remain open.
 
 ## Future VirtualBox quick start
 

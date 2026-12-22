@@ -3,6 +3,16 @@ use core::arch::asm;
 
 static mut SHIFT: u8 = 0;
 static mut CAPS: bool = false;
+static mut CAPS_DOWN: bool = false;
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Us,
+    Uk,
+    Dvorak,
+}
+
+static mut LAYOUT: Layout = Layout::Us;
 static mut EXT: bool = false;
 
 fn read(port: u16) -> u8 {
@@ -42,6 +52,56 @@ pub fn init() -> bool {
 const KEYS: &[u8] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 const UPPER: &[u8] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
+const DVORAK: &[u8] =
+    b"\0\x1b1234567890[]\x08\t',.pyfgcrl/=\r\0aoeuidhtns-\x60\0\\;qjkxbmwvz\0*\0 ";
+const DVORAK_SHIFT: &[u8] =
+    b"\0\x1b!@#$%^&*(){}\x08\t\"<>PYFGCRL?+\r\0AOEUIDHTNS_~\0|:QJKXBMWVZ\0*\0 ";
+const _: () = assert!(DVORAK.len() == KEYS.len() && DVORAK_SHIFT.len() == KEYS.len());
+
+impl Layout {
+    fn key(self, scan: u8, shift: bool, caps: bool) -> Option<u8> {
+        let i = scan as usize;
+        let (plain, upper) = match self {
+            Self::Dvorak => (*DVORAK.get(i)?, *DVORAK_SHIFT.get(i)?),
+            Self::Uk => match scan {
+                0x03 => (b'2', b'"'),
+                0x04 => (b'3', 0), // Pound sign is outside the ASCII console.
+                0x28 => (b'\'', b'@'),
+                0x29 => (b'\x60', 0),
+                0x2b => (b'#', b'~'),
+                0x56 => (b'\\', b'|'),
+                _ => (*KEYS.get(i)?, *UPPER.get(i)?),
+            },
+            Self::Us => (*KEYS.get(i)?, *UPPER.get(i)?),
+        };
+        let byte = if shift ^ (caps && plain.is_ascii_lowercase()) {
+            upper
+        } else {
+            plain
+        };
+        (byte != 0).then_some(byte)
+    }
+}
+
+// Shell dispatch and IRQ1 are serialized on the boot CPU.
+pub unsafe fn layout(command: &[u8]) {
+    LAYOUT = match command {
+        b"layout" => LAYOUT,
+        b"layout us" => Layout::Us,
+        b"layout uk" => Layout::Uk,
+        b"layout dvorak" => Layout::Dvorak,
+        _ => {
+            crate::serial::print(b"usage: layout us|uk|dvorak\r\n");
+            return;
+        }
+    };
+    crate::serial::print(match LAYOUT {
+        Layout::Us => b"layout: us\r\n",
+        Layout::Uk => b"layout: uk\r\n",
+        Layout::Dvorak => b"layout: dvorak\r\n",
+    });
+}
+
 pub fn enable_irq() -> bool {
     // Consume the enable-scanning ACK before unmasking the keyboard.
     for _ in 0..100000 {
@@ -79,20 +139,21 @@ pub fn receive() -> Option<u8> {
                 0x36 => SHIFT |= 2,
                 0xaa => SHIFT &= !1,
                 0xb6 => SHIFT &= !2,
-                0x3a => CAPS = !CAPS,
+                0x3a if !CAPS_DOWN => {
+                    CAPS_DOWN = true;
+                    CAPS = !CAPS;
+                }
+                0xba => CAPS_DOWN = false,
+                0x3b => {
+                    LAYOUT = Layout::Us;
+                    CAPS = false;
+                    CAPS_DOWN = false;
+                    SHIFT = 0;
+                }
                 _ => {
-                    let i = scan as usize;
-                    let Some(&c) = KEYS.get(i) else {
-                        continue;
-                    };
-                    if c == 0 {
-                        continue;
+                    if let Some(byte) = LAYOUT.key(scan, SHIFT != 0, CAPS) {
+                        return Some(byte);
                     }
-                    return if (SHIFT != 0) ^ (CAPS && c.is_ascii_lowercase()) {
-                        UPPER.get(i).copied()
-                    } else {
-                        Some(c)
-                    };
                 }
             }
         }

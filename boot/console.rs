@@ -245,6 +245,37 @@ impl Screen {
 
 static mut ACTIVE: bool = false;
 
+pub fn report() {
+    // Copy the dimensions before printing, since output borrows SCREEN mutably.
+    let dimensions = unsafe {
+        (*addr_of_mut!(SCREEN))
+            .as_ref()
+            .map(|s| [s.width, s.height, s.cols, s.rows])
+    };
+    let Some(values) = dimensions else {
+        crate::serial::print(b"display: serial only\r\n");
+        return;
+    };
+    for (prefix, mut value) in [b"display: ".as_slice(), b"x", b" pixels, ", b"x"]
+        .into_iter()
+        .zip(values)
+    {
+        crate::serial::print(prefix);
+        let mut digits = [b'0'; 4];
+        for digit in digits.iter_mut().rev() {
+            *digit += (value % 10) as u8;
+            value /= 10;
+        }
+        // All dimensions are positive and at most four decimal digits.
+        let mut text = digits.as_slice();
+        while let [b'0', rest @ ..] = text {
+            text = rest;
+        }
+        crate::serial::print(text);
+    }
+    crate::serial::print(b" cells\r\n");
+}
+
 pub fn clear() {
     unsafe {
         if !ACTIVE {

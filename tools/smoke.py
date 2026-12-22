@@ -9,6 +9,8 @@ import subprocess
 import time
 import uuid
 
+MODES = {"compact": (800, 600), "large": (1280, 1024)}
+
 OUT = Path(__file__).resolve().parents[1]/"build"
 VBOX = Path("C:/Program Files/Oracle/VirtualBox/VBoxManage.exe")
 
@@ -85,6 +87,56 @@ def exercise(conn, log, phase, token, vm):
             raise RuntimeError(f"input overflow or missing counters: {response!r}")
         return tuple(int(value, 16) for value in counts.groups())
 
+    if phase in MODES:
+        width, height = MODES[phase]
+        cols, rows = (width - 48)//12, (height - 118)//20
+
+        def command(line, expected):
+            conn.sendall(line + b"\r")
+            receive(b"ms5> ", expected + b"\r\n")
+
+        def capture(suffix):
+            name = f"{phase}-{suffix}.png"
+            vbox("controlvm", vm, "screenshotpng", OUT/name)
+            if unpack(">II", (OUT/name).read_bytes()[16:24]) != (width, height):
+                raise RuntimeError("unexpected screenshot dimensions")
+            return name
+
+        def type_keys(scans, expected):
+            conn.sendall(b"write keys ")
+            receive(b"write keys ", b"write keys ")
+            vbox("controlvm", vm, "keyboardputscancode", *scans.split(), "e0", "1c", "e0", "9c")
+            receive(b"ms5> ", b"flushed\r\n")
+            command(b"cat keys", b"\r\n" + expected)
+
+        command(b"display", f"display: {width}x{height} pixels, {cols}x{rows} cells".encode())
+        command(b"layout", b"layout: us")
+        command(b"layout uk", b"layout: uk")
+        type_keys("2a 03 83 28 a8 2b ab 56 d6 aa 2b ab 56 d6", b'"@~|#\\')
+        command(b"layout dvorak", b"layout: dvorak")
+        command(b"layout bad", b"usage: layout us|uk|dvorak")
+        command(b"layout", b"layout: dvorak")
+        type_keys("10 90 11 91 12 92 13 93 14 94 15 95 3a ba 1f 9f 2a 1f 9f aa", b"',.pyfOo")
+        type_keys("3b bb 10 90 11 91 12 92 13 93 14 94 15 95", b"qwerty")
+        command(b"layout", b"layout: us")
+        command(b"layout us", b"layout: us")
+        capture("layout")
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
+        reference = capture("clear")
+        for _ in range(rows//2 + 1):
+            command(b"help", b"halt shutdown")
+        after_scroll = capture("scroll")
+        if (OUT/after_scroll).read_bytes() == (OUT/reference).read_bytes():
+            raise RuntimeError("scroll left display blank")
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
+        wait_screen(vm, reference, f"{phase}-cleared-again.png")
+        if not all(interrupts()):
+            raise RuntimeError("missing device events")
+        conn.sendall(b"halt\r")
+        receive(b"MS5 halted\r\n", b"MS5 halted")
+        return
     if phase == "shutdown":
         conn.sendall(b"write note " + token + b"\r")
         receive(b"ms5> ", b"flushed")
@@ -301,6 +353,9 @@ def boot(disk, phase, token, runner=exercise):
             vbox("storagectl", vm, "--name", "SATA", "--add", "sata")
             vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
                  "--device", "0", "--type", "hdd", "--medium", disk)
+            if phase in MODES:
+                width, height = MODES[phase]
+                vbox("setextradata", vm, "VBoxInternal2/EfiGraphicsResolution", f"{width}x{height}")
             if phase == "local":
                 vbox("modifyvm", vm, "--uart1", "off")
             vbox("startvm", vm, "--type", "headless")
@@ -402,6 +457,8 @@ def run():
     token = uuid.uuid4().hex.encode()
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
+    for phase in MODES:
+        run_copy(OUT/"ms5linux-x86_64.vdi", (phase,), token)
     migrated_boot()
     from tempfile import TemporaryDirectory
     from extend import extend

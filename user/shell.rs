@@ -234,7 +234,7 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"help" => {
                 print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS pair APP | APP ");
-                print(b"irqs mem ticks probe probe-restart halt shutdown\r\n")
+                print(b"display layout [us|uk|dvorak] F1=us irqs mem ticks probe probe-restart halt shutdown\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
