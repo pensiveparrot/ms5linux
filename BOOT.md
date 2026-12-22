@@ -360,6 +360,8 @@ Use `files TEXT` to search file names and contents for a case-sensitive substrin
 
 Press Space on a selection to read up to 240 bytes without opening the editor. Up and Down move through the results. Tab switches between the current file and the same name in the previous filesystem snapshot. This snapshot reflects the last filesystem change, which could have affected a different file. The reader reports when the snapshot or name is missing. Enter opens only the current version for editing. Space returns to the list with the filter and selection intact.
 
+Press C in the list or current reader to copy the selection, or R to rename it. In the previous reader, C copies the older version to a new file. Each prompt accepts 1 to 16 ASCII letters, digits, dots, underscores or hyphens. The names `.` and `..` are reserved. Enter submits the name and Esc or Ctrl-G cancels. Existing names cannot be overwritten. Copies require a free slot. Renaming reuses the selected slot. Saving also advances the filesystem snapshot.
+
 ## Recover a missing file
 
 Run `deleted` to see names that existed in the previous filesystem snapshot and are absent now. This includes the original name after a rename. Use Up and Down to browse, Home and End to jump, and Esc to leave. Enter copies the selected text to an editable draft. Press Enter again to save under its original name or Esc to cancel. Saving checks for a free slot and refuses to overwrite a current file.
@@ -1575,7 +1577,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 
 - **0** consumes the next keyboard or serial event. UTF-8 bytes occupy the low one to four bytes, first byte least significant, with zero padding. Event 256 signals overflow, 257 signals invalid text and 258 signals an unsupported serial escape sequence. Event 259 finishes Korean composition. Events 512 plus an ASCII letter code carry Korean two-set keys with Shift applied. These tags cannot be packed UTF-8. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
-- **2** submits a printable filesystem command, `pwd`, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
+- **2** submits a printable filesystem command, `help`, `pwd`, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The ticks command displays it in hexadecimal through call 2. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.

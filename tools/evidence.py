@@ -370,6 +370,9 @@ def package():
                 or b"Restore snap.23\r\nMissing files=24" not in log
                 or b"error: not enough free slots to recover all files" not in log
                 or b"DELETED     24 / 24\r\n  snap.23    " not in log
+                or b"Restore as> oldbee\r\nsaved in RAM only" not in log
+                or b"Rename to> archive\r\nsaved in RAM only" not in log
+                or b"cat archive copy\r\nitem-bee\r\nitem-bee\r\n" not in log
                 or b"CURRENT     bee\r\n\r\n9 bytes\r\n\r\nitem-bee!" not in log
                 or b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n" not in log
                 or b"Search: dog saved\r\n> dog" not in log

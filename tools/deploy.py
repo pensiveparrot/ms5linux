@@ -113,6 +113,10 @@ After new note, type the next line at edit> and press Enter to create
 the file. After cat note, press F6 or type files to browse local files.
 Try files Hello to filter names and contents by exact text. Search is
 case-sensitive. Use F6 again at the prompt to see all files.
+In the list, C copies and R renames. Type a new name (1 to 16 letters,
+digits, dots, underscores or hyphens) and press Enter. Esc cancels.
+Existing names are protected. C also copies a previous version when
+viewing it in the reader.
 Press Space to read the full file. Tab switches between the current and
 previous snapshots. Press Space again to return to your results. Only
 the current file can be edited.

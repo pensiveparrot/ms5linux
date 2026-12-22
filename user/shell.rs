@@ -249,6 +249,29 @@ fn shortcut(typed: &[u8]) -> &[u8] {
     }
 }
 
+// Destination prompts reuse the command handlers and their collision checks.
+const COPY: usize = 32;
+const RENAME: usize = 33;
+const RESTORE: usize = 34;
+
+fn transfer(action: usize, document: &[u8; 256], dest: &[u8]) {
+    let verb: &[u8] = match action {
+        COPY => b"cp ",
+        RENAME => b"mv ",
+        _ => b"restore ",
+    };
+    let name = document[..16].iter().take_while(|&&b| b != 0);
+    let mut command = [0u8; 41]; // longest verb, two 16-byte names and a space
+    let mut len = 0usize;
+    for (out, byte) in command.iter_mut().zip(
+        verb.iter().chain(name).chain(b" ").chain(dest)
+    ) {
+        *out = *byte;
+        len = len.saturating_add(1);
+    }
+    call(2, command.as_ptr() as usize, len);
+}
+
 fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usize, usize)> {
     document[16..].fill(0);
     for (out, byte) in document[16..].iter_mut().zip(query) {
@@ -274,6 +297,10 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
                 14 => if index == last { 0 } else { index.saturating_add(1) },
                 2 => index.saturating_sub(5),
                 6 => index.saturating_add(5).min(last),
+                67 | 99 if !deleted => {
+                    return Some((0, if view == PREVIOUS { RESTORE } else { COPY }));
+                }
+                82 | 114 if !deleted && view != PREVIOUS => return Some((0, RENAME)),
                 32 if !deleted => {
                     view = if view == LIST { CURRENT } else { LIST };
                     break;
@@ -380,9 +407,16 @@ pub extern "win64" fn shell() -> ! {
         let editing = pending.is_some();
         let mut cursor = head;
         let mut line = [0u8; 240];
-        let limit = if editing { 240 } else { 112 };
         let (mut n, save) = pending.take().unwrap_or((0, 0));
-        if editing {
+        let naming = matches!(save, COPY | RENAME | RESTORE);
+        let limit = if naming { 16 } else if editing { 240 } else { 112 };
+        if naming {
+            print(match save {
+                COPY => b"Copy as> ",
+                RENAME => b"Rename to> ",
+                _ => b"Restore as> ",
+            });
+        } else if editing {
             print(b"Enter save, Esc/Ctrl-G cancel (240 B)\r\nedit> ");
             line.copy_from_slice(&document[16..]);
             forward(&line, 0, n);
@@ -613,6 +647,10 @@ pub extern "win64" fn shell() -> ! {
             print(b"error: line too long\r\n");
             continue;
         }
+        if naming {
+            transfer(save, &document, line.get(..n).unwrap_or_default());
+            continue;
+        }
         if editing {
             document[16..].copy_from_slice(&line);
             call(save, document.as_mut_ptr() as usize, n);
@@ -647,25 +685,6 @@ pub extern "win64" fn shell() -> ! {
                 if size <= 240 {
                     pending = Some((size, save));
                 }
-            }
-            b"help" => {
-                for chunk in concat!(
-                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
-                    "Arrows Home End Del Ctrl-U clear\r\n",
-                    "Tab complete. Up/Down history\r\n",
-                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
-                    "find TEXT preview|replace NAME /old/new/\r\n",
-                    "ls|previous|cat|sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\n",
-                    "grep [-v|-x|--] TEXT, cut, wc -l|-w|-c|-m\r\n",
-                    "sed s/old/new/[g]\r\n",
-                    "xargs cat|sort|du\r\n",
-                    "awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
-                    "paste -s [-d CHAR]  > NAME  >> NAME\r\n",
-                    "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
-                    "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
-                    "display [normal|large|contrast|color|save|load]\r\n",
-                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
-                ).as_bytes().chunks(112) { print(chunk); }
             }
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
             b"clear" => {

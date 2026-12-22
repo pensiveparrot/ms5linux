@@ -37,6 +37,8 @@ def exercise(conn, log, phase, token, vm):
     receive(prompt, b"usage: vm caps")
     conn.sendall(b"df\r")
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
+    conn.sendall(b"help\r")
+    receive(prompt, b"halt shutdown")
     conn.sendall(b"recover\r")
     receive(prompt, b"error: no previous snapshot")
     conn.sendall(b"deleted\r")
@@ -170,7 +172,20 @@ def exercise(conn, log, phase, token, vm):
         # Enter cannot open an old version for editing. Space restores the filtered list.
         (b"files item-\r\x1b[B \t\r \x07", b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n"),
         (b"files item-\r\x1b[B \t \x07", b"Space  List     Up/Down  Move\r\n"
-         b"  Tab    Current  Esc      Close\r\n\x1b[2J\x1b[H  LOCAL FILES     2 / 6\r\n  Search: item-"),
+         b"  Tab    Current  Esc      Close\r\n  C      Copy previous as\r\n\x1b[2J\x1b[H  LOCAL FILES     2 / 6\r\n  Search: item-"),
+        (b"files bee\r \tColdbee", b"Restore as> oldbee\r\nsaved in RAM only"),
+        (b"cat oldbee bee", b"\r\nitem-bee\r\nitem-bee!\r\n"),
+        (b"files oldbee\rrbee", b"error: exists"),
+        (b"files oldbee\rrnewname\x07", b"canceled"),
+        (b"cat oldbee", b"\r\nitem-bee\r\n"),
+        (b"files oldbee\r Rarchive", b"Rename to> archive\r\nsaved in RAM only"),
+        (b"cat oldbee", b"error: absent"),
+        (b"files archive\rcbad name", b"error: invalid name"),
+        (b"files archive\rc12345678901234567", b"error: line too long"),
+        (b"files archive\rccopx\x08y", b"saved in RAM only"),
+        (b"cat archive copy", b"\r\nitem-bee\r\nitem-bee\r\n"),
+        (b"rm archive", b"saved in RAM only"),
+        (b"rm copy", b"saved in RAM only"),
         (b"files ITEM", b"No matching files."),
         (b"files item-\r\x1b[C\x07", b"Search: item-\r\n> fox"),
         (b"files o\r\x1b[B\x07", b"LOCAL FILES     2 / 2\r\n  Search: o"),
@@ -769,6 +784,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media update 17 snap confirm", b"saved in RAM only"),
         (b"df", b"slots used=32 free=0"),
         (b"cat keepfile", b"\r\nuntouched\r\n"),
+        (b"files keepfile\rcextra", b"error: full"),
         (b"mv keepfile snap.24", b"saved in RAM only"),
         (b"recover", b"error: not enough free slots to recover all files"),
         (b"recover confirm", b"error: preview with recover first"),

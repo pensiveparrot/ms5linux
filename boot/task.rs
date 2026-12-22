@@ -189,6 +189,24 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                         };
                         return root.complete(line).map_or(0, usize::from);
                     }
+                    (2, b"help") => serial::print(concat!(
+                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
+                    "In files: C copies, R renames. Tab then C in the reader copies the old version.\r\n",
+                    "Arrows Home End Del Ctrl-U clear\r\n",
+                    "Tab complete. Up/Down history\r\n",
+                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
+                    "find TEXT preview|replace NAME /old/new/\r\n",
+                    "ls|previous|cat|sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\n",
+                    "grep [-v|-x|--] TEXT, cut, wc -l|-w|-c|-m\r\n",
+                    "sed s/old/new/[g]\r\n",
+                    "xargs cat|sort|du\r\n",
+                    "awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
+                    "paste -s [-d CHAR]  > NAME  >> NAME\r\n",
+                    "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
+                    "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
+                    "display [normal|large|contrast|color|save|load]\r\n",
+                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
+                ).as_bytes()),
                     (2, b"pwd") => serial::print(if cfg!(live) {
                         b"/ (live RAM only)\r\n"
                     } else {
