@@ -6,6 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from ms5p import Frame
 from ms5p_store import Message, Notice, SECOND, Store
@@ -32,7 +33,7 @@ class Custody(unittest.TestCase):
         self.assertEqual(a.status("A", MID), "queued")
         self.assertIsNone(a.notice("A", MID))
         self.now = 3*SECOND
-        first = a.outgoing("A", MID)
+        first = a.next_outgoing("C")
         self.assertEqual((first.frame.hops, first.frame.lifetime), (1, 57))
         custody = b.accept(first)
         a.acknowledge(custody)
@@ -43,15 +44,16 @@ class Custody(unittest.TestCase):
         b = self.node("B", relay=True)
         self.assertEqual(b.notice("A", MID), custody)
         self.assertEqual(b.pending(), [("A", MID)])
-        second = b.outgoing(*b.pending()[0])
+        second = b.next_outgoing("C")
         self.assertEqual((second.frame.hops, second.frame.lifetime), (0, 52))
         dropped = c.accept(second)
         self.assertEqual(a.status("A", MID), "relayed")
         self.assertEqual(b.status("A", MID), "queued")
         c.close()
-        self.now += SECOND
         c = self.node("C")
-        retry = b.outgoing("A", MID)
+        self.assertIsNone(b.next_outgoing("C"))
+        self.now += SECOND
+        retry = b.next_outgoing("C")
         self.assertEqual(retry.frame.lifetime, 51)
         receipt = c.accept(retry)
         self.assertEqual(dropped, receipt)
@@ -172,9 +174,133 @@ class Custody(unittest.TestCase):
         self.assertTrue(c.forget("A", MID))
         self.assertEqual(c.inbox(), [])
 
+    def test_retry_deadlines_survive_restart_and_cap(self):
+        a = self.node("A")
+        a.accept(replace(DATA, frame=replace(DATA.frame, lifetime=86400)))
+        for attempt in range(12):
+            window = min(300, 2**attempt)*SECOND
+            delay = window if attempt % 2 else window//2
+            with patch("ms5p_store.randint", return_value=delay) as jitter:
+                packet = a.next_outgoing("C")
+                jitter.assert_called_once_with(window//2, window)
+            self.assertEqual(packet.frame.hops, 1)
+            self.assertEqual(packet.frame.lifetime, (86400*SECOND - self.now)//SECOND)
+            a.close()
+            a = self.node("A")
+            self.now += delay - 1
+            self.assertIsNone(a.outgoing("A", MID))
+            self.assertEqual(a.pending(), [])
+            self.now += 1
+            self.assertEqual(a.pending(), [("A", MID)])
+
+    def test_priority_rotation_and_link_budget(self):
+        a = self.node("A")
+        for i, priority in enumerate((0, 0, 1, 255, 0)):
+            frame = replace(DATA.frame, message_id=bytes([i])*16, priority=priority,
+                            payload=bytes(20 if i == 2 else 1))
+            a.accept(Message("A", "D" if i == 4 else "C", frame))
+        self.assertIsNone(a.next_outgoing("E"))
+        self.assertEqual(a.next_outgoing("C").frame.message_id, bytes(16))
+        a.close()
+        a = self.node("A")
+        self.assertEqual(a.next_outgoing("C", limit=2).frame.priority, 255)
+        self.assertEqual(a.next_outgoing("D").frame.priority, 0)
+        self.assertEqual(a.next_outgoing("C").frame.message_id, bytes([1])*16)
+        self.assertEqual(a.next_outgoing("C").frame.priority, 1)
+        self.assertIsNone(a.next_outgoing("C"))
+        for i in range(5):
+            mid = bytes([i])*16
+            self.assertTrue(a.cancel(mid))
+            self.assertTrue(a.forget("A", mid))
+        self.assertEqual(a.db.execute("SELECT count(*) FROM rotation").fetchone()[0], 0)
+
+    def test_offline_across_connections(self):
+        a = self.node("A")
+        other = self.node("A")
+        other.set_offline(True)
+        a.accept(DATA)
+        self.assertEqual(a.queue_status(), dict(offline=True, pending=1, frame_bytes=41))
+        self.assertIsNone(a.outgoing("A", MID))
+        self.assertIsNone(self.node("A").next_outgoing("C"))
+        receipt = Notice("A", "C", MID, "C", "receipt")
+        with self.assertRaisesRegex(ValueError, "offline"):
+            a.acknowledge(receipt)
+        c = self.node("C")
+        c.set_offline(True)
+        with self.assertRaisesRegex(ValueError, "offline"):
+            c.accept(DATA)
+        c.set_offline(False)
+        a.set_offline(False)
+        packet = a.next_outgoing("C")
+        self.assertIsNone(other.next_outgoing("C"))
+        self.assertEqual(c.accept(packet), receipt)
+        c.set_offline(True)
+        self.assertIsNone(c.notice("A", MID))
+        self.assertEqual(c.inbox(), [packet])
+        a.acknowledge(receipt)
+        self.assertEqual(other.queue_status(), dict(offline=False, pending=0, frame_bytes=0))
+
+    def test_failed_reservation_is_retryable(self):
+        a = self.node("A")
+        a.accept(DATA)
+        a.db.execute("""CREATE TEMP TRIGGER reject BEFORE INSERT ON rotation
+                        BEGIN SELECT RAISE(ABORT, 'failed rotation'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed rotation"):
+            a.next_outgoing("C")
+        self.assertEqual(self.node("A").pending(), [("A", MID)])
+        self.assertIsNotNone(self.node("A").next_outgoing("C"))
+
+    def test_simultaneous_dispatch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        from threading import Barrier
+
+        self.node("A").accept(DATA)
+        start = Barrier(2, timeout=10)
+
+        def dispatch():
+            with closing(Store(self.root/"A", "A", "boot1", clock=lambda: self.now)) as sender:
+                start.wait()
+                return sender.next_outgoing("C")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(dispatch) for _ in range(2)]
+            self.assertEqual(sum(task.result() is not None for task in attempts), 1)
+
+    def test_offline_time_still_counts_toward_expiry(self):
+        a = self.node("A")
+        a.set_offline(True)
+        a.accept(DATA)
+        self.now = 60*SECOND
+        a.set_offline(False)
+        self.assertEqual(a.queue_status()["pending"], 0)
+        self.assertIsNone(a.next_outgoing("C"))
+        self.assertEqual(a.status("A", MID), "expired")
+
+    def test_v1_migration(self):
+        db = sqlite3.connect(self.root/"B")
+        try:
+            db.executescript("""
+                PRAGMA user_version=1;
+                CREATE TABLE owner (node TEXT PRIMARY KEY, epoch TEXT, tick INTEGER);
+                INSERT INTO owner VALUES ('B','boot1',0);
+                CREATE TABLE messages (origin TEXT, mid BLOB, destination TEXT, data BLOB,
+                    expires INTEGER, state TEXT, PRIMARY KEY (origin,mid));
+            """)
+            db.execute("INSERT INTO messages VALUES ('A',?,'C',?,?,'queued')",
+                       (MID, DATA.frame.encode(), 60*SECOND))
+            db.commit()
+        finally:
+            db.close()
+        self.now = 4*SECOND
+        b = self.node("B", relay=True)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
+        self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
+
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=2")
+        b.db.execute("PRAGMA user_version=3")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")

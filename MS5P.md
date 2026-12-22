@@ -88,7 +88,15 @@ The model accepts one DATA frame per message with up to 1024 opaque payload byte
 - The inbox key is the origin and 16-byte message ID. Matching retries return the same receipt. Conflicting destinations, priorities or payloads fail. A custody notice advances the sender to `relayed`. Only a matching simulated recipient receipt advances it to `delivered`. A relay can return the committed receipt after reconnection.
 - Default limits are 256 records per node and 64 per origin. One slot is reserved for local traffic. Expired rows are reclaimed on admission. A full queue rejects new traffic without acknowledging custody. Cancellation stops local retries. Explicit deletion of a terminal record also discards its duplicate history. This model offers no replay protection after reclamation.
 
-The harness drives contact order and retries. Link discovery, automatic backoff, rate limits, authenticated receipts, durable fragment sets, physical storage failure and actual modem or cable operation still need qualification.
+### Retry scheduling in the host simulation
+
+The harness supplies a reachable destination and the outgoing payload limit. Call `next_outgoing(destination, limit)` to reserve one eligible frame. The scheduler skips oversized messages without charging an attempt. It rotates across available priority bytes in ascending order with wraparound, separately for each destination. Within a class, the oldest eligible deadline goes first, then insertion order. This is a test policy pending the final priority definitions.
+
+Both scheduled and explicitly selected transmissions commit a retry deadline before returning bytes. The first delay is uniformly sampled between 0.5 and 1 second. Each subsequent window doubles up to a maximum window of 150 to 300 seconds. A crash after reservation can delay an unsent frame until its deadline. A failed transaction leaves the frame eligible. These reservations imply neither transmission nor delivery. Restarting a process in the same clock epoch preserves deadlines, attempt counts and the priority rotation. The database migrates version 1 records to version 2 in a transaction. Existing pending messages start eligible, subject to their original expiry.
+
+`set_offline(True)` persists across connections and restarts. It stops new outgoing reservations, remote admission and notice exchange. It cannot retract bytes already handed to a caller. Local queueing, inbox reads, cancellation and expiry continue. `pending()` returns only eligible keys. `queue_status()` counts all queued and relayed records including those waiting for retry, and reports frame bytes including headers but excluding serial prefixes and database overhead.
+
+The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, durable fragment sets, physical storage failure and actual modem or cable operation still need qualification.
 
 ## Operating limits and verification
 

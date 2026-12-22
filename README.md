@@ -21,7 +21,7 @@ A design for an independently written, Linux-compatible desktop operating system
 - [Implementation tasks](tasks.md) break the work into milestones M0 through M6.
 - [Limitations and remediation plan](REMEDIATIONS.md) tracks open decisions, practical fallbacks and evidence needed for each milestone.
 - [Implementation specification](SPEC.md) covers the kernel, applications, package management, installer and release plan.
-- [MS5P framing prototype](MS5P.md#framing-prototype) includes a Rust library and Python reference. Run `python tools/test_ms5p.py` on the host. Run the [offline custody drill](MS5P.md#offline-custody-simulation) with `python tools/test_ms5p_store.py -v`. Guest networking remains open.
+- [MS5P framing prototype](MS5P.md#framing-prototype) includes a Rust library and Python reference. Run `python tools/test_ms5p.py` on the host. Test [offline custody](MS5P.md#offline-custody-simulation), retry scheduling and the shared offline switch with `python tools/test_ms5p_store.py -v`. Guest networking remains open.
 - [Verification and VirtualBox plan](TESTING.md) defines the evidence required to ship and how to test future images.
 
 The full M1 target is an x86-64 UEFI guest that boots from a VDI, opens a shell and preserves a file across a cold restart. The desktop and application compatibility milestones follow separately.

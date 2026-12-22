@@ -72,6 +72,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 - [x] Implement MS5P draft framing in freestanding Rust and a Python host reference. Check shared byte vectors, serial boundaries, relay budgets and bounded in-memory DATA assembly on the host.
 - [x] Simulate R05 single-frame custody on the development host. Persist pending messages and receipts, recover after process exit, exercise clock discontinuity and quota refusal, and verify one inbox entry after a lost receipt.
+- [x] Schedule host custody retries with persistent jittered backoff, per-destination priority rotation, link-size filtering and a shared offline switch. Test concurrent reservation, rollback and migration of version 1 queues.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
