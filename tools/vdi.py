@@ -412,17 +412,21 @@ def clone(source, target, fixed=None, *, review=False, size_mib=None):
         return publish(target, blocks, indices, lambda i: clone_block(stream, image, i), fixed=output_fixed)
 
 
-def compare_images(left_stream, left, right_stream, right):
+def compare_images(left_stream, left, right_stream, right, *, verify_growth=False):
     """Compare guest-visible sectors while the caller holds both image locks."""
-    if len(left.slots) != len(right.slots):
+    extra = len(right.slots) - len(left.slots)
+    if verify_growth and extra <= 0:
+        raise ValueError("growth verification requires a larger second disk")
+    if not verify_growth and extra:
         raise ValueError("comparison requires equal virtual capacities")
     ranges = []
-    changed = runs = 0
+    changed = runs = nonzero_added = 0
     previous = None
-    for index, (a, b) in enumerate(zip(left.slots, right.slots)):
-        if a >= FREE-1 and b >= FREE-1:
+    for index, slot in enumerate(right.slots):
+        added = index >= len(left.slots)
+        if slot >= FREE-1 and (added or left.slots[index] >= FREE-1):
             continue
-        first = left.read(left_stream, index)
+        first = clone_block(left_stream, left, index)
         second = right.read(right_stream, index)
         if first == second:
             continue
@@ -431,6 +435,8 @@ def compare_images(left_stream, left, right_stream, right):
                 continue
             sector = (index*BLOCK + offset)//512
             changed += 1
+            if added:
+                nonzero_added += 1
             if previous is None or sector != previous + 1:
                 runs += 1
                 if runs <= 16:
@@ -438,14 +444,20 @@ def compare_images(left_stream, left, right_stream, right):
             elif runs <= 16:
                 ranges[-1]["sector_count"] += 1
             previous = sector
-    return dict(left=left.info(), right=right.info(), equal=changed == 0,
-                same_uuid=left.disk_id == right.disk_id, changed_sectors=changed,
-                range_count=runs, ranges=ranges, omitted_ranges=runs-len(ranges))
+    same_uuid = left.disk_id == right.disk_id
+    report = dict(left=left.info(), right=right.info(), equal=not extra and changed == 0,
+                  same_uuid=same_uuid, changed_sectors=changed, range_count=runs,
+                  ranges=ranges, omitted_ranges=runs-len(ranges))
+    if verify_growth:
+        report.update(growth_verified=not same_uuid and changed == 0,
+                      added_sectors=extra*(BLOCK//512), nonzero_added_sectors=nonzero_added,
+                      changed_original_sectors=changed-nonzero_added)
+    return report
 
 
-def compare(source, target):
+def compare(source, target, *, verify_growth=False):
     with locked(source) as left, locked(target) as right:
-        return compare_images(left, parse(left), right, parse(right))
+        return compare_images(left, parse(left), right, parse(right), verify_growth=verify_growth)
 
 
 def main():
@@ -454,6 +466,9 @@ def main():
     for name in ("create", "inspect", "validate", "clone", "compare", "read-sector", "write-sector", "recover"):
         sub = actions.add_parser(name)
         sub.add_argument("path", type=Path)
+        if name == "compare":
+            sub.add_argument("--verify-growth", action="store_true",
+                             help="check a larger copy for independent UUID, original data and zero extension")
         if name == "inspect":
             sub.add_argument("--scan", action="store_true",
                              help="read mapped blocks to estimate compact dynamic clone size")
@@ -477,7 +492,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "compare":
-            print(json.dumps(compare(args.path, args.target), indent=2))
+            print(json.dumps(compare(args.path, args.target, verify_growth=args.verify_growth), indent=2))
             return
         if args.action == "inspect":
             print(json.dumps(inspect_disk(args.path, scan=args.scan), indent=2))

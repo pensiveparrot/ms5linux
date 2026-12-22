@@ -603,7 +603,7 @@ def run(args):
                 raise ValueError("select two distinct managed disks")
             left, a, _ = open_managed_disk(doc, stack, args.left)
             right, b, _ = open_managed_disk(doc, stack, args.right)
-            return vdi.compare_images(left, a, right, b)
+            return vdi.compare_images(left, a, right, b, verify_growth=args.verify_growth)
         if action == "disk-space":
             return disk_space(doc, stack, args.uuid, args.scan)
         if action == "staging":
@@ -775,6 +775,8 @@ def parser():
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
     compare = actions.add_parser("compare-disks", help="compare guest-visible sectors on two stopped managed VDIs")
+    compare.add_argument("--verify-growth", action="store_true",
+                         help="check a larger copy for independent UUID, original data and zero extension")
     compare.add_argument("left", help="first managed disk UUID")
     compare.add_argument("right", help="second managed disk UUID")
     space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")

@@ -138,7 +138,9 @@ Standalone, detached managed and stopped profile clones accept an optional desti
 
 ### Offline disk comparison
 
-Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, validates equal capacities and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.
+Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, requires equal capacities by default and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.
+
+Growth verification requires a strictly larger second image. Treat the first disk as logically extended with zeros for the comparison only. Count changed original sectors and nonzero added sectors separately while preserving contiguous ranges across the boundary. Skip unmapped and explicit zero blocks in the extension. Report successful growth only for distinct disk UUIDs and zero differences. Keep equality false because the capacities differ.
 
 ### Registered machine group checks
 

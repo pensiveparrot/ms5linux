@@ -1265,7 +1265,7 @@ python tools/vdi.py clone build/data.vdi build/larger.vdi --size-mib 128 --dynam
 
 The source stays unchanged. New sectors read as zero. Dynamic disks leave the added space unmapped. Fixed disks require space for the entire new capacity. Omit the option to keep the original size. Shrinking, growing prepared installer targets and capacities above 262144 MiB are refused.
 
-This changes only the virtual disk capacity. Partitions and filesystems retain their original sizes. A GPT backup header remains at its original sector. Use the guest's partitioning tools to relocate it before using the extra space. Keep the specified disk size for ms5linux installation and recovery. The disk comparison command requires equal capacities.
+This changes only the virtual disk capacity. Partitions and filesystems retain their original sizes. A GPT backup header remains at its original sector. Use the guest's partitioning tools to relocate it before using the extra space. Keep the specified disk size for ms5linux installation and recovery. Before editing the copy, [verify the expanded disk](#verify-an-expanded-disk).
 
 ### Compare stopped virtual disks
 
@@ -1278,7 +1278,24 @@ python tools/machine.py compare-disks SOURCE_UUID CLONE_UUID
 
 Read the JSON field `equal` to check guest-visible contents. A successful comparison returns status zero even when differences exist. For a fresh independent clone, expect `equal` to be true and `same_uuid` to be false. Fixed and dynamic allocation, physical block order and explicit zero blocks can differ without changing guest data. Matching UUIDs alone say nothing about content.
 
-`changed_sectors` counts differing 512-byte sectors. The first 16 contiguous ranges appear in logical order, each with a zero-based `first_sector` and a `sector_count`. `range_count` and `omitted_ranges` include differences beyond the display limit. No sector payload is printed. A comparison reads both disks under exclusive locks and rejects invalid containers, pending journal writes and unequal capacities. It never replays a journal or writes to either image.
+`changed_sectors` counts differing 512-byte sectors. The first 16 contiguous ranges appear in logical order, each with a zero-based `first_sector` and a `sector_count`. `range_count` and `omitted_ranges` include differences beyond the display limit. No sector payload is printed. A comparison reads both disks under exclusive locks and rejects invalid containers and pending journal writes. By default it also rejects unequal capacities. It never replays a journal or writes to either image.
+
+### Verify an expanded disk
+
+Put the original first and the larger copy second. Run this check before resizing partitions or writing to the copy. Use paths for standalone disks or managed UUIDs for disks in one registry.
+
+~~~powershell
+python tools/vdi.py compare build/data.vdi build/larger.vdi --verify-growth
+python tools/machine.py compare-disks SOURCE_UUID LARGER_UUID --verify-growth
+~~~
+
+Check `growth_verified` in the JSON result. It is true only when the disk UUIDs differ, the original sectors match and every added sector reads as zero. The command requires a strictly larger second disk, so `equal` is always false in this mode. A completed scan exits successfully even when verification fails.
+
+- `changed_original_sectors` counts differences inside the original capacity.
+- `added_sectors` gives the size of the extension in 512-byte sectors. `nonzero_added_sectors` counts sectors containing any nonzero byte there.
+- `changed_sectors` sums both kinds of differences. A single reported range can cross the original end of disk.
+
+The check compares current contents and identifiers. It cannot establish which tool created the copy.
 
 ### Journaled sector writes
 

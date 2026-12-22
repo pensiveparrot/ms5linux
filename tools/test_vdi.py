@@ -227,6 +227,48 @@ class Disks(unittest.TestCase):
             self.assertEqual(image.read(stream, 1), b"\x01"*BLOCK)
             self.assertEqual(image.read(stream, 2), ZERO)
 
+    def test_compare_growth_and_cli(self):
+        create(self.source, 2)
+        write_sector(self.source, 4095, b"a"*512)
+        clone(self.source, self.target, True, size_mib=4)
+        with self.assertRaisesRegex(ValueError, "equal virtual"):
+            compare(self.source, self.target)
+        with self.assertRaisesRegex(ValueError, "larger second"):
+            compare(self.target, self.source, verify_growth=True)
+        command = [sys.executable, Path(__file__).with_name("vdi.py"),
+                   "compare", self.source, self.target, "--verify-growth"]
+        report = json.loads(subprocess.check_output(command))
+        self.assertTrue(report["growth_verified"])
+        self.assertFalse(report["equal"])
+        self.assertEqual(report["added_sectors"], 4096)
+        self.assertEqual(report["changed_sectors"], 0)
+        for sector in (4095, 4096, 8191):
+            write_sector(self.target, sector, b"b"*512)
+        before = [p.read_bytes() for p in (self.source, self.target)]
+        report = json.loads(subprocess.check_output(command))
+        self.assertFalse(report["growth_verified"])
+        self.assertEqual(report["changed_original_sectors"], 1)
+        self.assertEqual(report["nonzero_added_sectors"], 2)
+        self.assertEqual(report["changed_sectors"], 3)
+        self.assertEqual(report["ranges"], [dict(first_sector=4095, sector_count=2),
+                                            dict(first_sector=8191, sector_count=1)])
+        self.assertEqual(before, [p.read_bytes() for p in (self.source, self.target)])
+
+    def test_compare_growth_sparse_limit_and_identity(self):
+        source = create(self.source, 1)
+        create(self.target, MAX_BLOCKS)
+        with patch("vdi.Image.read", side_effect=AssertionError("read a hole")):
+            report = compare(self.source, self.target, verify_growth=True)
+        self.assertTrue(report["growth_verified"])
+        self.assertEqual(report["added_sectors"], (MAX_BLOCKS-1)*2048)
+        with self.target.open("r+b") as stream:
+            stream.seek(392)
+            stream.write(source.disk_id.bytes_le)
+        report = compare(self.source, self.target, verify_growth=True)
+        self.assertTrue(report["same_uuid"])
+        self.assertEqual(report["changed_sectors"], 0)
+        self.assertFalse(report["growth_verified"])
+
     def test_compare_logical_sectors_and_cli(self):
         create(self.source, 3)
         create(self.target, 3, True)

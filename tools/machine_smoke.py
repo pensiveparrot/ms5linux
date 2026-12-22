@@ -203,6 +203,10 @@ def grown_clones():
         fixed = manager("clone-disk", "--disk", source, "--size-mib", "4", "--format", "fixed")
         manager("create", "Base", "--disk-id", fixed["uuid"], "--cpus", "1", "--ram-mib", "512")
         manager("clone-profile", "Base", "Larger", "--format", "dynamic", "--size-mib", "6")
+        larger = manager("check", "Larger")["machine"]["disk"]
+        report = manager("compare-disks", fixed["uuid"], larger["uuid"], "--verify-growth")
+        if not report["growth_verified"] or report["added_sectors"] != 4096:
+            raise RuntimeError("managed growth verification failed after restart")
         for name, size in (("Base", 4), ("Larger", 6)):
             disk = manager("check", name)["machine"]["disk"]
             path = Path(disk["path"])

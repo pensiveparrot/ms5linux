@@ -544,11 +544,33 @@ class Profiles(unittest.TestCase):
             self.assertEqual(info["growth_shortfall_bytes"], 0)
             self.assertEqual(info["clone_shortfall_bytes"], 0)
 
+    def test_compare_managed_growth(self):
+        a = self.call("create-disk", "--size-mib", 2)
+        b = self.call("clone-disk", "--disk-id", a["uuid"], "--size-mib", 4)
+        args = ("compare-disks", a["uuid"], b["uuid"])
+        with self.assertRaisesRegex(ValueError, "equal virtual"):
+            self.call(*args)
+        action = (*args, "--verify-growth")
+        self.assertTrue(self.call(*action)["growth_verified"])
+        path = Path(b["path"])
+        vdi.write_sector(path, 8191, b"x"*512)
+        report = self.call(*action)
+        self.assertFalse(report["growth_verified"])
+        self.assertEqual(report["nonzero_added_sectors"], 1)
+        self.assertEqual(report["changed_original_sectors"], 0)
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*action)
+        interrupt_write(path, 1)
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call(*action)
+
     def test_compare_managed_disks(self):
         a = self.call("create-disk", "--size-mib", 3)
         b = self.call("clone-disk", "--disk-id", a["uuid"], "--format", "fixed")
         action = ("compare-disks", a["uuid"], b["uuid"])
         self.assertTrue(self.call(*action)["equal"])
+        with self.assertRaisesRegex(ValueError, "larger second"):
+            self.call(*action, "--verify-growth")
         with self.assertRaisesRegex(ValueError, "distinct"):
             self.call("compare-disks", a["uuid"], a["uuid"])
         with self.assertRaisesRegex(ValueError, "manager-owned"):
