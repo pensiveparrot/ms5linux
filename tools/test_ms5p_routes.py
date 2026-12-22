@@ -182,7 +182,7 @@ class Contacts(unittest.TestCase):
     def test_v5_migration_preserves_retry_and_offline(self):
         self.a.next_outgoing("D")
         self.a.set_offline(True)
-        self.a.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        self.a.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                                 ALTER TABLE owner DROP COLUMN ceiling;
                                 PRAGMA user_version=5;""")
         self.a.close()

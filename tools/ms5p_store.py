@@ -8,6 +8,7 @@ from time import monotonic_ns
 
 from ms5p import HEADER, Frame, check_length, decode
 
+SCHEMA_VERSION = 8
 SECOND = 1_000_000_000
 MAX_FRAME = HEADER.size + 1024
 FRAGMENT_INTERVAL = SECOND // 16
@@ -54,9 +55,9 @@ def handle(value):
 
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 7:
+    if version == SCHEMA_VERSION:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6):
+    if version not in range(SCHEMA_VERSION):
         raise ValueError("unsupported custody database version")
     if version < 3:
         migrate_frames(db, version)
@@ -68,9 +69,14 @@ def migrate(db):
     if version < 6:
         db.execute("ALTER TABLE owner ADD COLUMN spent INTEGER NOT NULL DEFAULT 0")
         db.execute(f"ALTER TABLE owner ADD COLUMN ceiling INTEGER NOT NULL DEFAULT {MAX_ROUTE_COST}")
-    db.execute("""CREATE TABLE bandwidth (rate INTEGER NOT NULL, credit INTEGER NOT NULL,
-                tick INTEGER NOT NULL)""")
-    db.execute("PRAGMA user_version=7")
+    if version < 7:
+        db.execute("""CREATE TABLE bandwidth (rate INTEGER NOT NULL, credit INTEGER NOT NULL,
+                    tick INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE confirmations (
+        origin TEXT, mid BLOB, issuer TEXT NOT NULL, kind TEXT NOT NULL, tick INTEGER,
+        PRIMARY KEY (origin, mid),
+        FOREIGN KEY (origin, mid) REFERENCES messages(origin, mid) ON DELETE CASCADE)""")
+    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 def migrate_retired(db):
@@ -152,6 +158,7 @@ class Store:
                     # Elapsed time is unknown. Restart the hold for retained IDs.
                     db.execute("UPDATE retired SET tick=?", (now,))
                     db.execute("DELETE FROM admission")
+                    db.execute("UPDATE confirmations SET tick=NULL")
                     db.execute("UPDATE bandwidth SET tick=?", (now,))
                     db.execute("UPDATE messages SET state='expired' WHERE state IN ('partial','queued','relayed')")
                     db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, now))
@@ -414,7 +421,7 @@ class Store:
         """Apply an already verified event. Only a destination receipt proves delivery."""
         handle(notice.issuer)
         with self.transaction() as db:
-            self._tick()
+            now = self._tick()
             if self._offline():
                 raise ValueError("node offline")
             row = self._find(notice.origin, notice.message_id)
@@ -429,6 +436,16 @@ class Store:
             if row["state"] in ("queued", "relayed"):
                 db.execute("UPDATE messages SET state=? WHERE origin=? AND mid=?",
                            (state, notice.origin, notice.message_id))
+                db.execute("""INSERT INTO confirmations VALUES (?,?,?,?,?)
+                    ON CONFLICT(origin,mid) DO UPDATE SET issuer=excluded.issuer,
+                    kind=excluded.kind, tick=excluded.tick""",
+                           (notice.origin, notice.message_id, notice.issuer, notice.kind, now))
+
+    def delivery_report(self):
+        """Refresh expiry and report custody metadata without reserving any frame."""
+        with self.transaction() as db:
+            self._tick()
+            return delivery_snapshot(db)
 
     def status(self, origin, mid):
         with self.transaction():
@@ -470,3 +487,54 @@ class Store:
                     raise ValueError("incomplete inbox record")
                 result.append(Message(row["origin"], self.node, parts[0], parts[1:]))
             return result
+
+
+def delivery_snapshot(db):
+    """Read one consistent snapshot at the store's last committed monotonic tick."""
+    owner = db.execute("SELECT node,epoch,tick,offline FROM owner").fetchone()
+    if owner is None:
+        raise ValueError("missing custody store owner")
+    node, epoch, now, offline = owner
+    messages = []
+    for origin, mid, destination, state, expires, parts, received, issuer, kind, tick in db.execute("""
+            SELECT m.origin, m.mid, destination, state, expires, parts,
+                   (SELECT count(*) FROM frames f WHERE f.origin=m.origin AND f.mid=m.mid),
+                   c.issuer, c.kind, c.tick
+            FROM messages m LEFT JOIN confirmations c USING(origin, mid)
+            ORDER BY m.rowid"""):
+        remaining = None
+        if state in ("partial", "queued", "relayed"):
+            remaining = max(0, expires-now)
+        elif state == "expired":
+            remaining = 0
+        notice = None
+        if issuer is not None:
+            notice = dict(issuer=issuer, kind=kind, age_ns=None if tick is None else now-tick)
+        messages.append(dict(origin=origin, destination=destination, message_id=mid.hex(),
+                             state=state, remaining_ns=remaining, received_parts=received,
+                             total_parts=parts, last_notice=notice))
+    return dict(node=node, epoch=epoch, as_of_ns=now, offline=bool(offline), messages=messages)
+
+
+def inspect_store(path):
+    """Inspect an existing simulator database without changing its clock or migrating it."""
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        db.execute("BEGIN")
+        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            raise ValueError("open the custody store in the simulator to migrate it first")
+        return delivery_snapshot(db)
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    cli = argparse.ArgumentParser(description="Read MS5P delivery status at the last saved simulator tick")
+    cli.add_argument("database", type=Path)
+    try:
+        print(json.dumps(inspect_store(cli.parse_args().database), indent=2))
+    except (OSError, sqlite3.Error, ValueError) as error:
+        cli.error(str(error))

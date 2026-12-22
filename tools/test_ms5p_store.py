@@ -1,5 +1,6 @@
 """R05 offline custody drills. All identities, protected bytes and notices are synthetic."""
 from dataclasses import replace
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -32,6 +33,101 @@ class Custody(unittest.TestCase):
         store = Store(self.root/name, name, epoch, clock=lambda: self.now, **options)
         self.addCleanup(store.close)
         return store
+
+    def test_delivery_report_restart_receipt_and_forget(self):
+        a, b, c = self.node("A"), self.node("B", relay=True), self.node("C")
+        a.accept(DATA)
+        queued = a.delivery_report()["messages"][0]
+        self.assertEqual(queued["remaining_ns"], 60*SECOND)
+        self.assertIsNone(queued["last_notice"])
+        self.assertEqual(a.pending(), [("A", MID)])
+        self.now = SECOND
+        custody = b.accept(a.outgoing("A", MID))
+        a.acknowledge(custody)
+        a.close()
+        self.now = 3*SECOND
+        a = self.node("A")
+        relayed = a.delivery_report()["messages"][0]
+        self.assertEqual(relayed["state"], "relayed")
+        self.assertEqual(relayed["remaining_ns"], 57*SECOND)
+        self.assertEqual(relayed["last_notice"], dict(kind="custody", issuer="B", age_ns=2*SECOND))
+        receipt = c.accept(b.outgoing("A", MID))
+        a.acknowledge(receipt)
+        self.now += 10
+        a.acknowledge(custody)
+        a.acknowledge(receipt)
+        delivered = a.delivery_report()["messages"][0]
+        self.assertEqual(delivered["state"], "delivered")
+        self.assertIsNone(delivered["remaining_ns"])
+        self.assertEqual(delivered["last_notice"], dict(kind="receipt", issuer="C", age_ns=10))
+        self.now = 0
+        a = self.node("A", "boot2")
+        self.assertIsNone(a.delivery_report()["messages"][0]["last_notice"]["age_ns"])
+        self.assertTrue(a.forget("A", MID))
+        self.assertEqual(a.delivery_report()["messages"], [])
+        self.assertEqual(a.db.execute("SELECT count(*) FROM confirmations").fetchone()[0], 0)
+
+    def test_delivery_report_read_only_cli(self):
+        a = self.node("A")
+        a.accept(fragment(2, payload=b"private payload"))
+        a.set_offline(True)
+        self.now = 5*SECOND
+        report = a.delivery_report()
+        self.assertTrue(report["offline"])
+        self.assertEqual(report["messages"], [dict(origin="A", destination="C", message_id=MID.hex(),
+            state="partial", received_parts=1, total_parts=3, remaining_ns=55*SECOND, last_notice=None)])
+        self.now = 60*SECOND
+        path = self.root/"A"
+        before = path.read_bytes()
+        command = [sys.executable, Path(__file__).with_name("ms5p_store.py")]
+        self.assertEqual(json.loads(subprocess.check_output([*command, path])), report)
+        self.assertEqual(path.read_bytes(), before)
+        missing = self.root/"missing"
+        self.assertNotEqual(subprocess.run([*command, missing], capture_output=True).returncode, 0)
+        self.assertFalse(missing.exists())
+        expired = a.delivery_report()["messages"][0]
+        self.assertEqual((expired["state"], expired["remaining_ns"]), ("expired", 0))
+
+    def test_delivery_report_hides_uncommitted_changes(self):
+        from ms5p_store import inspect_store
+        a = self.node("A")
+        a.accept(DATA)
+        before = a.delivery_report()
+        with a.transaction() as db:
+            db.execute("UPDATE messages SET state='relayed'")
+            db.execute("INSERT INTO confirmations VALUES (?,?,?,?,?)",
+                       ("A", MID, "B", "custody", self.now))
+            self.assertEqual(inspect_store(self.root/"A"), before)
+        after = inspect_store(self.root/"A")["messages"][0]
+        self.assertEqual(after["state"], "relayed")
+        self.assertEqual(after["last_notice"]["issuer"], "B")
+
+    def test_delivery_report_rollback(self):
+        a = self.node("A")
+        a.accept(DATA)
+        a.db.execute("""CREATE TRIGGER refuse BEFORE INSERT ON confirmations
+                        BEGIN SELECT RAISE(ABORT, 'no space'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "no space"):
+            a.acknowledge(Notice("A", "C", MID, "B", "custody"))
+        a.close()
+        record = self.node("A").delivery_report()["messages"][0]
+        self.assertEqual(record["state"], "queued")
+        self.assertIsNone(record["last_notice"])
+
+    def test_v7_migration_preserves_state_without_inventing_notice(self):
+        a = self.node("A")
+        a.accept(DATA)
+        a.acknowledge(Notice("A", "C", MID, "B", "custody"))
+        a.db.executescript("DROP TABLE confirmations; PRAGMA user_version=7;")
+        a.close()
+        self.now = 5*SECOND
+        a = self.node("A")
+        record = a.delivery_report()["messages"][0]
+        self.assertEqual(record["state"], "relayed")
+        self.assertEqual(record["remaining_ns"], 55*SECOND)
+        self.assertIsNone(record["last_notice"])
+        a.acknowledge(Notice("A", "C", MID, "C", "receipt"))
+        self.assertEqual(a.delivery_report()["messages"][0]["last_notice"]["issuer"], "C")
 
     def test_bandwidth_refill_restart_and_epoch(self):
         a = self.node("A")
@@ -77,7 +173,7 @@ class Custody(unittest.TestCase):
         a = self.node("A")
         a.set_route_budget(9)
         a.accept(DATA)
-        a.db.executescript("DROP TABLE bandwidth; PRAGMA user_version=6;")
+        a.db.executescript("DROP TABLE confirmations; DROP TABLE bandwidth; PRAGMA user_version=6;")
         a.close()
         a = self.node("A")
         self.assertIsNone(a.bandwidth())
@@ -558,7 +654,7 @@ class Custody(unittest.TestCase):
     def test_v4_migration_preserves_rate_and_inbox(self):
         c = self.node("C")
         c.accept(DATA)
-        c.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             PRAGMA user_version=4;""")
@@ -574,7 +670,7 @@ class Custody(unittest.TestCase):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             DROP TABLE admission; PRAGMA user_version=3;""")
@@ -630,13 +726,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=8")
+        b.db.execute("PRAGMA user_version=9")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")
