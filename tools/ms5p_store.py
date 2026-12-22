@@ -1,4 +1,4 @@
-"""Offline MS5P custody model for synthetic, single-frame DATA. No network or authentication."""
+"""Offline MS5P custody model for synthetic DATA. No network or authentication."""
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -6,7 +6,7 @@ from random import randint
 import sqlite3
 from time import monotonic_ns
 
-from ms5p import HEADER, Frame, check_length, decode
+from ms5p import Frame, check_length, decode
 
 SECOND = 1_000_000_000
 
@@ -16,6 +16,11 @@ class Message:
     origin: str
     destination: str
     frame: Frame
+    rest: tuple[Frame, ...] = ()
+
+    @property
+    def payload(self):
+        return b"".join(part.payload for part in (self.frame, *self.rest))
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,46 @@ def handle(value):
     if not isinstance(value, str) or not value.isascii() or not value.isalnum() or len(value) > 64:
         raise ValueError("expected a short local identity handle")
     return value
+
+
+def migrate(db):
+    """Separate scheduling of fragments from whole-message custody, preserving v1/v2 rows."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 3:
+        return
+    if version not in (0, 1, 2):
+        raise ValueError("unsupported custody database version")
+    if version == 0:
+        db.execute("CREATE TABLE owner (node TEXT PRIMARY KEY, epoch TEXT, tick INTEGER)")
+    else:
+        db.execute("DROP TRIGGER IF EXISTS clear_rotation")
+        db.execute("ALTER TABLE messages RENAME TO legacy")
+    if version < 2:
+        db.execute("ALTER TABLE owner ADD COLUMN offline INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE TABLE rotation (destination TEXT PRIMARY KEY, priority INTEGER NOT NULL)")
+    db.execute("""CREATE TABLE messages (
+        origin TEXT, mid BLOB, destination TEXT, expires INTEGER, state TEXT,
+        priority INTEGER, parts INTEGER, largest INTEGER, PRIMARY KEY (origin, mid))""")
+    db.execute("""CREATE TABLE frames (
+        origin TEXT, mid BLOB, idx INTEGER, data BLOB, attempts INTEGER, retry_at INTEGER,
+        PRIMARY KEY (origin, mid, idx),
+        FOREIGN KEY (origin, mid) REFERENCES messages(origin, mid) ON DELETE CASCADE)""")
+    db.execute("""CREATE TRIGGER clear_rotation AFTER DELETE ON messages
+        WHEN NOT EXISTS (SELECT 1 FROM messages WHERE destination=OLD.destination)
+        BEGIN DELETE FROM rotation WHERE destination=OLD.destination; END""")
+    if version:
+        for row in db.execute("SELECT * FROM legacy ORDER BY rowid"):
+            frame = decode(row["data"])
+            if frame.kind != 4 or frame.count != 1 or frame.message_id != row["mid"]:
+                raise ValueError("invalid legacy DATA record")
+            db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,1,?)",
+                       (row["origin"], row["mid"], row["destination"], row["expires"],
+                        row["state"], frame.priority, len(frame.payload)))
+            db.execute("INSERT INTO frames VALUES (?,?,0,?,?,?)",
+                       (row["origin"], row["mid"], row["data"],
+                        row["attempts"] if version == 2 else 0, row["retry_at"] if version == 2 else 0))
+        db.execute("DROP TABLE legacy")
+    db.execute("PRAGMA user_version=3")
 
 
 class Store:
@@ -52,32 +97,17 @@ class Store:
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("PRAGMA journal_mode=DELETE")
+            self.db.execute("PRAGMA foreign_keys=ON")
             with self.transaction() as db:
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2):
-                    raise ValueError("unsupported custody database version")
-                db.execute("CREATE TABLE IF NOT EXISTS owner (node TEXT PRIMARY KEY, epoch TEXT, tick INTEGER)")
-                db.execute("""CREATE TABLE IF NOT EXISTS messages (
-                    origin TEXT, mid BLOB, destination TEXT, data BLOB, expires INTEGER,
-                    state TEXT, PRIMARY KEY (origin, mid))""")
+                migrate(db)
                 owner = db.execute("SELECT * FROM owner").fetchone()
                 if owner is None:
                     db.execute("INSERT INTO owner(node,epoch,tick) VALUES (?,?,?)", (node, epoch, self.clock()))
                 elif owner["node"] != node:
                     raise ValueError("store belongs to another node")
                 elif owner["epoch"] != epoch:
-                    db.execute("UPDATE messages SET state='expired' WHERE state IN ('queued','relayed')")
+                    db.execute("UPDATE messages SET state='expired' WHERE state IN ('partial','queued','relayed')")
                     db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, self.clock()))
-                if version < 2:
-                    db.execute("ALTER TABLE owner ADD COLUMN offline INTEGER NOT NULL DEFAULT 0")
-                    db.execute("""CREATE TABLE rotation (
-                        destination TEXT PRIMARY KEY, priority INTEGER NOT NULL)""")
-                    db.execute("""CREATE TRIGGER clear_rotation AFTER DELETE ON messages
-                        WHEN NOT EXISTS (SELECT 1 FROM messages WHERE destination=OLD.destination)
-                        BEGIN DELETE FROM rotation WHERE destination=OLD.destination; END""")
-                    db.execute("ALTER TABLE messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
-                    db.execute("ALTER TABLE messages ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
-                    db.execute("PRAGMA user_version=2")
         except BaseException:
             self.db.close()
             raise
@@ -98,7 +128,7 @@ class Store:
             raise ValueError("uncertain clock continuity, reopen with a fresh epoch")
         self.db.execute("UPDATE owner SET tick=?", (now,))
         self.db.execute("""UPDATE messages SET state='expired'
-            WHERE state IN ('queued','relayed') AND expires <= ?""", (now,))
+            WHERE state IN ('partial','queued','relayed') AND expires <= ?""", (now,))
         return now
 
     def _find(self, origin, mid):
@@ -126,8 +156,8 @@ class Store:
     def accept(self, message):
         """Queue locally or simulate verified receipt by a relay or destination."""
         origin, destination, frame = handle(message.origin), handle(message.destination), message.frame
-        if origin == destination or frame.kind != 4 or frame.count != 1:
-            raise ValueError("expected a single DATA frame between different nodes")
+        if origin == destination or frame.kind != 4 or message.rest:
+            raise ValueError("submit one DATA fragment between different nodes")
         raw = frame.encode()
         if self.node != destination:
             if not frame.hops:
@@ -138,54 +168,81 @@ class Store:
             now = self._tick()
             if origin != self.node and self._offline():
                 raise ValueError("node offline")
-            old = self._find(origin, frame.message_id)
+            key = origin, frame.message_id
+            old = self._find(*key)
             if old:
-                prior = decode(old["data"])
-                if (old["destination"] != destination or prior.payload != frame.payload
-                        or prior.priority != frame.priority):
+                if (old["destination"] != destination or old["parts"] != frame.count
+                        or old["priority"] != frame.priority):
                     raise ValueError("conflicting message ID")
-                return self._notice(old)
-            db.execute("DELETE FROM messages WHERE state='expired'")
-            total, used, local = db.execute("""SELECT count(*), count(*) FILTER (WHERE origin=?),
-                count(*) FILTER (WHERE origin=?) FROM messages""", (origin, self.node)).fetchone()
-            # Reserve one slot for a locally originated message.
-            reserve = int(origin != self.node and local == 0)
-            if total >= self.capacity - reserve or used >= self.per_origin:
-                raise ValueError("custody quota exhausted")
+                prior = db.execute("SELECT data FROM frames WHERE origin=? AND mid=? AND idx=?",
+                                   (*key, frame.index)).fetchone()
+                if prior:
+                    if decode(prior["data"]).payload != frame.payload:
+                        raise ValueError("conflicting fragment payload")
+                    return self._notice(old)
+                if old["state"] != "partial":
+                    return None
+                db.execute("""UPDATE messages SET expires=min(expires,?), largest=max(largest,?)
+                              WHERE origin=? AND mid=?""",
+                           (now + frame.lifetime*SECOND, len(frame.payload), *key))
+            else:
+                self._admit(origin)
+                db.execute("INSERT INTO messages VALUES (?,?,?,?,'partial',?,?,?)",
+                           (*key, destination, now + frame.lifetime*SECOND, frame.priority,
+                            frame.count, len(frame.payload)))
+            db.execute("INSERT INTO frames VALUES (?,?,?,?,0,?)", (*key, frame.index, raw, now))
+            received = db.execute("SELECT count(*) FROM frames WHERE origin=? AND mid=?", key).fetchone()[0]
+            if received != frame.count:
+                return None
             state = "inbox" if self.node == destination else "queued"
-            db.execute("""INSERT INTO messages(origin,mid,destination,data,expires,state,retry_at)
-                          VALUES (?,?,?,?,?,?,?)""",
-                       (origin, frame.message_id, destination, raw, now + frame.lifetime*SECOND, state, now))
-            return self._notice(self._find(origin, frame.message_id))
+            db.execute("UPDATE messages SET state=? WHERE origin=? AND mid=?", (state, *key))
+            return self._notice(self._find(*key))
 
-    def _due(self, now, destination=None, limit=1024):
-        if self._offline():
-            return ()
-        return self.db.execute("""SELECT * FROM messages
-            WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
-              AND (origin=? OR ?) AND (? IS NULL OR destination=?) AND length(data)<=?
-            ORDER BY retry_at, rowid""",
-            (now + SECOND, now, self.node, self.relay, destination, destination, HEADER.size + limit))
+    def _admit(self, origin):
+        self.db.execute("DELETE FROM messages WHERE state='expired'")
+        total, used, local = self.db.execute("""SELECT count(*), count(*) FILTER (WHERE origin=?),
+            count(*) FILTER (WHERE origin=?) FROM messages""", (origin, self.node)).fetchone()
+        reserve = int(origin != self.node and local == 0)
+        if total >= self.capacity - reserve or used >= self.per_origin:
+            raise ValueError("custody quota exhausted")
 
-    def pending(self):
-        """List currently eligible retry keys without reserving a transmission."""
-        with self.transaction():
-            return [(row["origin"], row["mid"]) for row in self._due(self._tick())]
-
-    def queue_status(self):
-        """Count pending frames including delayed retries, even while offline."""
+    def missing(self, origin, mid):
+        """Return absent indices for a live partial message, in ascending order."""
         with self.transaction() as db:
             self._tick()
-            count, size = db.execute("""SELECT count(*), coalesce(sum(length(data)),0)
-                FROM messages WHERE state IN ('queued','relayed')""").fetchone()
+            row = self._find(origin, mid)
+            if not row or row["state"] != "partial":
+                return []
+            got = {r[0] for r in db.execute("SELECT idx FROM frames WHERE origin=? AND mid=?", (origin, mid))}
+            return [i for i in range(row["parts"]) if i not in got]
+
+    def pending(self):
+        """List eligible message keys once, even when several fragments are due."""
+        with self.transaction() as db:
+            now = self._tick()
+            if self._offline():
+                return []
+            return [(r["origin"], r["mid"]) for r in db.execute("""
+                SELECT origin, mid FROM messages m JOIN frames f USING(origin,mid)
+                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
+                  AND (origin=? OR ?) GROUP BY origin, mid ORDER BY min(retry_at), m.rowid""",
+                (now + SECOND, now, self.node, self.relay))]
+
+    def queue_status(self):
+        """Count queued messages and bytes across all their frames."""
+        with self.transaction() as db:
+            self._tick()
+            count, size = db.execute("""SELECT count(*), coalesce(sum(bytes),0) FROM (
+                SELECT sum(length(data)) AS bytes FROM messages JOIN frames USING(origin,mid)
+                WHERE state IN ('queued','relayed') GROUP BY origin,mid)""").fetchone()
             return dict(offline=self._offline(), pending=count, frame_bytes=size)
 
     def _reserve(self, row, frame, now):
         # Equal jitter over the upper half of a doubling window, capped at five minutes.
         window = min(300, 1 << min(row["attempts"], 9)) * SECOND
         deadline = now + randint(window // 2, window)
-        self.db.execute("""UPDATE messages SET attempts=attempts+1, retry_at=?
-                           WHERE origin=? AND mid=?""", (deadline, row["origin"], row["mid"]))
+        self.db.execute("""UPDATE frames SET attempts=attempts+1, retry_at=?
+                           WHERE origin=? AND mid=? AND idx=?""", (deadline, row["origin"], row["mid"], frame.index))
         self.db.execute("INSERT OR REPLACE INTO rotation VALUES (?,?)", (row["destination"], frame.priority))
         remaining = (row["expires"] - now) // SECOND
         return Message(row["origin"], row["destination"],
@@ -199,22 +256,28 @@ class Store:
             now = self._tick()
             cursor = db.execute("SELECT priority FROM rotation WHERE destination=?", (destination,)).fetchone()
             last = cursor[0] if cursor else -1
-            candidates = ((row, decode(row["data"], limit)) for row in self._due(now, destination, limit))
-            # min keeps the first (oldest deadline) on ties within a class.
-            chosen = min(candidates, key=lambda pair: (pair[1].priority - last - 1) % 256, default=None)
-            return self._reserve(*chosen, now) if chosen else None
+            if self._offline():
+                return None
+            row = db.execute("""SELECT * FROM messages m JOIN frames f USING(origin,mid)
+                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
+                  AND (origin=? OR ?) AND destination=? AND largest<=?
+                ORDER BY (priority - ? + 255) % 256, retry_at, m.rowid, idx LIMIT 1""",
+                (now + SECOND, now, self.node, self.relay, destination, limit, last)).fetchone()
+            return self._reserve(row, decode(row["data"], limit), now) if row else None
 
-    def outgoing(self, origin, mid, limit=1024):
-        """Retry from the stored copy. Never refresh lifetime or spend a hop twice."""
-        with self.transaction():
+    def outgoing(self, origin, mid, limit=1024, *, index=None):
+        """Reserve one eligible fragment, optionally selected from a peer's missing indices."""
+        with self.transaction() as db:
             now = self._tick()
-            row = self._find(origin, mid)
-            if not row or row["state"] not in ("queued", "relayed") or self._offline():
+            if self._offline() or (origin != self.node and not self.relay):
                 return None
-            if row["retry_at"] > now or row["expires"] < now + SECOND:
+            row = db.execute("""SELECT * FROM messages JOIN frames USING(origin,mid)
+                WHERE origin=? AND mid=? AND state IN ('queued','relayed')
+                  AND expires >= ? AND retry_at <= ? AND (? IS NULL OR idx=?)
+                ORDER BY retry_at, idx LIMIT 1""", (origin, mid, now + SECOND, now, index, index)).fetchone()
+            if not row:
                 return None
-            if origin != self.node and not self.relay:
-                return None
+            check_length(row["largest"], limit)
             return self._reserve(row, decode(row["data"], limit), now)
 
     def acknowledge(self, notice):
@@ -257,7 +320,7 @@ class Store:
         with self.transaction() as db:
             self._tick()
             return bool(db.execute("""UPDATE messages SET state='cancelled'
-                WHERE origin=? AND mid=? AND state IN ('queued','relayed')""",
+                WHERE origin=? AND mid=? AND state IN ('partial','queued','relayed')""",
                                    (self.node, mid)).rowcount)
 
     def forget(self, origin, mid):
@@ -268,5 +331,12 @@ class Store:
                 AND state IN ('inbox','delivered','expired','cancelled')""", (origin, mid)).rowcount)
 
     def inbox(self):
-        return [Message(row["origin"], self.node, decode(row["data"])) for row in
-                self.db.execute("SELECT * FROM messages WHERE state='inbox' ORDER BY rowid")]
+        with self.transaction() as db:
+            result = []
+            for row in db.execute("SELECT * FROM messages WHERE state='inbox' ORDER BY rowid"):
+                parts = tuple(decode(r[0]) for r in db.execute(
+                    "SELECT data FROM frames WHERE origin=? AND mid=? ORDER BY idx", (row["origin"], row["mid"])))
+                if len(parts) != row["parts"]:
+                    raise ValueError("incomplete inbox record")
+                result.append(Message(row["origin"], self.node, parts[0], parts[1:]))
+            return result

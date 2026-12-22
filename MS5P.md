@@ -1,6 +1,6 @@
 # MS5P • peer networking during outages
 
-Protocol design draft 0.1. Experimental. Rust and Python framing prototypes share test vectors. A host-only simulation exercises durable single-frame custody. Guest sockets, authenticated transport, persistent guest custody and network interoperability remain open.
+Protocol design draft 0.1. Experimental. Rust and Python framing prototypes share test vectors. A host-only simulation exercises durable custody of fragmented messages. Guest sockets, authenticated transport, persistent guest custody and network interoperability remain open.
 
 ## Service model
 
@@ -81,22 +81,30 @@ These synthetic byte strings test framing only. The payloads have no cryptograph
 
 Run `python tools/test_ms5p_store.py -v` from the repository root for the [R05 outage drill](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link). The [host model](tools/ms5p_store.py) uses a separate temporary SQLite database for each simulated node through Python's standard library. The tests exchange synthetic messages in memory. They open no network connections. SQLite stays on the development host.
 
-The model accepts one DATA frame per message with up to 1024 opaque payload bytes. The harness supplies trusted origin, destination and notice issuer handles. Notices are test events with no wire representation. The model performs no authentication, encryption or key management. Use synthetic data only.
+The model accepts up to 256 DATA frames per message with up to 1024 opaque payload bytes each. The harness supplies trusted origin, destination and notice issuer handles. Notices are test events with no wire representation. The model performs no authentication, encryption or key management. Use synthetic data only.
 
 - A local enqueue returns after commit. A relay accepts custody only with explicit relay consent. Each store uses an immediate transaction and full synchronization before returning a custody notice or receipt.
 - Pending keys survive a process restart. A retry subtracts elapsed monotonic time rounded up to seconds and spends one hop from the stored copy. A duplicate cannot reset the deadline. The harness supplies a clock epoch shared across processes on the same boot. Change it whenever continuity is uncertain. Reopening with a different epoch expires pending traffic. Backward time within an epoch blocks forwarding.
 - The inbox key is the origin and 16-byte message ID. Matching retries return the same receipt. Conflicting destinations, priorities or payloads fail. A custody notice advances the sender to `relayed`. Only a matching simulated recipient receipt advances it to `delivered`. A relay can return the committed receipt after reconnection.
-- Default limits are 256 records per node and 64 per origin. One slot is reserved for local traffic. Expired rows are reclaimed on admission. A full queue rejects new traffic without acknowledging custody. Cancellation stops local retries. Explicit deletion of a terminal record also discards its duplicate history. This model offers no replay protection after reclamation.
+- Default limits are 256 messages per node and 64 per origin, including incomplete sets. Each message can occupy up to 256 KiB of payload plus headers and database overhead. One slot is reserved for local traffic. Expired rows are reclaimed on admission. A full queue rejects new traffic without acknowledging custody. Cancellation stops local retries. Explicit deletion of a terminal record also discards its duplicate history. This model offers no replay protection after reclamation.
+
+### Resuming a fragmented message
+
+Submit one frame at a time with `accept(message)`. An incomplete set has state `partial`. The store commits each index separately so the harness can reopen the database and ask `missing(origin, mid)` for the absent indices. This is a local query. No missing-index wire format is defined. The harness can request a specific retry from the sender with `outgoing(origin, mid, limit, index=i)`. The normal retry deadline still applies.
+
+The first fragment fixes the origin, message ID, destination, priority and count. Repeating an index with different payload bytes fails. Each new index can shorten the expiry of the whole set. Duplicate retries cannot extend it. Expiry and cancellation prevent late fragments from completing a retained set. Deleting the message also deletes its fragments.
+
+A partial set occupies one quota slot and cannot be forwarded or acknowledged. The transaction storing the final missing index also moves the message to the send queue or inbox. Only then can the model issue a custody notice or recipient receipt. Each inbox entry exposes the complete opaque bytes in index order through `payload`. A retry after a lost receipt returns the same receipt without inserting another inbox entry.
 
 ### Retry scheduling in the host simulation
 
-The harness supplies a reachable destination and the outgoing payload limit. Call `next_outgoing(destination, limit)` to reserve one eligible frame. The scheduler skips oversized messages without charging an attempt. It rotates across available priority bytes in ascending order with wraparound, separately for each destination. Within a class, the oldest eligible deadline goes first, then insertion order. This is a test policy pending the final priority definitions.
+The harness supplies a reachable destination and the outgoing payload limit. Call `next_outgoing(destination, limit)` to reserve one eligible frame. The scheduler skips the entire message if any fragment exceeds the outgoing payload limit. It charges no attempt in that case. Each fragment has its own retry deadline. It rotates across available priority bytes in ascending order with wraparound, separately for each destination. Within a class, the oldest eligible deadline goes first, then insertion order. This is a test policy pending the final priority definitions.
 
-Both scheduled and explicitly selected transmissions commit a retry deadline before returning bytes. The first delay is uniformly sampled between 0.5 and 1 second. Each subsequent window doubles up to a maximum window of 150 to 300 seconds. A crash after reservation can delay an unsent frame until its deadline. A failed transaction leaves the frame eligible. These reservations imply neither transmission nor delivery. Restarting a process in the same clock epoch preserves deadlines, attempt counts and the priority rotation. The database migrates version 1 records to version 2 in a transaction. Existing pending messages start eligible, subject to their original expiry.
+Both scheduled and explicitly selected transmissions commit a retry deadline before returning bytes. The first delay is uniformly sampled between 0.5 and 1 second. Each subsequent window doubles up to a maximum window of 150 to 300 seconds. A crash after reservation can delay an unsent frame until its deadline. A failed transaction leaves the frame eligible. These reservations imply neither transmission nor delivery. Restarting a process in the same clock epoch preserves deadlines, attempt counts and the priority rotation. The store migrates version 1 and 2 databases to version 3 in one transaction. Each legacy message becomes a single fragment. Version 1 messages retain their expiry. Version 2 additionally preserves retry deadlines, attempt counts, offline mode and priority rotation.
 
-`set_offline(True)` persists across connections and restarts. It stops new outgoing reservations, remote admission and notice exchange. It cannot retract bytes already handed to a caller. Local queueing, inbox reads, cancellation and expiry continue. `pending()` returns only eligible keys. `queue_status()` counts all queued and relayed records including those waiting for retry, and reports frame bytes including headers but excluding serial prefixes and database overhead.
+`set_offline(True)` persists across connections and restarts. It stops new outgoing reservations, remote admission and notice exchange. It cannot retract bytes already handed to a caller. Local queueing, inbox reads, cancellation and expiry continue. `pending()` returns each eligible message key once. `queue_status()` counts all queued and relayed records including those waiting for retry, and reports frame bytes including headers but excluding serial prefixes and database overhead.
 
-The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, durable fragment sets, physical storage failure and actual modem or cable operation still need qualification.
+The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, automatic missing-index exchange, physical storage failure and actual modem or cable operation still need qualification.
 
 ## Operating limits and verification
 

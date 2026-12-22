@@ -51,7 +51,7 @@ Separate the availability of a local service from the reachability of a remote r
 
 Before interoperability testing, finish the [wire draft](MS5P.md#draft-framing). Define exact payload layouts, size accounting, version selection, error behavior and receipt semantics. Publish shared examples with expected bytes. Resolve how a relay handles a smaller outbound frame limit before accepting custody.
 
-**Host simulation.** The [single-frame custody tests](TESTING.md#ms5p-offline-custody-checks) exercise the disconnected queue, relay restart, lost receipt and expiry cases below with synthetic events. The service, authenticated links and carrier tests remain open.
+**Host simulation.** The [single-frame and fragmented custody tests](TESTING.md#ms5p-offline-custody-checks) exercise the disconnected queue, relay restart, lost receipt and expiry cases below with synthetic events. The service, authenticated links and carrier tests remain open.
 
 **M4 evidence.** Use three nodes A, B and C with public Internet and DNS disabled.
 

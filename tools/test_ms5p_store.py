@@ -15,6 +15,12 @@ MID = bytes(range(16))
 DATA = Message("A", "C", Frame(4, MID, 2, 1, 0, 1, 60, b"\xa5\x00\xff"))
 
 
+def fragment(index, count=3, payload=None, **changes):
+    if payload is None:
+        payload = bytes([index]) * (index + 1)
+    return replace(DATA, frame=replace(DATA.frame, index=index, count=count, payload=payload, **changes))
+
+
 class Custody(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -94,7 +100,7 @@ class Custody(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disabled"):
             b.accept(DATA)
         b = self.node("B", relay=True)
-        for change in (dict(hops=0), dict(kind=6), dict(count=2), dict(lifetime=0)):
+        for change in (dict(hops=0), dict(kind=6), dict(count=0), dict(lifetime=0)):
             with self.assertRaises(ValueError):
                 b.accept(replace(DATA, frame=replace(DATA.frame, **change)))
         notice = b.accept(DATA)
@@ -277,6 +283,134 @@ class Custody(unittest.TestCase):
         self.assertIsNone(a.next_outgoing("C"))
         self.assertEqual(a.status("A", MID), "expired")
 
+    def test_fragmented_outage(self):
+        a, b, c = self.node("A"), self.node("B", relay=True), self.node("C")
+        for idx in (2, 0, 1):
+            a.accept(fragment(idx))
+        self.assertEqual(a.queue_status(), dict(offline=False, pending=1, frame_bytes=120))
+        self.assertEqual(a.pending(), [("A", MID)])
+        self.assertIsNone(a.next_outgoing("C", limit=2))
+        with self.assertRaisesRegex(ValueError, "limit"):
+            a.outgoing("A", MID, limit=2, index=0)
+        packets = [a.next_outgoing("C", limit=3) for _ in range(3)]
+        self.assertEqual([p.frame.index for p in packets], [0, 1, 2])
+        self.assertIsNone(a.next_outgoing("C"))
+        for idx in (2, 0, 0):
+            self.assertIsNone(b.accept(packets[idx]))
+        self.assertEqual(b.status("A", MID), "partial")
+        self.assertIsNone(b.notice("A", MID))
+        self.assertEqual(b.pending(), [])
+        self.assertIsNone(b.next_outgoing("C"))
+        b.close()
+        b = self.node("B", relay=True)
+        self.now += SECOND
+        self.assertEqual(b.missing("A", MID), [1])
+        retry = a.outgoing("A", MID, index=1)
+        self.assertEqual(retry.frame.lifetime, 59)
+        custody = b.accept(retry)
+        self.assertEqual(custody.kind, "custody")
+        a.acknowledge(custody)
+        self.assertEqual(b.missing("A", MID), [])
+        for idx in (1, 0):
+            self.assertIsNone(c.accept(b.outgoing("A", MID, index=idx)))
+        self.assertEqual(c.inbox(), [])
+        self.assertEqual(c.missing("A", MID), [2])
+        final = b.outgoing("A", MID, index=2)
+        self.assertEqual(final.frame.hops, 0)
+        lost = c.accept(final)
+        c.close()
+        self.now += SECOND
+        c = self.node("C")
+        receipt = c.accept(b.outgoing("A", MID, index=0))
+        self.assertEqual(receipt, lost)
+        self.assertEqual(receipt.kind, "receipt")
+        item, = c.inbox()
+        self.assertEqual(item.payload, bytes([0, 1, 1, 2, 2, 2]))
+        b.acknowledge(receipt)
+        a.acknowledge(b.notice("A", MID))
+        self.assertEqual(a.status("A", MID), "delivered")
+        self.assertEqual(b.pending(), [])
+
+    def test_partial_conflict_expiry_and_quota(self):
+        c = self.node("C", capacity=2, per_origin=1)
+        c.accept(fragment(0))
+        for conflict in [fragment(0, payload=b"x"), fragment(1, count=4),
+                         fragment(1, priority=2), replace(fragment(1), destination="B")]:
+            with self.assertRaises(ValueError):
+                c.accept(conflict)
+        with self.assertRaisesRegex(ValueError, "quota"):
+            c.accept(replace(DATA, frame=replace(DATA.frame, message_id=bytes(16))))
+        self.assertEqual(c.missing("A", MID), [1, 2])
+        c.accept(fragment(1, lifetime=2))
+        self.now = SECOND
+        c.accept(fragment(1))  # No lifetime extension.
+        self.now += SECOND
+        self.assertIsNone(c.accept(fragment(2)))
+        self.assertEqual(c.status("A", MID), "expired")
+        self.assertEqual(c.inbox(), [])
+        c.accept(replace(DATA, frame=replace(DATA.frame, message_id=bytes(16))))
+        self.assertEqual(c.db.execute("SELECT count(*) FROM frames").fetchone()[0], 1)
+
+    def test_partial_cancellation_and_epoch(self):
+        a = self.node("A")
+        a.accept(fragment(1))
+        self.assertTrue(a.cancel(MID))
+        a.accept(fragment(2))
+        self.assertEqual(a.status("A", MID), "cancelled")
+        self.assertTrue(a.forget("A", MID))
+        self.assertEqual(a.db.execute("SELECT count(*) FROM frames").fetchone()[0], 0)
+        a.accept(fragment(0))
+        self.assertEqual(self.node("A", "newboot").status("A", MID), "expired")
+
+    def test_final_fragment_rollback(self):
+        c = self.node("C")
+        c.accept(fragment(0, count=2))
+        c.db.execute("""CREATE TEMP TRIGGER reject BEFORE UPDATE OF state ON messages
+            WHEN NEW.state='inbox' BEGIN SELECT RAISE(ABORT, 'failed inbox'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed inbox"):
+            c.accept(fragment(1, count=2))
+        c.close()
+        c = self.node("C")
+        self.assertEqual(c.missing("A", MID), [1])
+        self.assertIsNone(c.notice("A", MID))
+        self.assertEqual(c.inbox(), [])
+        self.assertEqual(c.accept(fragment(1, count=2)).kind, "receipt")
+
+    def test_maximum_fragmented_object(self):
+        c = self.node("C")
+        for idx in reversed(range(256)):
+            notice = c.accept(fragment(idx, count=256, payload=bytes([idx])*1024))
+            self.assertEqual(notice is None, idx != 0)
+        item, = c.inbox()
+        self.assertEqual(item.payload, b"".join(bytes([i])*1024 for i in range(256)))
+
+    def test_v2_migration(self):
+        db = sqlite3.connect(self.root/"A")
+        try:
+            db.executescript("""
+                PRAGMA user_version=2;
+                CREATE TABLE owner (node TEXT PRIMARY KEY, epoch TEXT, tick INTEGER, offline INTEGER);
+                INSERT INTO owner VALUES ('A','boot1',0,1);
+                CREATE TABLE rotation (destination TEXT PRIMARY KEY, priority INTEGER);
+                INSERT INTO rotation VALUES ('C',1);
+                CREATE TABLE messages (origin TEXT, mid BLOB, destination TEXT, data BLOB,
+                    expires INTEGER, state TEXT, attempts INTEGER, retry_at INTEGER, PRIMARY KEY (origin,mid));
+            """)
+            db.execute("INSERT INTO messages VALUES ('A',?,'C',?,?,'relayed',3,?)",
+                       (MID, DATA.frame.encode(), 60*SECOND, 5*SECOND))
+            db.commit()
+        finally:
+            db.close()
+        a = self.node("A")
+        self.assertTrue(a.queue_status()["offline"])
+        self.assertEqual(a.status("A", MID), "relayed")
+        a.set_offline(False)
+        self.assertIsNone(a.next_outgoing("C"))
+        self.now = 5*SECOND
+        with patch("ms5p_store.randint", return_value=4*SECOND) as jitter:
+            self.assertEqual(a.next_outgoing("C").frame.lifetime, 55)
+            jitter.assert_called_once_with(4*SECOND, 8*SECOND)
+
     def test_v1_migration(self):
         db = sqlite3.connect(self.root/"B")
         try:
@@ -294,13 +428,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 3)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=3")
+        b.db.execute("PRAGMA user_version=4")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")
