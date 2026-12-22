@@ -448,16 +448,45 @@ class ShellAudit(unittest.TestCase):
         self.pe = unpack_from("<I", self.payload, 60)[0]
 
     def test_packed_shell(self):
-        self.assertEqual(user_image(self.payload), (OUT/"shell.bin").read_bytes())
+        image = user_image(self.payload, shell=True)
+        self.assertEqual(image, (OUT/"shell.bin").read_bytes())
+        self.assertEqual(unpack_from("<Q", self.payload, self.pe+48)[0], 0x100020000)
+        self.assertGreater(len(image), 8196)
+        with self.assertRaises(ValueError):
+            user_image(self.payload)
+        with self.assertRaises(ValueError):
+            user_image((OUT/"calc.exe").read_bytes(), shell=True)
+
+    def test_shell_page_limits_and_entry(self):
+        text = self.pe + 264
+        for pages in range(1, 6):
+            with self.subTest(pages=pages):
+                payload = self.payload.copy()
+                size = pages * 4096
+                pack_into("<I", payload, self.pe+40, 4096+size-1)
+                pack_into("<IIII", payload, text+8, size, 4096, size, len(payload))
+                pack_into("<I", payload, text+40+12, 4096+size)
+                payload.extend(b"x"*size)
+                if pages > 4:
+                    with self.assertRaisesRegex(ValueError, "extent"):
+                        user_image(payload, shell=True)
+                    continue
+                image = user_image(payload, shell=True)
+                self.assertEqual(len(image), 4+size+4096)
+                self.assertEqual(image[4:4+size], b"x"*size)
+                pack_into("<I", payload, self.pe+40, 4096+size)
+                with self.assertRaisesRegex(ValueError, "entry"):
+                    user_image(payload, shell=True)
 
     def test_reject_bad_user_image(self):
-        for offset, value in [(40, 8192), (48, 1), (144, 1), (264+8, 4097),
+        for offset, value in [(40, 4095), (48, 1), (144, 1), (264+8, 16385),
+                              (304+12, 4096), (304+8, 4097),
                               (264+36, 0xe0000020), (304+36, 0x60000040)]:
             with self.subTest(offset=offset):
                 changed = self.payload.copy()
                 pack_into("<I", changed, self.pe + offset, value)
                 with self.assertRaises(ValueError):
-                    user_image(changed)
+                    user_image(changed, shell=True)
 
 
 class ProgramAudit(unittest.TestCase):

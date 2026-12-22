@@ -135,15 +135,9 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     let pt = frames.table()?;
     pdpt[4] = link(pd) | 4;
     pd[0] = link(pt) | 4;
-    let code = frames.table()?;
-    let constants = frames.table()?;
+    crate::task::map_shell(pt, || frames.next_page())?;
     let stack = frames.table()?;
     let tls = frames.table()?;
-    let source = crate::task::IMAGE.as_ptr().add(4);
-    core::ptr::copy_nonoverlapping(source, code.as_mut_ptr().cast::<u8>(), PAGE);
-    core::ptr::copy_nonoverlapping(source.add(PAGE), constants.as_mut_ptr().cast::<u8>(), PAGE);
-    pt[1] = code.as_ptr() as u64 | 5;
-    pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
     pt[crate::process::TLS_PAGE] = tls.as_ptr() as u64 | 7 | NX;
     crate::process::configure(pdpt.as_ptr(), zero);

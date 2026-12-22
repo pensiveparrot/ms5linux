@@ -31,6 +31,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Back child reservations on demand. Test shared zero reads, copy-on-write, direct first writes and failure after unmap alongside a healthy sibling.
 - [x] Give the shell and children private thread-local pages. Verify FS offsets across timer switches, page faults, slot reuse and shell restart.
 - [x] Discover up to eight additional native programs without rebuilding EFI. Initialize private thread-local data from each program header. Test damaged code, duplicate names and paired launches.
+- [x] Expand the embedded shell to one through four executable pages at a separate base. Test two-page startup, worker allocation rollback, guarded stacks, shell restart and independent relinking while retaining the catalog format.
 - [ ] Extend loading beyond fixed native images, implement standard executable TLS initialization and support extended register state.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [x] Route PS/2 and COM1 receive interrupts through the VirtualBox I/O APIC. Test queue wraparound and overflow, live counters and a keyboard-only boot.

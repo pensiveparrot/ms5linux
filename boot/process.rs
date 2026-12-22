@@ -3,7 +3,7 @@
 use crate::{
     frames::Frame,
     fs::Root,
-    task::{BASE, IMAGE},
+    task::{self, BASE},
 };
 use core::{
     arch::asm,
@@ -12,7 +12,7 @@ use core::{
 
 const NX: usize = 1 << 63;
 pub const SLOTS: usize = 4;
-pub const START_FRAMES: usize = 8;
+pub const START_FRAMES: usize = 8 + task::CODE_PAGES - 1;
 pub const TLS_PAGE: usize = 24;
 const HEAP_START: usize = 6;
 const HEAP_PAGES: usize = 16;
@@ -36,7 +36,8 @@ enum Page {
 }
 
 pub struct Space {
-    pages: [Frame; START_FRAMES],
+    pages: [Frame; 8],
+    extra: [Option<Frame>; task::CODE_PAGES - 1],
     heap: [Page; HEAP_PAGES],
     pub entry: usize,
 }
@@ -63,11 +64,14 @@ impl Space {
                 Frame::take()?,
             ],
             heap: [const { Page::Absent }; HEAP_PAGES],
+            extra: [const { None }; task::CODE_PAGES - 1],
             entry: 0,
         };
         let [root, pdpt, pd, pt, code, constants, stack, tls] =
             space.pages.each_ref().map(Frame::address);
         space.entry = if let Some((volume, slot)) = program {
+            *(pt as *mut usize).add(1) = code | 5;
+            *(pt as *mut usize).add(2) = constants | 5 | NX;
             if crate::disk::reads_file(slot) {
                 let name = args.split(|&c| c == b' ').next().unwrap_or_default();
                 if let Some(text) = volume.read(name) {
@@ -83,9 +87,15 @@ impl Space {
                 &mut *(tls as *mut [u8; 4096]),
             )?
         } else {
-            copy_nonoverlapping(IMAGE.as_ptr().add(4), code as *mut u8, 4096);
-            copy_nonoverlapping(IMAGE.as_ptr().add(4100), constants as *mut u8, 4096);
-            BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize
+            let mut initial = [code, constants].into_iter();
+            let mut extra = space.extra.iter_mut();
+            task::map_shell(&mut *(pt as *mut [u64; 512]), || {
+                if let Some(frame) = initial.next() {
+                    return Some(frame);
+                }
+                Some(extra.next()?.insert(Frame::take()?).address())
+            })?;
+            task::SHELL_ENTRY
         };
         *(stack as *mut u8) = args.len() as u8;
         copy_nonoverlapping(args.as_ptr(), (stack as *mut u8).add(1), args.len());
@@ -93,8 +103,6 @@ impl Space {
         copy_nonoverlapping(SUPERVISOR, pdpt as *mut u64, 4);
         *(pdpt as *mut usize).add(4) = pd | 7;
         *(pd as *mut usize) = pt | 7;
-        *(pt as *mut usize).add(1) = code | 5;
-        *(pt as *mut usize).add(2) = constants | 5 | NX;
         *(pt as *mut usize).add(4) = stack | 7 | NX;
         *(pt as *mut usize).add(TLS_PAGE) = tls | 7 | NX;
         Some(space)

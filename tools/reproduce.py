@@ -8,7 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from build import PROGRAMS, ROOT, toolchain, user_image
+from build import PROGRAMS, ROOT, toolchain, user_base, user_image
 
 LOCK = ROOT/"tools/build-lock.json"
 EFI_VARIANTS = {
@@ -116,13 +116,13 @@ def link_inventory(root, linker=None):
         efi = image.suffix == ".efi"
         entry = "efi_main" if efi else image.stem
         check_symbols(link_map, obj.name, entry)
-        if not efi and user_image(payload) != image.with_suffix(".bin").read_bytes():
+        if not efi and user_image(payload, shell=entry == "shell") != image.with_suffix(".bin").read_bytes():
             raise ValueError(f"packed program mismatch: {name}")
         if linker is not None:
             with TemporaryDirectory(prefix="ms5 link ") as folder:
                 dest = Path(folder)/image.name
                 flags = ["/subsystem:efi_application"] if efi else [
-                    "/fixed", "/base:0x100000000", "/subsystem:native"]
+                    "/fixed", f"/base:{user_base(entry):#x}", "/subsystem:native"]
                 subprocess.run([linker, "-flavor", "link", f"/entry:{entry}", *flags,
                                 "/nodefaultlib", "/timestamp:0", f"/map:{dest.stem}.map",
                                 f"/out:{dest.name}", obj], cwd=folder, check=True)
@@ -181,7 +181,7 @@ def trace_objects(root, inputs, links):
             deps = obj.with_suffix(".d")
             flags = [arg for feature in cfg for arg in ("--cfg", feature)]
             subprocess.run([rustc, "--edition=2021", f"--emit=obj={obj},dep-info={deps}",
-                            "-Cpanic=abort", "-Copt-level=s" if path.stem == "shell" else "-Copt-level=2",
+                            "-Cpanic=abort", "-Copt-level=2",
                             "-Cno-redzone=yes", "-Coverflow-checks=yes", *flags, source], cwd=root, check=True)
             if digest(dest) != link["object_sha256"]:
                 raise ValueError(f"recompiled object mismatch: {name}")

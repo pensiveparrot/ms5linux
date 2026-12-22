@@ -181,7 +181,12 @@ def test_archive_rejection(linker, obj):
     raise RuntimeError("static archive was accepted")
 
 
-def user_image(payload):
+def user_base(name):
+    # The shell and probe workers live above the fixed stack, heap and TLS.
+    return 0x100020000 if name == "shell" else 0x100000000
+
+
+def user_image(payload, *, shell=False):
     """Pack a fixed-address user program as entry offset followed by RX and RO pages."""
     if len(payload) < 64 or payload[:2] != b"MZ":
         raise ValueError("missing PE header")
@@ -195,10 +200,10 @@ def user_image(payload):
     if count not in (2, 3) or pe + 264 + 40*count > len(payload):
         raise ValueError("invalid user section table")
     entry = unpack_from("<I", payload, pe+40)[0]
-    if (unpack_from("<Q", payload, pe+48)[0] != 0x100000000 or
+    if (unpack_from("<Q", payload, pe+48)[0] != user_base("shell" if shell else "app") or
             unpack_from("<II", payload, pe+144) != (0, 0)):
         raise ValueError("unexpected user image base or imports")
-    image = bytearray(8192)
+    image = bytearray()
     seen = set()
     for i in range(count):
         s = pe + 264 + 40*i
@@ -207,15 +212,17 @@ def user_image(payload):
         flags = unpack_from("<I", payload, s+36)[0]
         if name == b".pdata" and flags & 0xa0000000 == 0:
             continue  # no unwinder in the guest
-        if (name, rva, flags & 0xe0000000) not in {
-                (b".text",4096,0x60000000), (b".rdata",8192,0x40000000)}:
+        expected = (b".text", 0x60000000) if not seen else (b".rdata", 0x40000000)
+        if (name, flags & 0xe0000000) != expected or rva != 4096 + len(image):
             raise ValueError(f"unsupported user section {name}")
-        if name in seen or not 0 < length <= size <= 4096 or start + size > len(payload):
+        limit = 4*4096 if shell and name == b".text" else 4096
+        if name in seen or not 0 < length <= size <= limit or start + size > len(payload):
             raise ValueError("bad user section extent")
         if name == b".text" and not rva <= entry < rva + length:
             raise ValueError("invalid user entry")
         seen.add(name)
-        image[rva-4096:rva-4096+length] = payload[start:start+length]
+        image.extend(payload[start:start+length])
+        image.extend(bytes(-length % 4096))
     if len(seen) != 2:
         raise ValueError("incomplete user image")
     return pack("<I",entry) + image
@@ -231,14 +238,14 @@ def toolchain():
 
 def compile_user(name, rustc, linker):
     subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                    "-Copt-level=s" if name == "shell" else "-Copt-level=2",
+                    "-Copt-level=2",
                     "-Cno-redzone=yes", "-Coverflow-checks=yes",
                     f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
     subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
-                    "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
+                    f"/base:{user_base(name):#x}", "/subsystem:native", "/nodefaultlib",
                     "/timestamp:0", f"/map:build/{name}.map", f"/out:build/{name}.exe",
                     f"build/{name}.obj"], cwd=ROOT, check=True)
-    (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
+    (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes(), shell=name == "shell"))
 
 
 def compile_efi(rustc, linker, dest, flags):

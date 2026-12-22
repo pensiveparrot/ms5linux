@@ -7,7 +7,36 @@ use core::{
 };
 
 pub const BASE: usize = 1 << 32;
-pub static IMAGE: &[u8; 8196] = include_bytes!("../build/shell.bin");
+const IMAGE: &[u8] = include_bytes!("../build/shell.bin");
+const SHELL_BASE: usize = BASE + 0x20000;
+pub const CODE_PAGES: usize = (IMAGE.len() - 4) / 4096 - 1;
+const CONSTANTS: usize = SHELL_BASE + (CODE_PAGES + 1) * 4096;
+pub const SHELL_ENTRY: usize =
+    SHELL_BASE + u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize;
+const _: () = assert!(
+    IMAGE.len() == 4 + (CODE_PAGES + 1) * 4096
+        && CODE_PAGES >= 1
+        && CODE_PAGES <= 4
+        && SHELL_ENTRY >= SHELL_BASE + 4096
+        && SHELL_ENTRY < CONSTANTS
+);
+
+// Each supplied frame must be private, writable through the supervisor
+// identity map and retained for the lifetime of this address space.
+pub unsafe fn map_shell(
+    pt: &mut [u64; 512],
+    mut frame: impl FnMut() -> Option<usize>,
+) -> Option<()> {
+    let first = (SHELL_BASE - BASE) / 4096 + 1;
+    let leaves = pt.get_mut(first..=first + CODE_PAGES)?;
+    for (i, leaf) in leaves.iter_mut().enumerate() {
+        let address = frame()?;
+        let source = IMAGE.as_ptr().add(4 + i * 4096);
+        core::ptr::copy_nonoverlapping(source, address as *mut u8, 4096);
+        *leaf = address as u64 | 5 | if i == CODE_PAGES { 1 << 63 } else { 0 };
+    }
+    Some(())
+}
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static mut ROOT: Option<Root> = None;
 
@@ -98,12 +127,17 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             0
         }
         1 | 2 | 9 | 10 | 15 | 21 | 22 => {
+            let constants = if crate::schedule::child() {
+                BASE + 8192
+            } else {
+                CONSTANTS
+            };
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
             if len == 0
                 || len > 112
-                || !((ptr >= BASE + 8192 && end <= BASE + 12288)
+                || !((ptr >= constants && end <= constants + 4096)
                     || (ptr >= BASE + 16384 && end <= BASE + 20480))
             {
                 return usize::MAX;
@@ -204,7 +238,6 @@ pub unsafe fn run(root: Root, keyboard: bool) -> ! {
     }
     serial::print(b"MS5 input=ioapic queue=ok\r\n");
     crate::schedule::reset_shell_tls();
-    let entry = BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize;
     // IRETQ loads user SS:RSP, enables interrupts with IOPL zero and enters user CS.
     // A synthetic return slot preserves Win64 entry alignment.
     asm!(
@@ -214,6 +247,6 @@ pub unsafe fn run(root: Root, keyboard: bool) -> ! {
         "xor ebp,ebp", "xor esi,esi", "xor edi,edi",
         "xor r8d,r8d", "xor r9d,r9d", "xor r10d,r10d", "xor r11d,r11d",
         "xor r12d,r12d", "xor r13d,r13d", "xor r14d,r14d", "xor r15d,r15d",
-        "iretq", in("rcx") entry, in("rdx") BASE+20480-40, options(noreturn)
+        "iretq", in("rcx") SHELL_ENTRY, in("rdx") BASE+20480-40, options(noreturn)
     )
 }

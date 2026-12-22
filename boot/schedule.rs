@@ -1,7 +1,7 @@
 //! Round-robin ring-3 slots on one CPU. Only timer ticks in user mode switch
 //! contexts. All scheduler state changes run with maskable interrupts off.
 use crate::process::{Space, SLOTS};
-use crate::task::{BASE, IMAGE};
+use crate::task::{BASE, SHELL_ENTRY};
 use core::{
     arch::{asm, global_asm},
     ptr::{addr_of_mut, copy_nonoverlapping, write_bytes},
@@ -290,10 +290,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         reset_children();
         reset_shell_tls();
         write_bytes(SHELL_STACK as *mut u8, 0, 4096);
-        initialize(
-            frame,
-            BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize,
-        );
+        initialize(frame, SHELL_ENTRY);
         crate::serial::print(match fault {
             6 => b"MS5 shell restart fault=6\r\n",
             13 => b"MS5 shell restart fault=13\r\n",

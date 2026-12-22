@@ -10,9 +10,15 @@ Proposed architecture, draft 0.3. See [requirements](requirements.md) for machin
 4. **Desktop.** The compositor and shell provide accessible input, windows, launch menu and settings. Bundled applications share first-party graphics, text, storage and media services. Network services expose local connectivity separately from Internet reachability.
 5. **Application loading.** Inspect executable headers and route ELF, PE and Mach-O programs to the appropriate runtime. Keep translation in restricted processes. A VM instead boots a complete guest kernel with its own memory and devices.
 
+### Shell image layout
+
+The embedded x86-64 shell and scheduler probe workers have a dedicated link base above the user stack, heap and TLS. The build packs the entry RVA, one to four page-aligned RX code pages and one read-only NX constants page. Bootstrap, worker launch and shell restart use the same entry calculation. The loader derives the page count from the embedded length and checks the entry against the executable range at compile time. Only the constants page for the active image layout and the task stack are eligible syscall buffers.
+
+The separate address range keeps the existing guard pages and the on-disk MS5APP02 application format intact. Each worker owns private frames for all code pages. Partial construction releases acquired frames through the same ownership path as a normal exit.
+
 ### Shell completion
 
-Tab asks the kernel for the next byte shared by all matching names. The mounted program catalog, validated VM plans and selected file table supply the candidates. The kernel scans these bounded lists on demand and never writes into user memory. The shell reuses its character input and echo path until no extension remains. This costs one call per byte but avoids a second list of names in the shell and keeps the executable within its single code page.
+Tab asks the kernel for the next byte shared by all matching names. The mounted program catalog, validated VM plans and selected file table supply the candidates. The kernel scans these bounded lists on demand and never writes into user memory. The shell reuses its character input and echo path until no extension remains. This costs one call per byte but avoids a second list of names in the shell.
 
 ### Shell command recall
 

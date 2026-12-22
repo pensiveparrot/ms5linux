@@ -183,6 +183,8 @@ pub extern "win64" fn shell() -> ! {
         || call(17, 0, 0) != usize::MAX
         || call(7, 4, 0) != usize::MAX
         || call(21, 0x100004fff, 2) != usize::MAX
+        || call(21, 0x100002000, 1) != usize::MAX
+        || call(21, 0x100021000, 1) != usize::MAX
         || call(99, 0, 0) != usize::MAX
         || call(1, 0x100000, 1) != usize::MAX
         || call(2, 0x100004fff, 2) != usize::MAX
