@@ -221,6 +221,21 @@ def clone_builder(stream, source, fixed, *, marker=None):
     return len(mapped), build_clone
 
 
+def staged_source(root, doc, stack, folder):
+    if any(record.get("recovered_folder") == folder for record in doc["managed_disks"].values()):
+        raise ValueError("staging directory already registered")
+    path = managed.candidate(root, folder)
+    stream, image, info = open_disk(stack, path)
+    stats = os.fstat(stream.fileno())
+    if stats.st_nlink != 1 or not os.path.samestat(stats, managed.candidate(root, folder).lstat()):
+        raise ValueError("staged disk has aliases or changed during review")
+    if info["uuid"] in doc["managed_disks"] or any(managed.references(doc, info)):
+        raise ValueError("staged disk conflicts with registered media")
+    stream.seek(0)
+    info.update(file_id=managed.identity(stats), sha256=file_digest(stream, "sha256").hexdigest())
+    return stream, image, info
+
+
 def standalone_disk(root, doc, stack, args):
     builder = source_info = None
     if args.action == "create-disk":
@@ -228,17 +243,30 @@ def standalone_disk(root, doc, stack, args):
         fixed = args.format == "fixed"
         allocated = size if fixed else 0
     else:
-        path = args.disk
-        if args.disk_id is not None:
-            path = Path(managed.lookup(doc, args.disk_id)["path"])
-        stream, source, source_info = open_disk(stack, path, inventory=doc["managed_disks"])
-        if args.disk_id is not None and source_info["uuid"] != args.disk_id:
-            raise ValueError("clone source identity changed")
+        if args.action == "salvage-disk":
+            stream, source, source_info = staged_source(root, doc, stack, args.folder)
+            fixed = source.fixed
+        else:
+            path = args.disk
+            if args.disk_id is not None:
+                path = Path(managed.lookup(doc, args.disk_id)["path"])
+            stream, source, source_info = open_disk(stack, path, inventory=doc["managed_disks"])
+            if args.disk_id is not None and source_info["uuid"] != args.disk_id:
+                raise ValueError("clone source identity changed")
+            fixed = source.fixed if args.format is None else args.format == "fixed"
         size = len(source.slots)
-        fixed = source.fixed if args.format is None else args.format == "fixed"
         allocated, builder = clone_builder(stream, source, fixed)
     disk = plan_disk(root, str(uuid4()), size, fixed, allocated)
-    if args.review:
+    if args.action == "salvage-disk":
+        binding = json.dumps(["salvage-disk", source_info], sort_keys=True)
+        token = sha256(binding.encode()).hexdigest()
+        if args.confirm is None:
+            del disk["path"]  # A new destination name is generated at confirmation.
+            return dict(saved=False, clone_source=source_info, disk=disk, confirmation=token,
+                        warning="Original contents unverified. Only copy a stage you recognize.")
+        if args.confirm != token:
+            raise ValueError("staged disk changed or confirmation invalid, review again")
+    elif args.review:
         return dict(saved=False, disk=disk, clone_source=source_info)
     publish_disk(root, doc, disk, builder)
     try:
@@ -356,7 +384,9 @@ def run(args):
         inventory = doc["managed_disks"]
         if action == "disks":
             return managed.inventory(doc)
-        if action in ("create-disk", "clone-disk"):
+        if action == "staging":
+            return managed.staging(root, doc)
+        if action in ("create-disk", "clone-disk", "salvage-disk"):
             return standalone_disk(root, doc, stack, args)
         if action == "delete-disk":
             return managed.remove(doc, args.uuid, args.confirm, lambda state: save(root, state))
@@ -461,6 +491,10 @@ def parser():
     incoming.add_argument("name", help="guest profile filename")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
+    actions.add_parser("staging", help="list unregistered staging folders without opening VDI contents")
+    salvage = actions.add_parser("salvage-disk", help="review a staged VDI for an independent detached copy")
+    salvage.add_argument("folder", help="folder name from staging")
+    salvage.add_argument("--confirm", help="copy the reviewed disk using its exact confirmation token")
     create = actions.add_parser("create-disk", help="create a detached managed VDI without a VM")
     create.add_argument("--size-mib", type=int, default=65536, help="virtual capacity, default 65536")
     clone = actions.add_parser("clone-disk", help="make an independent detached copy of a stopped VDI")

@@ -306,9 +306,24 @@ After a manager process stops unexpectedly, run `python tools/machine.py disks` 
 
 The optional version 1 pending_disk field identifies one create or remove operation by disk UUID. For new disks, the manager also records a private folder name and SHA-256 digest after the staged VDI passes verification. This requires an additional read of the host file. On restart, if the intended path lacks the expected file, the manager checks only the recorded staging location. It requires a direct child directory without symlink or junction redirection, an exclusive lock, one file link, a valid VDI with no pending writes, matching host file identity, disk UUID, geometry and a matching digest. A lock conflict or validation failure leaves the registry unchanged. Preserve the file and registry for inspection. A failed registry write can be retried by reopening the manager.
 
-No directory scan or automatic cleanup runs. If neither file exists, the pending inventory entry is dropped. A crash before the staging details were saved can leave private temporary files that cannot be attributed reliably. Older records without a staging fingerprint also cannot recover an unpublished disk. Empty folders may remain after confirmed removal.
+Normal registry opens never scan for unknown stages or clean them up. If neither file exists, the pending inventory entry is dropped. A crash before the staging details were saved can leave private temporary files that cannot be attributed reliably. Older records without a staging fingerprint also cannot recover an unpublished disk. Empty folders may remain after confirmed removal.
 
 Registry writes use a flushed temporary file and atomic replacement. Removal records a new confirmation epoch before requesting handle disposition. If this first write fails the manager leaves the disk untouched. A failure saving the final state leaves the pending operation for the next open. These guarantees cover the tested process exits on the Windows host. Physical power loss and mixed-version clients remain unqualified.
+
+### Copy an unregistered staged disk
+
+If creation stopped before the manager saved its intent, run these commands against the same private registry. Replace FOLDER with the direct folder name printed by `staging`. Replace TOKEN with the confirmation value from the review.
+
+~~~text
+python tools/machine.py staging
+python tools/machine.py salvage-disk FOLDER
+python tools/machine.py salvage-disk FOLDER --confirm TOKEN
+python tools/machine.py disks
+~~~
+
+Discovery lists unregistered staging folders without reading VDI contents. Review accepts one regular file with the expected managed name. It locks and validates the VDI, checks for conflicting registrations and reports source identity, SHA-256, format, capacity and estimated copy size. The original creation fingerprint is unavailable. A valid VDI can still contain incomplete or unrelated guest data. Only copy a stage you recognize. Stop after review to cancel.
+
+Confirmation checks the reviewed source again, then creates a detached disk of the same format with a new UUID. Attach that UUID with `--disk-id`. The manager leaves the staged file in place, so it still appears in `staging`. Repeating confirmation can make another copy. This operation restores disk contents only. Recreate VM settings separately. Keep incomplete scratch files, redirected folders, linked files and damaged images aside for inspection.
 
 ## Offline disk editor
 

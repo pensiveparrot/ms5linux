@@ -22,6 +22,8 @@ point = sys.argv[1]
 save = machine.save
 def interrupted_save(root, doc):
     pending = "pending_disk" in doc
+    if pending and point == "before-intent":
+        os._exit(42)
     if not pending and point == "before-final":
         os._exit(42)
     save(root, doc)
@@ -211,6 +213,89 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.disk.read_bytes(), before)
         self.assertFalse(self.call("disks"))
         self.assertFalse(self.call("list"))
+
+    def orphan(self, kind="dynamic"):
+        interrupt_manager(self.root, "before-intent", "clone-disk", "--disk", self.disk, "--format", kind)
+        entry, = self.call("staging")
+        self.assertEqual(entry["status"], "unverified")
+        self.assertEqual(self.call("disks"), [])
+        return Path(entry["path"]), ("salvage-disk", entry["folder"])
+
+    def test_salvage_before_intent(self):
+        vdi.write_sector(self.disk, 6143, b"m"*512)
+        for kind in ("dynamic", "fixed"):
+            with self.subTest(kind=kind):
+                self.root = self.base/kind
+                path, action = self.orphan(kind)
+                before = path.read_bytes()
+                review = self.call(*action)
+                self.assertFalse(review["saved"])
+                self.assertFalse((self.root/"machines.json").exists())
+                with self.assertRaisesRegex(ValueError, "confirmation"):
+                    self.call(*action, "--confirm", "wrong")
+                copy = self.call(*action, "--confirm", review["confirmation"])
+                self.assertNotEqual(copy["uuid"], review["clone_source"]["uuid"])
+                self.assertEqual(copy["format"], kind)
+                self.assertEqual(self.call("disks")[0]["attached_to"], [])
+                self.assertEqual(self.call("list"), [])
+                target = Path(copy["path"])
+                self.assertEqual(vdi.read_sector(target, 6143), b"m"*512)
+                vdi.write_sector(target, 6143, bytes(512))
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(vdi.read_sector(self.disk, 6143), b"m"*512)
+
+    def test_salvage_review_binds_identity_and_bytes(self):
+        path, action = self.orphan("fixed")
+        token = self.call(*action)["confirmation"]
+        vdi.write_sector(path, 1, b"x"*512)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call(*action, "--confirm", token)
+        token = self.call(*action)["confirmation"]
+        original = self.base/"original.vdi"
+        path.rename(original)
+        path.write_bytes(original.read_bytes())
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call(*action, "--confirm", token)
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*action)
+        (self.base/"alias.vdi").hardlink_to(path)
+        with self.assertRaisesRegex(ValueError, "aliases"):
+            self.call(*action)
+        self.assertEqual(self.call("disks"), [])
+
+    def test_salvage_rejects_incomplete_and_registered_stages(self):
+        registry, state, path = self.staged_fixture()
+        self.assertEqual(self.call("staging"), [])
+        with self.assertRaisesRegex(ValueError, "registered"):
+            self.call("salvage-disk", path.parent.name)
+        with self.assertRaisesRegex(ValueError, "directory"):
+            self.call("salvage-disk", "../outside")
+        folder = self.root/".ms5-stage-abcdefgh"
+        folder.mkdir()
+        scratch = folder/".ms5-vdi-12345678"
+        scratch.mkdir()
+        (scratch/"disk.tmp").write_bytes(b"partial")
+        self.assertEqual(self.call("staging")[0]["status"], "unavailable")
+        with self.assertRaisesRegex(ValueError, "completed"):
+            self.call("salvage-disk", folder.name)
+        self.assertEqual((scratch/"disk.tmp").read_bytes(), b"partial")
+        self.assertEqual(len(self.call("disks")), 1)
+
+    def test_salvage_rejects_registered_uuid_and_pending_writes(self):
+        path, action = self.orphan()
+        owned = self.call("create-disk", "--size-mib", "3")
+        path.write_bytes(Path(owned["path"]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "registered media"):
+            self.call(*action)
+        path.write_bytes(self.disk.read_bytes())
+        with path.open("r+b") as stream:
+            stream.seek(vdi.LOG)
+            stream.write(b"pending")
+        before = path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.call(*action)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual([entry["uuid"] for entry in self.call("disks")], [owned["uuid"]])
 
     def test_interrupted_standalone_clone(self):
         vdi.write_sector(self.disk, 42, b"m"*512)

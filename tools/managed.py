@@ -28,6 +28,34 @@ def identity(info):
     return [info.st_dev, info.st_ino]
 
 
+def candidate(root, folder):
+    """Only a lone final VDI in an unregistered stage can be reviewed."""
+    directory = stage_directory(root, folder)
+    files = directory.iterdir()
+    path = next(files, None)
+    if path is None or next(files, None) is not None or not path.name.startswith(PREFIX):
+        raise ValueError("expected one completed staged VDI")
+    owner = UUID(path.stem.removeprefix(PREFIX))
+    if path.name != f"{PREFIX}{owner}.vdi" or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("expected a regular staged VDI")
+    return path
+
+
+def staging(root, doc):
+    """List names only. Never open disk data during discovery."""
+    registered = {record.get("recovered_folder") for record in doc["managed_disks"].values()}
+    result = []
+    for directory in sorted(root.glob(STAGE_PREFIX + "*")):
+        if directory.name in registered:
+            continue
+        try:
+            path = candidate(root, directory.name)
+            result.append(dict(folder=directory.name, status="unverified", path=str(path)))
+        except (OSError, ValueError) as error:
+            result.append(dict(folder=directory.name, status="unavailable", error=str(error)))
+    return result
+
+
 def validate(root, doc):
     records = doc.setdefault("managed_disks", {})
     if not isinstance(records, dict):
