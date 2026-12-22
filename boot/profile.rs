@@ -323,12 +323,11 @@ impl Root {
 
     // The low two bits select a row. Bit 2 requests a create-only commit.
     pub(crate) fn wizard(&mut self, record: &[u8; 256], action: usize) -> usize {
-        const PRESETS: [&[u8]; 4] = [
-            b"2 2048 live 0",
-            b"2 4096 dynamic 65536",
-            b"4 8192 fixed 65536",
-            b"2 4096 install 65536",
-        ];
+        // CPU, RAM and disk offsets are relative to each mode's defaults.
+        const CPU: [&[u8]; 5] = [b"1", b"2", b"4", b"8", b"16"];
+        const RAM: [&[u8]; 7] = [b"512", b"1024", b"2048", b"4096", b"8192", b"16384", b"32768"];
+        const DISK: [&[u8]; 6] = [b"8192", b"16384", b"32768", b"65536", b"131072", b"262144"];
+        const MODES: [&[u8]; 4] = [b"live", b"dynamic", b"fixed", b"install"];
         self.review = None;
         let name = unpack(&record[..16]);
         if !valid_name(name) || action > 7 {
@@ -348,7 +347,24 @@ impl Root {
             return usize::MAX;
         };
         let index = action & 3;
-        let Some(plan) = settings(PRESETS[index]) else {
+        let (cpu, ram) = match index {
+            0 => (1usize, 2usize),
+            2 => (2, 4),
+            _ => (1, 3),
+        };
+        let cpus = CPU[cpu.wrapping_add(record[16] as usize) % CPU.len()];
+        let memory = RAM[ram.wrapping_add(record[17] as usize) % RAM.len()];
+        let disk: &[u8] = match index {
+            0 => b"0",
+            3 => b"65536",
+            _ => DISK[3usize.wrapping_add(record[18] as usize) % DISK.len()],
+        };
+        let mut data = [0u8; 40];
+        let fields = [cpus, b" ", memory, b" ", MODES[index], b" ", disk];
+        for (out, byte) in data.iter_mut().zip(fields.iter().flat_map(|field| field.iter())) {
+            *out = *byte;
+        }
+        let Some(plan) = settings(unpack(&data)) else {
             return usize::MAX;
         };
         if action & 4 != 0 {
@@ -359,17 +375,37 @@ impl Root {
         crate::serial::clear();
         print(b"  NEW VM PLAN    ");
         print(name);
-        print(b"\r\n  Offline only. No guest will run.\r\n\r\n  #   vCPU RAM-MiB mode disk-MiB\r\n");
-        for (i, data) in PRESETS.iter().enumerate() {
-            print(if i == index { b"> " } else { b"  " });
+        print(b"\r\n  Offline only. No guest will run.\r\n\r\n");
+        for (i, mode) in MODES.iter().enumerate() {
+            print(if i == index { b">" } else { b" " });
             decimal((i as u32).wrapping_add(1));
-            print(b"   ");
-            print(data);
-            print(b"\r\n");
+            print(b" ");
+            print(mode);
+            print(b" ");
         }
-        print(b"\r\n  UEFI   AHCI   Boot: ");
+        print(b"\r\n\r\n  [C] CPUs       ");
+        decimal(plan.cpus);
+        print(b"\r\n  [M] RAM        ");
+        decimal(plan.ram);
+        print(b" MiB\r\n");
+        print(match index {
+            0 => b"      Disk       None",
+            3 => b"      Disk       65536 MiB required",
+            _ => {
+                print(b"  [D] Disk       ");
+                decimal(plan.capacity);
+                b" MiB"
+            }
+        });
+        let mut size = Resources::default();
+        size.add(&plan);
+        print(b"\r\n  VDI MiB        ");
+        decimal(size.initial);
+        print(b" to ");
+        decimal(size.maximum);
+        print(b"\r\n  UEFI   AHCI    Boot: ");
         print(plan.boot);
-        print(b"\r\n  Network off   Shares off\r\n\r\n  Up/Down or 1-4 to select\r\n  Enter to save   Esc to cancel\r\n");
+        print(b"\r\n  Network off    Shares off\r\n\r\n  Up/Down or 1-4 resets preset\r\n  Enter to save   Esc to cancel\r\n");
         0
     }
 

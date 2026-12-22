@@ -111,7 +111,8 @@ Full commands work too.
     vm media inspect 1
     shutdown
 
-In vm wizard Lab, press 2 for a dynamic disk, then Enter to save.
+In vm wizard Lab, press 2 for a dynamic disk, then C, M and D once each.
+Expect 4 CPUs, 8192 MiB RAM and 131072 MiB disk. Press Enter to save.
 The plan lives in RAM until shutdown. No disk is allocated or VM started.
 
 After new note, type the next line at edit> and press Enter to create

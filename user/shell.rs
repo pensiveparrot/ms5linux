@@ -376,19 +376,31 @@ fn wizard(document: &mut [u8; 256], name: &[u8]) {
     }
     let ptr = document.as_mut_ptr() as usize;
     let mut index = 0usize;
+    document[16..19].fill(0);
     while call(32, ptr, index) == 0 {
         loop {
-            index = match call(0, 0, 0) {
-                16 => index.wrapping_add(3) & 3,
-                14 => index.wrapping_add(1) & 3,
-                key @ 49..=52 => key.wrapping_sub(49),
-                10 | 13 => {
-                    call(32, ptr, index | 4);
-                    return;
+            let key = call(0, 0, 0);
+            match key | 32 {
+                99 => document[16] = document[16].wrapping_add(1) % 5,
+                109 => document[17] = document[17].wrapping_add(1) % 7,
+                100 if index == 1 || index == 2 => {
+                    document[18] = document[18].wrapping_add(1) % 6;
                 }
-                7 | 27 | 256..=258 => return print(b"canceled\r\n"),
-                _ => continue,
-            };
+                _ => {
+                    index = match key {
+                        16 => index.wrapping_add(3) & 3,
+                        14 => index.wrapping_add(1) & 3,
+                        key @ 49..=52 => key.wrapping_sub(49),
+                        10 | 13 => {
+                            call(32, ptr, index | 4);
+                            return;
+                        }
+                        7 | 27 | 256..=258 => return print(b"canceled\r\n"),
+                        _ => continue,
+                    };
+                    document[16..19].fill(0);
+                }
+            }
             break;
         }
     }

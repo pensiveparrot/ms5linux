@@ -1125,6 +1125,15 @@ Run `vm wizard Lab`. Use Up and Down or press a number to preview a preset.
 3. Fixed uses four CPUs, 8 GiB RAM and a preallocated 64 GiB disk.
 4. Install uses two CPUs, 4 GiB RAM and a 64 GiB target, with ISO first.
 
+Use **C** to cycle through 1, 2, 4, 8 and 16 CPUs. **M** cycles RAM from
+512 MiB to 32 GiB in powers of two. For dynamic and fixed disks, **D**
+cycles capacity from 8 to 256 GiB in powers of two. Each control wraps
+to its smallest value. Picking any preset again resets all three controls.
+
+The VDI line estimates initial and maximum file size in MiB, including
+the header and map. A dynamic disk starts small. A fixed disk starts at
+its maximum. Use `vm fit` to check a saved plan against host limits.
+
 Press Enter to save the selected plan or Esc (Ctrl-G over serial) to cancel.
 Run `vm show Lab` to review it. Saving only creates a text record. It allocates
 no disk and starts no VM. The live ISO loses the plan at shutdown. For host
