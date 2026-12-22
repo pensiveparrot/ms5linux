@@ -275,7 +275,16 @@ def run():
                 or before["remaining_growth_bytes"] != after["remaining_growth_bytes"] + vdi.BLOCK):
             raise RuntimeError("replayed allocation did not consume one block")
         print("PASS dynamic clone estimate and managed VDI growth")
-        boot("Copy", dynamic, "clone-restart", second)
+        rename = ("configure", copied["id"], "--rename", "Archive")
+        preview = manager(*rename, "--review")
+        if preview["machine"]["name"] != "Archive" or manager("show", "Copy")["id"] != copied["id"]:
+            raise RuntimeError("rename review changed the saved profile")
+        renamed = manager(*rename)
+        if (renamed != preview["machine"] or manager("show", "Archive")["id"] != copied["id"]
+                or renamed["disk"]["uuid"] != dynamic["uuid"]):
+            raise RuntimeError("rename changed machine or disk identity")
+        boot("Archive", dynamic, "clone-restart", second)
+        print("PASS renamed clone retained disk and guest marker across cold boot")
         replayed = manager(*compare)
         if (replayed["changed_sectors"] != edited["changed_sectors"] + 1
                 or replayed["ranges"] != edited["ranges"] + [dict(first_sector=sector, sector_count=1)]):
@@ -293,7 +302,7 @@ def run():
         if digest(Path(fixed["path"])) != saved:
             raise RuntimeError("clone writes changed the fixed disk")
         boot("Guest", fixed, "machine-restart", first)
-        for name, expected in (("Guest", first), ("Copy", second)):
+        for name, expected in (("Guest", first), ("Archive", second)):
             if manager("firmware", name, *variable)["value"] != expected.decode():
                 raise RuntimeError("profile variable changed across external boots")
             manager("configure", name, "--detach-disk")

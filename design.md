@@ -110,6 +110,10 @@ Open regular files through owner-authorized handles. Lock by file identity acros
 
 Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
 
+### Machine identity and display names
+
+The registry keys a stopped machine and its firmware variables by machine UUID. A display name can change in the same registry commit as other settings. Creation, cloning, import and rename share name validation under the registry lock. A new name cannot shadow a registered machine UUID or match another name after case folding. Disk references follow the machine's current name in inventory reports. The manager never renames a media file or rewrites a guest plan when changing a display name.
+
 ### Stopped profile cloning
 
 The host manager validates the source under the registry lock and holds its disk lock through publication. It copies persistent resource and boot settings into a fresh profile, rechecks the ISO digest and shares only the read-only ISO. Firmware variables and one-time overrides remain with the source. The VDI follows the managed disk publication procedure. A final registry commit attaches the independent disk and registers its machine together. A crash between publication and registration leaves a recoverable detached disk.

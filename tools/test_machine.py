@@ -1574,6 +1574,53 @@ class Profiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1500"):
                 self.call("check", "valid")
 
+    def test_rename_preserves_registry_identity_media_and_boot_next(self):
+        original = self.call("create", "Lab", "--size-mib", 3, "--iso", self.iso,
+                             "--boot-first", "disk", "--boot-next", "iso")
+        key = original["id"]
+        self.call("firmware", key, key, "Label", "--set", "ff")
+        disk = Path(original["disk"]["path"])
+        before = disk.read_bytes(), self.iso.read_bytes()
+        registry = self.root/"machines.json"
+        saved = registry.read_bytes()
+        change = ("configure", key, "--rename", "  Project One  ")
+        review = self.call(*change, "--review")
+        self.assertEqual(review["machine"], dict(original, name="Project One"))
+        self.assertEqual(review["effective_boot_order"], ["iso", "disk"])
+        self.assertEqual(registry.read_bytes(), saved)
+        self.assertEqual(self.call(*change), review["machine"])
+        self.assertEqual(self.call("show", key), self.call("show", "project ONE"))
+        with self.assertRaises(ValueError):
+            self.call("show", "Lab")
+        self.assertEqual(self.call("firmware", "Project One", key, "Label")["value"], "ff")
+        self.assertEqual(self.call("disks")[0]["attached_to"], ["Project One"])
+        self.assertEqual(self.call("consume-boot", key)["effective_boot_order"], ["iso", "disk"])
+        self.assertEqual(self.call("check", "Project One")["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(before, (disk.read_bytes(), self.iso.read_bytes()))
+
+    def test_rename_validates_names_and_combined_configuration(self):
+        lab = self.call("create", "Lab", "--disk", self.disk)
+        other = self.call("create", "Straße", "--diskless", "--iso", self.iso)
+        for name in (" ", "x"*81, "a\nb", "STRASSE", lab["id"], other["id"].upper()):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.call("configure", "Lab", "--rename", name, "--cpus", 1)
+        with self.assertRaises(ValueError):
+            self.call("configure", "Lab", "--rename", "Next", "--cpus", 0)
+        with vdi.locked(self.disk), self.assertRaises(OSError):
+            self.call("configure", "Lab", "--rename", "Next")
+        self.assertEqual(self.call("show", lab["id"]), lab)
+        changed = self.call("configure", "Lab", "--rename", "LAB", "--cpus", 1)
+        self.assertEqual(changed, dict(lab, name="LAB", cpus=1))
+        self.assertEqual(self.call("show", "lab"), changed)
+
+    def test_rename_interrupted_commit(self):
+        original = self.call("create", "Lab", "--diskless", "--iso", self.iso)
+        change = ("configure", "Lab", "--rename", "Live", "--ram-mib", "1024")
+        interrupt_manager(self.root, "before-final", *change)
+        self.assertEqual(self.call("list"), [original])
+        interrupt_manager(self.root, "committed", *change)
+        self.assertEqual(self.call("list"), [dict(original, name="Live", ram_mib=1024)])
+
     def test_detach_eject_and_unregister(self):
         created = self.call("create", "Work", "--disk", self.disk, "--iso", self.iso)
         before = self.disk.read_bytes()

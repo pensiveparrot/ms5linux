@@ -341,6 +341,17 @@ def verify_media(item, stack, *, verify_iso=True, inventory=None):
     return stream, image
 
 
+def profile_name(machines, requested, current_id=None):
+    name = requested.strip()
+    if not name or len(name) > 80 or not name.isprintable():
+        raise ValueError("choose a printable name of 1 to 80 characters")
+    key = name.casefold()
+    if key in machines or any(m["id"] != current_id and m["name"].casefold() == key
+                              for m in machines.values()):
+        raise ValueError("machine name already registered")
+    return name
+
+
 def find(machines, selector):
     matches = [item for item in machines.values()
                if selector == item["id"] or selector.casefold() == item["name"].casefold()]
@@ -631,11 +642,7 @@ def run(args):
             args, incoming = guest_profile(args, report, files)
         creating = args.action in ("create", "clone-profile")
         if creating:
-            name = args.name.strip()
-            if not name or len(name) > 80 or not name.isprintable():
-                raise ValueError("choose a printable name of 1 to 80 characters")
-            if any(name.casefold() in (m["name"].casefold(), m["id"]) for m in machines.values()):
-                raise ValueError("machine name already registered")
+            name = profile_name(machines, args.name)
             item = dict(id=str(uuid4()), name=name, cpus=2, ram_mib=4096, devices=DEVICES,
                         state="stopped", boot_order=[], disk=None, iso=None)
             if action == "clone-profile":
@@ -665,6 +672,8 @@ def run(args):
                     save(root, doc)
                 return dict(machine=item, effective_boot_order=order, execution_available=False)
 
+        if action == "configure" and args.rename is not None:
+            item["name"] = profile_name(machines, args.rename, item["id"])
         if args.cpus is not None:
             item["cpus"] = args.cpus
         if args.ram_mib is not None:
@@ -841,6 +850,7 @@ def parser():
             disk.add_argument("--fixed-mib", type=int, help="write a fully allocated disk of this size")
             sub.set_defaults(detach_disk=False, eject=False)
         else:
+            sub.add_argument("--rename", metavar="NEW_NAME", help="change the display name and keep the machine ID")
             sub.add_argument("--boot-next", choices=("disk", "iso", "clear"),
                              help="override boot priority for one verified handoff")
             disk.add_argument("--detach-disk", action="store_true")

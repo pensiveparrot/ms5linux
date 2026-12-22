@@ -515,6 +515,20 @@ Read `effective_boot_order` for this handoff and `machine.boot_order` for the pe
 
 The optional `boot_next` field belongs to one registry profile. It records the medium, path and VDI UUID or ISO SHA-256. Detaching or replacing that attachment clears the choice. Failed media checks, resource checks or registry writes leave it pending. The manager commits consumption under the registry lock before returning the plan. If the caller exits after commit or launch fails, set the override again. The launcher still needs to secure the media and apply the plan. This host prototype does not edit VirtualBox NVRAM or provide guest firmware variable services.
 
+### Rename a stopped machine
+
+Use the current name or machine ID to select the profile. Preview the change, then repeat without `--review` to save it.
+
+~~~powershell
+python tools/machine.py configure Lab --rename "Project One" --review
+python tools/machine.py configure Lab --rename "Project One"
+python tools/machine.py show "Project One"
+~~~
+
+Names must contain 1 to 80 printable characters after trimming surrounding whitespace. The manager compares names using Unicode case folding. Changing only capitalization is allowed. Another profile's name and all registered machine IDs are reserved.
+
+The machine ID, media paths, disk UUID, firmware variables and one-time boot choice survive a rename. A guest plan stored inside the VDI keeps its own name. Use the machine ID in scripts that must continue working across display name changes. A rename can accompany resource or media changes in the same `configure` command. The manager checks the combined configuration before saving it.
+
 ### Clone a stopped machine
 
 Power off the source VM and release its media. On the development host, substitute its name or profile ID for `Lab` and choose an unused name for the copy.
