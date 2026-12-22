@@ -226,6 +226,8 @@ The boot probe also maps the same interior pages on two handles, writes distinct
 
 In both live boots, verify an eight-byte sentinel after a rejected cross-page load. Check full-range validation, stale handles, independent copies, remapping and the last 32 bytes of a 1 TiB address range. In `tools/smoke.py`, `vm-load` copies 240 bytes across a page boundary, changes the source and compares the restored original. On `vm-reopen`, require no handles, a mismatch before reloading and a match afterwards. The disk must stay at generation six through the reload check, before creating the serial fixture.
 
+Check [COM1 loopback](BOOT.md#test-virtual-com1-loopback) on both live boots. Pause after writing the binary probe, queue Z, then pause again after the comparison. Require exactly Z and a halt at offset 31 after 17 instructions. Unit tests cover a failed comparison, FIFO wraparound, overrun reporting, receive reset and isolation across sessions.
+
 Test [virtual COM1 initialization](BOOT.md#initialize-virtual-com1) on both live boots from an attached disk. Pause after the low divisor write and require `UP` at halt after 27 instructions. Unit tests check divisor readback, queue preservation, FIFO reset, scratch isolation and unsupported control writes.
 
 Run the [disk serial diagnostic](BOOT.md#run-a-serial-diagnostic-from-a-saved-disk) on both live boots. Reject an empty drive, invalid sector or length, overflowing offset and a range crossing the sector boundary. Pause at the final sector, reject a concurrent write and verify the output and halt offset after resume. In the packed archive drill, remove the source file before saving, then run the diagnostic on the reimported disk after cold boot.

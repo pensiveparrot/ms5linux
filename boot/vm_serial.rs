@@ -141,6 +141,7 @@ impl Cpu {
             0xb0 => self.al = self.fetch(code)?,
             0xec => return Ok(Exit::In(self.dx)),
             0xee => return Ok(Exit::Out(self.dx, self.al)),
+            0x3c => self.zero = self.al == self.fetch(code)?,
             0xa8 => self.zero = self.al & self.fetch(code)? == 0,
             op @ (0x74 | 0x75 | 0xeb) => {
                 let delta = self.fetch(code)? as i8;
@@ -160,13 +161,29 @@ impl Cpu {
 
 const INPUT_FULL: Error = b"error: virtual COM1 input full\r\n";
 
-struct Input {
-    bytes: [u8; 64],
+struct Queue<const N: usize> {
+    bytes: [u8; N],
     head: usize,
     len: usize,
 }
 
-impl Input {
+impl<const N: usize> Default for Queue<N> {
+    fn default() -> Self {
+        Self { bytes: [0; N], head: 0, len: 0 }
+    }
+}
+
+impl<const N: usize> Queue<N> {
+    fn append(&mut self, byte: u8) -> Result<(), Error> {
+        if self.len >= N {
+            return Err(INPUT_FULL);
+        }
+        let tail = self.head.wrapping_add(self.len) % N;
+        self.bytes[tail] = byte;
+        self.len = self.len.saturating_add(1);
+        Ok(())
+    }
+
     fn push(&mut self, text: &[u8]) -> Result<(), Error> {
         if text.is_empty() || !text.iter().all(|b| (0x20..=0x7e).contains(b)) {
             return Err(b"error: expected printable ASCII input\r\n");
@@ -176,9 +193,7 @@ impl Input {
         }
         // Validate the complete request before appending any bytes.
         for &byte in text {
-            let tail = self.head.wrapping_add(self.len) % self.bytes.len();
-            self.bytes[tail] = byte;
-            self.len = self.len.saturating_add(1);
+            self.append(byte)?;
         }
         Ok(())
     }
@@ -201,9 +216,26 @@ struct Registers {
     fifo_enabled: bool,
     modem: u8,
     scratch: u8,
+    echo: Queue<16>,
+    overrun: bool,
 }
 
 impl Registers {
+    fn loopback(&self) -> bool {
+        self.modem & 0x10 != 0
+    }
+
+    fn reset_echo(&mut self) {
+        self.echo = Queue::default();
+        self.overrun = false;
+    }
+
+    fn transmit_local(&mut self, byte: u8) {
+        if (!self.fifo_enabled && self.echo.len != 0) || self.echo.append(byte).is_err() {
+            self.overrun = true;
+        }
+    }
+
     fn dlab(&self) -> bool {
         self.line & 0x80 != 0
     }
@@ -215,7 +247,7 @@ pub struct Session {
     last_ip: usize,
     code: [u8; 120],
     len: usize,
-    input: Input,
+    input: Queue<64>,
     waiting: bool,
     output: [u8; 64],
     used: usize,
@@ -235,11 +267,7 @@ impl Session {
             last_ip: 0,
             code: snapshot,
             len: code.len(),
-            input: Input {
-                bytes: [0; 64],
-                head: 0,
-                len: 0,
-            },
+            input: Queue::default(),
             waiting: false,
             output: [0; 64],
             used: 0,
@@ -281,6 +309,9 @@ impl Session {
                 Exit::In(0x3fb) => self.cpu.al = self.uart.line,
                 Exit::In(0x3fc) => self.cpu.al = self.uart.modem,
                 Exit::In(0x3ff) => self.cpu.al = self.uart.scratch,
+                Exit::In(0x3f8) if self.uart.loopback() => {
+                    self.cpu.al = self.uart.echo.pop().unwrap_or(0);
+                }
                 Exit::In(0x3f8) => {
                     let Some(byte) = self.input.pop() else {
                         // Retry the same IN on resume. It has not retired yet.
@@ -289,6 +320,11 @@ impl Session {
                         return Ok(None);
                     };
                     self.cpu.al = byte;
+                }
+                Exit::In(0x3fd) if self.uart.loopback() => {
+                    let ready = u8::from(self.uart.echo.len != 0);
+                    self.cpu.al = 0x60 | ready | (u8::from(self.uart.overrun) << 1);
+                    self.uart.overrun = false;
                 }
                 Exit::In(0x3fd) => {
                     // Virtual line status: data ready, holding register and transmitter empty.
@@ -310,15 +346,24 @@ impl Session {
                 Exit::Out(0x3f9, byte) if self.uart.dlab() => self.uart.divisor_high = byte,
                 Exit::Out(0x3f9, 0) => {}
                 Exit::Out(0x3fa, value @ 0..=7) => {
-                    self.uart.fifo_enabled = value & 1 != 0;
-                    if value & 2 != 0 {
-                        self.input.head = 0;
-                        self.input.len = 0;
+                    let enabled = value & 1 != 0;
+                    if self.uart.fifo_enabled != enabled || value & 2 != 0 {
+                        self.uart.reset_echo();
+                    }
+                    self.uart.fifo_enabled = enabled;
+                    if value & 2 != 0 && !self.uart.loopback() {
+                        self.input = Queue::default();
                     }
                     // Transmission is immediate. Bit 2 cannot erase captured output.
                 }
                 Exit::Out(0x3fb, line @ (0 | 3 | 0x80 | 0x83)) => self.uart.line = line,
-                Exit::Out(0x3fc, modem @ 0..=15) => self.uart.modem = modem,
+                Exit::Out(0x3fc, modem @ 0..=31) => {
+                    if (self.uart.modem ^ modem) & 0x10 != 0 {
+                        self.uart.reset_echo();
+                    }
+                    self.uart.modem = modem;
+                }
+                Exit::Out(0x3f8, byte) if self.uart.loopback() => self.uart.transmit_local(byte),
                 Exit::Out(0x3ff, byte) => self.uart.scratch = byte,
                 Exit::Out(0x3f8, byte @ 0x20..=0x7e) => {
                     *self.output.get_mut(self.used).ok_or(Fault::OutputFull)? = byte;
@@ -465,8 +510,73 @@ mod tests {
     }
 
     #[test]
+    fn loopback_checks_binary_data_and_keeps_keyboard_input_private() {
+        let program = [
+            0xba, 0xfc, 3, 0xb0, 0x1e, 0xee,
+            0xba, 0xf8, 3, 0xb0, 0xae, 0xee, 0xb0, 0, 0xec,
+            0x3c, 0xae, 0x74, 1, 0xff,
+            0xba, 0xfc, 3, 0xb0, 3, 0xee,
+            0xba, 0xf8, 3, 0xec, 0xee, 0xf4,
+        ];
+        let mut s = Session::new(&program).unwrap();
+        s.enqueue(b"Q").unwrap();
+        assert_eq!(s.advance(6), Ok(None));
+        assert_eq!((s.used, s.queued()), (0, 1));
+        assert_eq!(s.advance(3), Ok(None));
+        assert_eq!(s.cpu.al, 0xae);
+        assert!(s.cpu.zero);
+        assert_eq!(s.advance(8), Ok(Some(&b"Q"[..])));
+        let mut mismatch = program;
+        mismatch[16] = 0;
+        assert_eq!(Session::new(&mismatch).unwrap().advance(256), Err(Fault::Opcode));
+        assert_eq!(Session::new(&[0x3c]).unwrap().advance(1), Err(Fault::Fetch));
+    }
+
+    #[test]
+    fn loopback_overrun_is_sticky_until_status_read() {
+        let mut s = Session::new(&[
+            0xba, 0xfc, 3, 0xb0, 16, 0xee,
+            0xba, 0xf8, 3, 0xb0, 0xfe, 0xee, 0xb0, 1, 0xee,
+            0xba, 0xfd, 3, 0xec, 0xec, 0xba, 0xf8, 3, 0xec, 0xec, 0xf4,
+        ]).unwrap();
+        s.enqueue(b"A").unwrap();
+        assert_eq!(s.advance(10), Ok(None));
+        assert_eq!(s.cpu.al, 0x63);
+        assert_eq!(s.advance(1), Ok(None));
+        assert_eq!(s.cpu.al, 0x61);
+        assert_eq!(s.advance(2), Ok(None));
+        assert_eq!(s.cpu.al, 0xfe);
+        assert_eq!(s.advance(2), Ok(Some(&b""[..])));
+        assert_eq!((s.cpu.al, s.queued()), (0, 1));
+    }
+
+    #[test]
+    fn loopback_fifo_wrap_reset_and_session_isolation() {
+        let mut s = Session::new(&[
+            0xba, 0xfc, 3, 0xb0, 16, 0xee, 0xba, 0xfa, 3, 0xb0, 1, 0xee,
+            0xb0, 3, 0xee, 0xba, 0xfc, 3, 0xb0, 0, 0xee, 0xf4,
+        ]).unwrap();
+        s.enqueue(b"B").unwrap();
+        assert_eq!(s.advance(6), Ok(None));
+        for i in 0..16 { s.uart.transmit_local(i); }
+        assert_eq!(s.uart.echo.pop(), Some(0));
+        s.uart.transmit_local(16);
+        s.uart.transmit_local(17);
+        assert!(s.uart.overrun);
+        for i in 1..=16 { assert_eq!(s.uart.echo.pop(), Some(i)); }
+        s.uart.transmit_local(18);
+        let other = Session::new(&[0xf4]).unwrap();
+        assert_eq!(other.uart.echo.len, 0);
+        assert_eq!(s.advance(2), Ok(None));
+        assert_eq!((s.uart.echo.len, s.uart.overrun, s.queued()), (0, false, 1));
+        s.uart.transmit_local(19);
+        assert_eq!(s.advance(4), Ok(Some(&b""[..])));
+        assert_eq!(s.uart.echo.len, 0);
+    }
+
+    #[test]
     fn unsupported_uart_modes_still_fault() {
-        for (port, value) in [(0xf9, 1), (0xfa, 8), (0xfb, 4), (0xfc, 16), (0xfe, 0)] {
+        for (port, value) in [(0xf9, 1), (0xfa, 8), (0xfb, 4), (0xfc, 32), (0xfe, 0)] {
             let mut s = Session::new(&[0xba, port, 3, 0xb0, value, 0xee, 0xf4]).unwrap();
             assert_eq!(s.advance(4), Err(Fault::Port));
         }

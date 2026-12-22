@@ -883,7 +883,7 @@ Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, 
 
 `vm hex ID BYTE_OFFSET FILE` decodes pairs of hexadecimal digits from a guest text file. Supply 2 to 240 digits without spaces or a prefix. Decoding finishes before copying into writable pages. `vm serial ID BYTE_OFFSET BYTE_COUNT` reads 1 to 120 bytes from fully backed, read-only pages. Offsets and counts are decimal. Each new diagnostic starts with zeroed registers. A halt or interpreter error discards its state.
 
-This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `IN AL, DX`, `OUT DX, AL`, `NOP`, `TEST AL, imm8`, short relative jumps (`JMP`, `JZ`, `JNZ`) and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
+This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `IN AL, DX`, `OUT DX, AL`, `NOP`, `TEST AL, imm8`, `CMP AL, imm8`, short relative jumps (`JMP`, `JZ`, `JNZ`) and `HLT`. Normal output on port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
 
 ### Initialize virtual COM1
 
@@ -907,9 +907,31 @@ Expect 247 instructions remaining at pause and a halt at offset 51 after 27 inst
 - Line control at `0x3FB` accepts zero or 3, optionally with bit 7 set. While bit 7 is set, `0x3F8` and `0x3F9` read and write the low and high divisor bytes without touching input or output.
 - With bit 7 clear, `0x3F8` transfers data and `0x3F9` accepts only zero to keep interrupts disabled.
 - Write values 0 through 7 to `0x3FA`. Bit 0 enables FIFO status, bit 1 clears queued input and bit 2 leaves already captured output intact. Reads report no pending interrupt with `0x01` or `0xC1` when FIFO status is enabled.
-- Modem control at `0x3FC` retains the low four bits and rejects other bits. Scratch at `0x3FF` stores one byte.
+- Modem control at `0x3FC` retains the low four bits and selects internal loopback with bit 4. Higher bits are rejected. Scratch at `0x3FF` stores one byte.
 
-The diagnostic models register state only. It does not simulate baud timing, physical signals, loopback or interrupt delivery.
+The diagnostic models register state only. It does not simulate baud timing, physical signals or interrupt delivery.
+
+### Test virtual COM1 loopback
+
+In a fresh session, run this 32-byte diagnostic. It sends the binary value `0xAE` through internal loopback, clears AL, then reads the byte back. A failed comparison reaches an unsupported opcode. A match switches back to normal mode and echoes the queued letter.
+
+~~~text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write Loop BAFC03B01EEEBAF803B0AEEEB000EC3CAE7401FFBAFC03B003EEBAF803ECEEF4
+vm hex 1 0 Loop
+vm sector 1 write 1 0
+vm serial 1 disk 1 0 32 6
+vm input 1 Z
+vm resume 1 3
+vm resume 1
+vm exits 1
+vm close 1
+~~~
+
+Expect only `Z` on virtual COM1 and a halt at offset 31 after 17 instructions. The first pause holds the binary byte. The second preserves the result of `CMP AL, imm8` for the conditional jump.
+
+Loopback keeps keyboard input separate. The private receiver holds one byte, or 16 with FIFO enabled. An empty read returns zero. Poll line status bit 0 to distinguish an empty receiver from a received zero. A full receiver drops the newest byte and sets bit 1 until the next status read. Changing loopback or FIFO mode clears the internal receiver. A receive reset in loopback leaves keyboard input intact.
 
 ### Run a serial diagnostic from a saved disk
 
