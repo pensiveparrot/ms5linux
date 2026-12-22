@@ -3,7 +3,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
-const BUDGET_USAGE: &[u8] = b"usage: vm budget VCPUS RAM_MiB VDI_MiB [NAME]\r\n";
+const BUDGET_USAGE: &[u8] = b"usage: vm budget VCPUS RAM_MiB VDI_MiB [NAME ...]\r\n";
 
 fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
     if bytes.is_empty() || (bytes.len() > 1 && bytes.first() == Some(&b'0')) {
@@ -158,22 +158,31 @@ impl Root {
             };
             *value = n;
         }
-        let total = if let Some(name) = words.next() {
-            if !valid_name(name) || words.next().is_some() {
+        let mut total = Resources::default();
+        let mut selected = [false; 32];
+        for name in words {
+            if !valid_name(name) {
                 return print(BUDGET_USAGE);
             }
-            let Some(file) = self.read(name) else {
+            let Some((used, file)) = selected
+                .iter_mut()
+                .zip(&self.current.files)
+                .find(|(_, file)| unpack(&file.name) == name)
+            else {
                 return print(b"error: absent\r\n");
             };
-            let Some(plan) = decode(file) else {
+            if *used {
+                return print(b"error: duplicate VM plan\r\n");
+            }
+            let Some(plan) = decode(unpack(&file.text)) else {
                 return print(b"error: invalid VM profile\r\n");
             };
-            let mut total = Resources::default();
+            *used = true;
             total.add(&plan);
-            total
-        } else {
-            self.totals(false)
-        };
+        }
+        if total.count == 0 {
+            total = self.totals(false);
+        }
         let [cpus, ram, disk] = limits;
         total.report(cpus, ram, disk);
     }

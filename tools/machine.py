@@ -399,20 +399,45 @@ def decode_plan(raw):
     return cpu, ram, mode, size
 
 
-def guest_plans(root, machines, report, files):
-    """Estimate each import independently, using a single host resource sample."""
+def group_budget(plans, totals, free):
+    """Compare simultaneous requests with a sample, without reserving resources."""
+    cores, ram = limits(available=True)
+    # limits already leaves space for the host and the first framebuffer.
+    ram -= max(0, len(plans) - 1) * DEVICES["video_mib"]
+
+    def compare(required, available):
+        return dict(required=required, available=available,
+                    remaining=max(0, available - required), shortfall=max(0, required - available))
+
+    return dict(cpus=compare(sum(p["cpus"] for p in plans), cores),
+                ram_mib=compare(sum(p["ram_mib"] for p in plans), max(0, ram)),
+                initial_bytes=compare(totals["initial_bytes"], free),
+                maximum_bytes=compare(totals["maximum_bytes"], free))
+
+
+def guest_plans(root, machines, report, files, selection=()):
+    """Check individual imports and the combined budget of the requested plans."""
+    selected = set(selection)
+    if len(selected) != len(selection):
+        raise ValueError("duplicate VM plan")
     cores, memory = limits()
     free = disk_usage(root).free
     plans, rejected, names = [], [], {}
     registered = {key for m in machines.values() for key in (m["name"].casefold(), m["id"])}
     installer_errors = None
     for filename, raw in sorted(files.items()):
-        if not raw.startswith(b"MS5VM001 "):
-            continue
         name = filename.decode("ascii")
+        if selected and name not in selected:
+            continue
+        if not raw.startswith(b"MS5VM001 "):
+            if selected:
+                raise ValueError(f"invalid VM plan: {name}")
+            continue
         try:
             cpu, ram, mode, size = decode_plan(raw)
         except ValueError:
+            if selected:
+                raise ValueError(f"invalid VM plan: {name}")
             rejected.append(name)
             continue
         names.setdefault(name.casefold(), []).append(name)
@@ -438,11 +463,15 @@ def guest_plans(root, machines, report, files):
         plans.append(dict(name=name, cpus=cpu, ram_mib=ram, mode=mode.decode("ascii"),
                           capacity_bytes=size*vdi.BLOCK, initial_bytes=initial,
                           maximum_bytes=vdi.DATA + size*vdi.BLOCK, issues=issues))
+    missing = selected.difference(p["name"] for p in plans)
+    if missing:
+        raise ValueError(f"absent VM plan: {min(missing)}")
     totals = {key: sum(plan[key] for plan in plans)
               for key in ("capacity_bytes", "initial_bytes", "maximum_bytes")}
     totals["initial_shortfall_bytes"] = max(0, totals["initial_bytes"] - free)
     return dict(source_uuid=report["source_uuid"], generation=report["selected"],
                 host=dict(cpus=cores, guest_ram_mib=max(0, memory), free_bytes=free),
+                budget=group_budget(plans, totals, free),
                 name_conflicts=[group for group in names.values() if len(group) > 1],
                 plans=plans, rejected=rejected, totals=totals)
 
@@ -506,7 +535,7 @@ def run(args):
             stream = stack.enter_context(vdi.locked(args.source))
             report, _, files = inspect_snapshots(stream, vdi.parse(stream))
             if action == "guest-plans":
-                return guest_plans(root, machines, report, files)
+                return guest_plans(root, machines, report, files, args.select)
             confirmation = args.confirm
             args, incoming = guest_profile(args, report, files)
         creating = args.action == "create"
@@ -646,6 +675,8 @@ def parser():
     change.add_argument("--delete", action="store_true", help="forget this variable")
     plans = actions.add_parser("guest-plans", help="list saved guest plans and check host resources")
     plans.add_argument("source", type=Path, help="standalone ms5linux VDI")
+    plans.add_argument("--select", action="append", default=[], metavar="NAME",
+                       help="include this exact guest plan name (repeat for a group, default all)")
     incoming = actions.add_parser("import-profile", help="review a plan from a stopped ms5linux guest")
     incoming.add_argument("source", type=Path, help="standalone ms5linux VDI")
     incoming.add_argument("name", help="guest profile filename")

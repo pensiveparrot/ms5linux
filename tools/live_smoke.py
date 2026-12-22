@@ -143,6 +143,10 @@ def exercise(conn, log, phase, token, vm):
         (b"vm budget 30 15872 7602243", b"Valid plans=30\r\nvCPU required=31 shortfall=1\r\n"
          b"RAM MiB required=15872 remaining=0\r\nInitial VDI MiB required=7602244 shortfall=1\r\n"
          b"Maximum VDI MiB required=7602244 shortfall=1"),
+        (b"vm budget 3 1536 262156 Lab slot29", b"Valid plans=2\r\nvCPU required=3 remaining=0\r\n"
+         b"RAM MiB required=1536 remaining=0\r\nInitial VDI MiB required=262156 remaining=0\r\n"
+         b"Maximum VDI MiB required=262156 remaining=0"),
+        (b"vm budget 3 1536 262156 Lab slot0", b"error: invalid VM profile"),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
         conn.sendall(line+b"\r")

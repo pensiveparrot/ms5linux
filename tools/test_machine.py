@@ -114,6 +114,48 @@ class Profiles(unittest.TestCase):
         with vdi.locked(source), self.assertRaises(OSError):
             self.call("guest-plans", source)
 
+    def test_selected_guest_budget(self):
+        source = self.guest(b"MS5VM001 2 1024 install 65536",
+                            (b"Archive", b"MS5VM001 1 512 fixed 2"),
+                            (b"Thin", b"MS5VM001 2 512 dynamic 8"),
+                            (b"Bad", b"MS5VM001 invalid"))
+        original = source.read_bytes()
+        with patch("machine.limits", side_effect=[(4, 8192), (2, 1151)]) as limits, \
+                patch("machine.disk_usage") as usage, patch("machine.optical") as optical:
+            usage.return_value.free = 8*vdi.BLOCK
+            result = self.call("guest-plans", source, "--select", "Thin", "--select", "Archive")
+            limits.assert_called_with(available=True)
+            optical.assert_not_called()
+        self.assertEqual([p["name"] for p in result["plans"]], ["Archive", "Thin"])
+        self.assertEqual(result["rejected"], [])
+        self.assertTrue(all(not p["issues"] for p in result["plans"]))
+        self.assertEqual(result["budget"], dict(
+            cpus=dict(required=3, available=2, remaining=0, shortfall=1),
+            ram_mib=dict(required=1024, available=1023, remaining=0, shortfall=1),
+            initial_bytes=dict(required=6*vdi.BLOCK, available=8*vdi.BLOCK,
+                               remaining=2*vdi.BLOCK, shortfall=0),
+            maximum_bytes=dict(required=14*vdi.BLOCK, available=8*vdi.BLOCK,
+                               remaining=0, shortfall=6*vdi.BLOCK)))
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse((self.root/"machines.json").exists())
+
+    def test_guest_budget_invalid_selection(self):
+        source = self.guest(b"MS5VM001 1 512 fixed 4", (b"Bad", b"MS5VM001 invalid"),
+                            (b"Other", b"ordinary text"))
+        for name, error in (("Lab", "duplicate"), ("lab", "absent"), ("Bad", "invalid"),
+                            ("Other", "invalid"), ("Missing", "absent")):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, error):
+                self.call("guest-plans", source, "--select", "Lab", "--select", name)
+
+    def test_guest_budget_single_and_empty(self):
+        source = self.guest(b"MS5VM001 4 8192 dynamic 8")
+        budget = self.call("guest-plans", source, "--select", "Lab")["budget"]
+        self.assertEqual(budget["ram_mib"], dict(required=8192, available=8192, remaining=0, shortfall=0))
+        self.assertEqual(budget["cpus"]["remaining"], 0)
+        with patch("machine.limits", return_value=(1, -12)):
+            empty = machine.guest_plans(self.base, {}, dict(source_uuid="test", selected=1), {})
+        self.assertEqual(empty["budget"]["ram_mib"], dict(required=0, available=0, remaining=0, shortfall=0))
+
     def test_guest_plans_host_limits(self):
         self.call("create", "lab", "--disk", self.disk)
         source = self.guest(b"MS5VM001 5 512 fixed 3", (b"Big", b"MS5VM001 1 9000 dynamic 4"),

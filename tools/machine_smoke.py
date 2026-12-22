@@ -39,7 +39,7 @@ def exercise(conn, log, phase, token, vm):
             (b"vm budget 1 512 2 Lab", b"error: absent"),
             *((b"vm budget " + args, b"usage: vm budget") for args in
               (b"1 512", b"01 512 2", b"1  2", b"1 512 -1", b"4294967296 512 2",
-               b"1 512 2 ../bad", b"1 512 2 Lab extra")),
+               b"1 512 2 ../bad", b"1 512 2 ")),
             (b"vm show Lab", b"error: absent"),
             (b"vm create Lab 0 1024 dynamic 4", b"error: invalid VM settings"),
             (b"vm create Lab 2 511 fixed 4", b"error: invalid VM settings"),
@@ -74,6 +74,13 @@ def exercise(conn, log, phase, token, vm):
              b"Maximum VDI MiB required=10 shortfall=5"),
             (b"vm budget 1 511 3 Archive", b"RAM MiB required=512 shortfall=1\r\n"
              b"Initial VDI MiB required=4 shortfall=1\r\nMaximum VDI MiB required=4 shortfall=1"),
+            (b"vm budget 2 1024 8 Archive Th\t", b"vm budget 2 1024 8 Archive Thin\r\n"
+             b"Offline profile only. Native VM execution unavailable.\r\n"
+             b"Budget comparison only. Valid plans=2\r\nvCPU required=2 remaining=0\r\n"
+             b"RAM MiB required=1024 remaining=0\r\nInitial VDI MiB required=6 remaining=2\r\n"
+             b"Maximum VDI MiB required=14 shortfall=6"),
+            (b"vm budget 2 1024 8 Archive Thin Archive", b"error: duplicate VM plan"),
+            (b"vm budget 2 1024 8 Lab missing", b"error: absent"),
             (b"rm Archive", b"flushed"),
             (b"rm Thin", b"flushed"),
         ):
@@ -96,6 +103,11 @@ def exercise(conn, log, phase, token, vm):
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
         conn.sendall(b"vm create Copy 1 1024 fixed 128\r")
         receive(b"ms5> ", b"flushed")
+    if phase == "clone-restart":
+        conn.sendall(b"vm budget 3 2048 133 Copy Lab\r")
+        receive(b"ms5> ", b"Valid plans=2\r\nvCPU required=3 remaining=0\r\n"
+                b"RAM MiB required=2048 remaining=0\r\nInitial VDI MiB required=133 remaining=0\r\n"
+                b"Maximum VDI MiB required=65668 shortfall=65535")
     if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write", "resume-write",
                  "scratch-fixed-write", "scratch-dynamic-write"):
         conn.sendall(b"write profile " + token + b"\r")
@@ -221,6 +233,12 @@ def run():
             raise RuntimeError("replayed allocation did not consume one block")
         print("PASS dynamic clone estimate and managed VDI growth")
         boot("Copy", dynamic, "clone-restart", second)
+        group = manager("guest-plans", path, "--select", "Lab", "--select", "Copy")
+        required = {key: entry["required"] for key, entry in group["budget"].items()}
+        if required != dict(cpus=3, ram_mib=2048, initial_bytes=133*vdi.BLOCK,
+                            maximum_bytes=65668*vdi.BLOCK):
+            raise RuntimeError("host and guest group budgets disagree")
+        print("PASS selected host and guest VM budgets after clone restart")
         if vdi.read_sector(path, sector) != b"M"*512:
             raise RuntimeError("replayed sector did not survive cold boot")
         print("PASS managed disk recovery after interrupted allocation and cold boot")

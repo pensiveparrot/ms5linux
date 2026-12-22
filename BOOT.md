@@ -509,7 +509,7 @@ Clones have fresh VDI identifiers and no parent dependency. File contents, guest
 
 ### Check a VM resource budget
 
-Use `vm budget VCPUS RAM_MiB VDI_MiB [NAME]` to compare saved plans with limits you choose. Omit the name to count all valid plans as if they ran together. Supply a name to check just that plan. Tab completes the subcommand and saved plan names.
+Use `vm budget VCPUS RAM_MiB VDI_MiB [NAME ...]` to compare saved plans with limits you choose. Omit names to count all valid plans as if they ran together. Supply one or more names to check just those plans. Tab completes the subcommand and saved plan names.
 
 Try this in a fresh live session.
 
@@ -524,7 +524,21 @@ Together the plans use exactly three virtual CPUs and 1,536 MiB of RAM. The init
 
 Each line reports the requirement and either the amount remaining or the shortfall. Both disk estimates use the same budget independently. Enter decimal limits from 0 through 4294967295 without leading zeros. Zero is useful for seeing the entire requirement as a shortfall.
 
-The aggregate skips ordinary files and invalid records. A named check rejects an absent or invalid plan. Checking leaves the filesystem unchanged. Estimates assume a new VDI per plan and exclude ISO files, host overhead and other workloads. The guest cannot inspect host capacity, reserve resources or start a VM. Check actual host limits before [importing a plan](#guest-vm-plans).
+The aggregate skips ordinary files and invalid records. A named check rejects the entire request for a missing, invalid or repeated plan. Names are case-sensitive. Checking leaves the filesystem unchanged. Estimates assume a new VDI per plan and exclude ISO files, host overhead and other workloads. The guest cannot inspect host capacity, reserve resources or start a VM. Check actual host limits before [importing a plan](#guest-vm-plans).
+
+### Compare selected plans on the host
+
+For example, run `vm budget 3 1536 5 Lab Thin` in a persistent guest with both plans saved. Shut down and release the working VDI. Check the same group on the host with the following command.
+
+```text
+python tools/machine.py guest-plans build/working.vdi --select Lab --select Thin
+```
+
+Repeat `--select` for each exact filename. For a name beginning with a dash, use `--select=-name`. The report covers only those plans, including conflicts within the selection and with the registry. An unknown, malformed or repeated selection fails the request. Without selectors the report covers all valid plans and lists malformed records separately.
+
+Read `budget` for simultaneous demand. Each resource reports `required`, `available`, `remaining` and `shortfall`. CPU capacity uses the logical CPUs available to the manager. RAM uses currently available memory after leaving 1 GiB for the host and 128 MiB per VM for video. The initial and maximum VDI lengths each use the same free-space sample from the registry volume. Divide byte counts by 1,048,576 to compare with guest MiB estimates.
+
+A zero shortfall does not guarantee that all imports will succeed. Review individual `issues` and `name_conflicts` too. The report includes blocked plans in the totals. Resource availability can change, and discovery reserves nothing.
 
 ### Guest VM plans
 
@@ -566,7 +580,7 @@ python tools/machine.py guest-plans build/working.vdi
 
 The manager reads the newest valid snapshot once. It lists valid plans by filename and reports malformed records starting with `MS5VM001 ` under `rejected`. Other files stay out of the report. Each plan's `issues` covers registered names, configured CPU and RAM limits, free storage for that disk and installer availability where required. The RAM limit uses total host memory less the host and video reserves. Launch checks use available memory separately.
 
-Compare `totals` with `vm space` after converting bytes to MiB. Totals include every valid plan, even blocked ones. For multiple imports, check `initial_shortfall_bytes` for the extra free space needed for all initial images and `name_conflicts` for guest names that differ only in case. Use distinct host names for conflicting plans. Storage estimates assume a new disk per plan. Estimates exclude filesystem overhead. Discovery reserves no resources and creates no profiles or disks.
+For the unfiltered report compare `totals` with `vm space` after converting bytes to MiB. Totals include every valid plan, even blocked ones. For multiple imports, check `initial_shortfall_bytes` for the extra free space needed for all initial images and `name_conflicts` for guest names that differ only in case. Use distinct host names for conflicting plans. Storage estimates assume a new disk per plan. Estimates exclude filesystem overhead. Discovery reserves no resources and creates no profiles or disks.
 
 Select a plan by name and run the first command below. Review the source generation, settings and media. To proceed, replace TOKEN in the second command with the returned confirmation value.
 

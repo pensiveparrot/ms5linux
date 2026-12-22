@@ -373,7 +373,8 @@ impl Root {
             ),
             (b"vm", b"show" | b"update" | b"plan" | b"budget", Some(args)) => {
                 let prefix = if first == b"budget" {
-                    args.splitn(4, |&b| b == b' ').nth(3)?
+                    let names = args.splitn(4, |&b| b == b' ').nth(3)?;
+                    names.rsplit(|&b| b == b' ').next()?
                 } else {
                     args
                 };
