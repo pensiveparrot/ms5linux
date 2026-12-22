@@ -8,7 +8,7 @@ from time import monotonic_ns
 
 from ms5p import HEADER, Frame, check_length, data_frames, decode
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SECOND = 1_000_000_000
 MAX_FRAME = HEADER.size + 1024
 FRAGMENT_INTERVAL = SECOND // 16
@@ -72,10 +72,13 @@ def migrate(db):
     if version < 7:
         db.execute("""CREATE TABLE bandwidth (rate INTEGER NOT NULL, credit INTEGER NOT NULL,
                     tick INTEGER NOT NULL)""")
-    db.execute("""CREATE TABLE confirmations (
-        origin TEXT, mid BLOB, issuer TEXT NOT NULL, kind TEXT NOT NULL, tick INTEGER,
-        PRIMARY KEY (origin, mid),
-        FOREIGN KEY (origin, mid) REFERENCES messages(origin, mid) ON DELETE CASCADE)""")
+    if version < 8:
+        db.execute("""CREATE TABLE confirmations (
+            origin TEXT, mid BLOB, issuer TEXT NOT NULL, kind TEXT NOT NULL, tick INTEGER,
+            PRIMARY KEY (origin, mid),
+            FOREIGN KEY (origin, mid) REFERENCES messages(origin, mid) ON DELETE CASCADE)""")
+    db.execute("""ALTER TABLE owner ADD COLUMN relay_limit INTEGER NOT NULL DEFAULT 1024
+                  CHECK(relay_limit BETWEEN 1 AND 1024)""")
     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -207,6 +210,17 @@ class Store:
             self._tick()
             db.execute("UPDATE owner SET offline=?", (offline,))
 
+    def set_relay_limit(self, limit):
+        """Set the node's forwarding ceiling in payload bytes per fragment."""
+        if type(limit) is not int or not 1 <= limit <= 1024:
+            raise ValueError("relay payload limit must be 1..1024 bytes")
+        with self.transaction() as db:
+            self._tick()
+            db.execute("UPDATE owner SET relay_limit=?", (limit,))
+
+    def _relay_limit(self):
+        return self.db.execute("SELECT relay_limit FROM owner").fetchone()[0]
+
     def set_route_budget(self, ceiling):
         """Set an absolute cumulative ceiling. Never reset previous charges."""
         if type(ceiling) is not int or not 0 <= ceiling <= MAX_ROUTE_COST:
@@ -322,12 +336,19 @@ class Store:
                     return self._notice(old)
                 if old["state"] != "partial":
                     return None
+            elif db.execute("SELECT 1 FROM retired WHERE origin=? AND mid=?", key).fetchone():
+                return None
+            # Recheck the entire partial set if the forwarding ceiling changed.
+            # A matching retry of committed custody above still gets its notice.
+            if self.node not in (origin, destination):
+                largest = max(old["largest"] if old else 0, len(frame.payload))
+                if largest > self._relay_limit():
+                    raise ValueError("relay payload limit exceeded")
+            if old:
                 db.execute("""UPDATE messages SET expires=min(expires,?), largest=max(largest,?)
                               WHERE origin=? AND mid=?""",
                            (now + frame.lifetime*SECOND, len(frame.payload), *key))
             else:
-                if db.execute("SELECT 1 FROM retired WHERE origin=? AND mid=?", key).fetchone():
-                    return None
                 self._admit(origin)
                 db.execute("INSERT INTO messages VALUES (?,?,?,?,'partial',?,?,?)",
                            (*key, destination, now + frame.lifetime*SECOND, frame.priority,
@@ -382,8 +403,8 @@ class Store:
             return [(r["origin"], r["mid"]) for r in db.execute("""
                 SELECT origin, mid FROM messages m JOIN frames f USING(origin,mid)
                 WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ? AND length(data)<=?
-                  AND (origin=? OR ?) GROUP BY origin, mid ORDER BY min(retry_at), m.rowid""",
-                (now + SECOND, now, self._available(now), self.node, self.relay))]
+                  AND (origin=? OR (? AND largest<=?)) GROUP BY origin, mid ORDER BY min(retry_at), m.rowid""",
+                (now + SECOND, now, self._available(now), self.node, self.relay, self._relay_limit()))]
 
     def queue_status(self):
         """Count queued messages and bytes across all their frames."""
@@ -431,7 +452,9 @@ class Store:
             now = self._tick()
             if self._offline():
                 return None
-            row = self._scheduled(destination, limit, now, self._available(now)).fetchone()
+            ceiling = self._relay_limit()
+            rows = self._scheduled(destination, limit, now, self._available(now))
+            row = next((r for r in rows if r["origin"] == self.node or r["largest"] <= ceiling), None)
             return self._reserve(row, decode(row["data"], limit), now) if row else None
 
     def outgoing(self, origin, mid, limit=1024, *, index=None):
@@ -445,7 +468,7 @@ class Store:
                   AND expires >= ? AND retry_at <= ? AND (? IS NULL OR idx=?) AND length(data)<=?
                 ORDER BY retry_at, idx LIMIT 1""",
                 (origin, mid, now + SECOND, now, index, index, self._available(now))).fetchone()
-            if not row:
+            if not row or (origin != self.node and row["largest"] > self._relay_limit()):
                 return None
             check_length(row["largest"], limit)
             return self._reserve(row, decode(row["data"], limit), now)
@@ -524,10 +547,10 @@ class Store:
 
 def delivery_snapshot(db):
     """Read one consistent snapshot at the store's last committed monotonic tick."""
-    owner = db.execute("SELECT node,epoch,tick,offline FROM owner").fetchone()
+    owner = db.execute("SELECT node,epoch,tick,offline,relay_limit FROM owner").fetchone()
     if owner is None:
         raise ValueError("missing custody store owner")
-    node, epoch, now, offline = owner
+    node, epoch, now, offline, relay_limit = owner
     messages = []
     for origin, mid, destination, state, expires, parts, received, issuer, kind, tick in db.execute("""
             SELECT m.origin, m.mid, destination, state, expires, parts,
@@ -546,7 +569,8 @@ def delivery_snapshot(db):
         messages.append(dict(origin=origin, destination=destination, message_id=mid.hex(),
                              state=state, remaining_ns=remaining, received_parts=received,
                              total_parts=parts, last_notice=notice))
-    return dict(node=node, epoch=epoch, as_of_ns=now, offline=bool(offline), messages=messages)
+    return dict(node=node, epoch=epoch, as_of_ns=now, offline=bool(offline),
+                relay_limit=relay_limit, messages=messages)
 
 
 def inspect_store(path):

@@ -133,6 +133,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Preview advertised paths, policy decisions and the next eligible MS5P fragment in one read-only local snapshot. Verify dispatch consistency and stale previews.
 - [x] Preview the next missing fragment for a simulated MS5P contact. Check read-only snapshots, relay restart, consent, expiry, concurrent budget changes and the 256-fragment boundary.
 - [x] Split new DATA objects in Rust and Python. Preview guest transmission sizes and commit complete local messages atomically in the host simulator. Test the shared vector, retries, rollback and restart.
+- [x] Persist a simulated relay payload limit. Check it before custody and forwarding, skip incompatible contacts before charging and preserve committed data across changes. Test version 8 migration.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.

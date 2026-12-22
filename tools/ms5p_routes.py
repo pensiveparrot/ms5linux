@@ -90,13 +90,13 @@ class Decision:
     packet: Message | None = None
 
 
-def _partials(contact, destination, *, read_only=False):
+def _contact_snapshot(contact, destination, *, read_only=False):
     """Release the peer snapshot before rechecking the sender."""
     snapshot = contact.read_snapshot if read_only else contact.transaction
     with snapshot() as db:
         now = contact._now() if read_only else contact._tick()
         if contact._offline():
-            return None
+            return None, None
         rows = db.execute("""SELECT origin, mid, parts, priority, idx
             FROM messages JOIN frames USING(origin, mid)
             WHERE destination=? AND state='partial' AND expires>?""", (destination, now))
@@ -105,7 +105,7 @@ def _partials(contact, destination, *, read_only=False):
             key = origin, mid
             present = partials[key][2] if key in partials else 0
             partials[key] = count, priority, present | (1 << index)
-        return partials
+        return partials, contact._relay_limit() if contact.node != destination else None
 
 
 def _missing_due(db, row, present, now, available):
@@ -144,15 +144,22 @@ def _validate(destination, routes):
         raise ValueError("expected a bounded route snapshot")
 
 
-def _select(store, destination, eligible, policy, now, partials):
+def _select(store, destination, eligible, policy, now, partials, peer_limit):
     """Choose a due frame in the current snapshot without reserving it."""
     db = store.db
     reason = "no_due_frame"
     available = store._available(now)
+    relay_limit = store._relay_limit()
     for row in store._scheduled(destination, 1024, now):
         origin = row["origin"]
         if origin in policy.revoked:
             reason = "untrusted"
+            continue
+        if origin != store.node and row["largest"] > relay_limit:
+            reason = "relay_payload_limit"
+            continue
+        if peer_limit is not None and row["largest"] > peer_limit:
+            reason = "peer_relay_payload_limit"
             continue
         partial = partials.get((origin, row["mid"]))
         present = 0
@@ -196,7 +203,7 @@ def _route_report(store, destination, routes, policy, now):
 def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(), *, contact=None):
     """Project a dispatch, optionally using an explicitly supplied simulated next hop."""
     _validate(destination, routes)
-    partials = {}
+    partials, peer_limit = {}, None
     if contact is not None:
         routes = tuple(route for route in routes if route.path[0] == contact.node)
         with store.read_snapshot():
@@ -206,19 +213,21 @@ def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(
             if contact.node != destination and not contact.relay:
                 report["status"] = "relay_disabled"
                 return report
-        partials = _partials(contact, destination, read_only=True)
+        partials, peer_limit = _contact_snapshot(contact, destination, read_only=True)
 
     with store.read_snapshot():
         now = store._now()
         report, eligible = _route_report(store, destination, routes, policy, now)
         if report["offline"]:
             return report
+        if peer_limit is not None:
+            report["peer_relay_limit"] = peer_limit
         if partials is None:
             report["status"] = "peer_offline"
             return report
         if not eligible:
             return report
-        status, route, row = _select(store, destination, eligible, policy, now, partials)
+        status, route, row = _select(store, destination, eligible, policy, now, partials, peer_limit)
         report["status"] = status
         if route is not None:
             frame = decode(row["data"], route.limit)
@@ -237,7 +246,7 @@ def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(
 def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy(), *, contact=None):
     """Reserve at most one frame. The harness decides whether the simulated transfer succeeds."""
     _validate(destination, routes)
-    partials = {}
+    partials, peer_limit = {}, None
     if contact is not None:
         routes = tuple(route for route in routes if route.path[0] == contact.node)
         # Check consent before consulting the peer. Recheck under the reservation
@@ -251,7 +260,7 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
                 return Decision(reason)
         if contact.node != destination and not contact.relay:
             return Decision("relay_disabled")
-        partials = _partials(contact, destination)
+        partials, peer_limit = _contact_snapshot(contact, destination)
     with store.transaction() as db:
         now = store._tick()
         if store._offline():
@@ -262,7 +271,7 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
         if not eligible:
             return Decision(reason)
 
-        status, route, row = _select(store, destination, eligible, policy, now, partials)
+        status, route, row = _select(store, destination, eligible, policy, now, partials, peer_limit)
         if route is None:
             return Decision(status)
         packet = store._reserve(row, decode(row["data"], route.limit), now)

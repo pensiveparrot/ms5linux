@@ -178,11 +178,64 @@ class Custody(unittest.TestCase):
         self.assertEqual(record["state"], "queued")
         self.assertIsNone(record["last_notice"])
 
+    def test_v8_migration_keeps_confirmation_and_relay_limit_survives_restart(self):
+        a = self.node("A")
+        a.accept(DATA)
+        a.acknowledge(Notice("A", "C", MID, "B", "custody"))
+        before = a.delivery_report()
+        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; PRAGMA user_version=8;")
+        a.close()
+        a = self.node("A")
+        self.assertEqual(before["relay_limit"], 1024)
+        self.assertEqual(a.delivery_report(), before)
+        for limit in (0, 1025, 1.5, True):
+            with self.assertRaises(ValueError):
+                a.set_relay_limit(limit)
+        a.set_relay_limit(1)
+        a.close()
+        self.assertEqual(self.node("A", "boot2").delivery_report()["relay_limit"], 1)
+
+    def test_relay_limit_checks_whole_partial_without_spending_admission(self):
+        b = self.node("B", relay=True)
+        b.set_relay_limit(2)
+        with self.assertRaisesRegex(ValueError, "relay payload limit"):
+            b.accept(DATA)
+        self.assertIsNone(b.status("A", MID))
+        self.assertEqual(b.db.execute("SELECT count(*) FROM admission").fetchone()[0], 0)
+        self.assertIsNone(b.accept(fragment(1, count=2)))
+        other = self.node("B", relay=True)
+        other.set_relay_limit(1)
+        debt = b.db.execute("SELECT full_at FROM admission").fetchone()[0]
+        with self.assertRaisesRegex(ValueError, "relay payload limit"):
+            b.accept(fragment(0, count=2))
+        self.assertEqual(b.missing("A", MID), [0])
+        self.assertIsNone(b.notice("A", MID))
+        self.assertEqual(b.db.execute("SELECT full_at FROM admission").fetchone()[0], debt)
+        other.set_relay_limit(2)
+        self.assertEqual(b.accept(fragment(0, count=2)).kind, "custody")
+
+    def test_relay_limit_holds_committed_data_but_allows_endpoints(self):
+        b = self.node("B", relay=True)
+        custody = b.accept(DATA)
+        b.set_relay_limit(1)
+        self.assertEqual(b.accept(DATA), custody)
+        self.assertEqual(b.pending(), [])
+        self.assertIsNone(b.outgoing("A", MID))
+        self.assertIsNone(b.next_outgoing("C"))
+        self.assertEqual(b.enqueue("C", MID, b"local"), "queued")
+        self.assertEqual(b.pending(), [("B", MID)])
+        self.assertEqual(b.next_outgoing("C").origin, "B")
+        b.set_relay_limit(3)
+        c = self.node("C")
+        c.set_relay_limit(1)
+        self.assertEqual(c.accept(b.outgoing("A", MID)).kind, "receipt")
+        self.assertEqual(c.inbox()[0].payload, DATA.payload)
+
     def test_v7_migration_preserves_state_without_inventing_notice(self):
         a = self.node("A")
         a.accept(DATA)
         a.acknowledge(Notice("A", "C", MID, "B", "custody"))
-        a.db.executescript("DROP TABLE confirmations; PRAGMA user_version=7;")
+        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; PRAGMA user_version=7;")
         a.close()
         self.now = 5*SECOND
         a = self.node("A")
@@ -237,7 +290,7 @@ class Custody(unittest.TestCase):
         a = self.node("A")
         a.set_route_budget(9)
         a.accept(DATA)
-        a.db.executescript("DROP TABLE confirmations; DROP TABLE bandwidth; PRAGMA user_version=6;")
+        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; PRAGMA user_version=6;")
         a.close()
         a = self.node("A")
         self.assertIsNone(a.bandwidth())
@@ -718,7 +771,7 @@ class Custody(unittest.TestCase):
     def test_v4_migration_preserves_rate_and_inbox(self):
         c = self.node("C")
         c.accept(DATA)
-        c.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             PRAGMA user_version=4;""")
@@ -734,7 +787,7 @@ class Custody(unittest.TestCase):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             DROP TABLE admission; PRAGMA user_version=3;""")
@@ -790,13 +843,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 8)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 9)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=9")
+        b.db.execute("PRAGMA user_version=10")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")

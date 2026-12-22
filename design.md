@@ -94,6 +94,8 @@ The EFI installer uses one bit per embedded plan record to remember which nonzer
 
 The freestanding Rust sender borrows payload slices. The Python reference builds a bounded tuple of DATA frames using the same payload limit and zero-based indexing. Validate the object and encode all fragments before taking the store lock. The host simulator admits one message, inserts its frames and publishes the queued state in one transaction. A failed insert rolls back the whole submission. An exact retry compares the original encoded frames in index order and preserves scheduling state. Incoming fragments continue to commit individually for resumable reception.
 
+Store one [relay payload ceiling](MS5P.md#relay-payload-limit) per simulated node. Read the next hop's ceiling with its partial inventory after checking consent. Use the largest payload across the sender's complete message when selecting a path. A relay repeats the check against the incoming fragment and the largest stored part in its own admission transaction. Preserve prior custody on policy changes and recheck the ceiling before forwarding. The ceiling is independent of the outgoing bandwidth bucket, which counts encoded bytes.
+
 ## MS5P delivery reporting
 
 The [host custody simulation](MS5P.md#delivery-status-snapshot) commits one latest confirmation per message in the transaction that updates relay or delivery state. Its composite foreign key follows the origin and message ID and cascades on deletion. Changing epochs clears notice timestamps so a report never subtracts ticks from different clocks. The simulator refreshes expiry before reporting. The separate read-only inspector uses one SQLite snapshot at the saved tick and counts fragments without loading their payloads.

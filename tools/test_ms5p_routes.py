@@ -241,7 +241,7 @@ class Contacts(unittest.TestCase):
     def test_v5_migration_preserves_retry_and_offline(self):
         self.a.next_outgoing("D")
         self.a.set_offline(True)
-        self.a.db.executescript("""DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        self.a.db.executescript("""ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                                 ALTER TABLE owner DROP COLUMN ceiling;
                                 PRAGMA user_version=5;""")
         self.a.close()
@@ -323,6 +323,58 @@ class Contacts(unittest.TestCase):
         for part in parts:
             self.a.accept(part)
         return parts
+
+    def test_peer_relay_limit_skips_whole_message_before_charging(self):
+        b = self.node("B", relay=True)
+        b.set_relay_limit(2)
+        self.a.set_bandwidth(100)
+        paid = replace(VIA, cost=3)
+        policy = replace(RELAYS, max_cost=3)
+        before = self.a.bandwidth()
+        report = preview(self.a, "D", (paid,), policy, contact=b)
+        self.assertEqual(report["peer_relay_limit"], 2)
+        self.assertEqual(report["status"], "peer_relay_payload_limit")
+        self.assertIsNone(report["projected"])
+        decision = dispatch(self.a, "D", (paid,), policy, contact=b)
+        self.assertEqual(decision.status, report["status"])
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(self.a.bandwidth(), before)
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
+        self.a.enqueue("D", MID[::-1], b"fit", limit=2, priority=2)
+        packet = dispatch(self.a, "D", (paid,), policy, contact=b).packet
+        self.assertEqual(packet.frame.message_id, MID[::-1])
+        self.assertEqual(self.a.route_budget()["spent"], 3)
+
+    def test_peer_relay_limit_includes_fragments_waiting_for_retry(self):
+        b = self.node("B", relay=True)
+        self.a.cancel(MID)
+        self.a.forget("A", MID)
+        self.a.enqueue("D", MID, b"abcde", limit=4)
+        # The only due fragment fits, but the first fragment is still too large.
+        self.a.outgoing("A", MID, index=0)
+        b.set_relay_limit(1)
+        self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=b).status,
+                         "peer_relay_payload_limit")
+        b.set_relay_limit(4)
+        packet = dispatch(self.a, "D", (VIA,), RELAYS, contact=b).packet
+        self.assertEqual(packet.frame.payload, b"e")
+
+    def test_relay_limit_rechecked_after_snapshot_and_on_forwarding(self):
+        b = self.node("B", relay=True)
+        d = self.node("D")
+        d.set_relay_limit(1)
+        first = dispatch(self.a, "D", (VIA,), RELAYS, contact=b)
+        b.set_relay_limit(3)
+        with self.assertRaisesRegex(ValueError, "relay payload limit"):
+            b.accept(first.packet)
+        self.assertIsNone(b.notice("A", MID))
+        b.set_relay_limit(4)
+        self.assertEqual(b.accept(first.packet).kind, "custody")
+        b.set_relay_limit(3)
+        self.assertEqual(preview(b, "D", (DIRECT,), contact=d)["status"], "relay_payload_limit")
+        self.assertEqual(dispatch(b, "D", (DIRECT,), contact=d).status, "relay_payload_limit")
+        b.set_relay_limit(4)
+        self.assertEqual(d.accept(dispatch(b, "D", (DIRECT,), contact=d).packet).kind, "receipt")
 
     def test_preview_contact_resumes_after_restart_without_writes(self):
         parts = self.fragments()
