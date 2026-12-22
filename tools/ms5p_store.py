@@ -8,7 +8,7 @@ from time import monotonic_ns
 
 from ms5p import HEADER, Frame, check_length, data_frames, decode
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SECOND = 1_000_000_000
 MAX_FRAME = HEADER.size + 1024
 FRAGMENT_INTERVAL = SECOND // 16
@@ -53,10 +53,15 @@ def handle(value):
     return value
 
 
+def check_quotas(capacity, per_origin):
+    if type(capacity) is not int or type(per_origin) is not int or not 1 <= per_origin <= capacity <= 4096:
+        raise ValueError("invalid custody quotas")
+
+
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
-        return
+        return False
     if version not in range(SCHEMA_VERSION):
         raise ValueError("unsupported custody database version")
     if version < 3:
@@ -77,9 +82,15 @@ def migrate(db):
             origin TEXT, mid BLOB, issuer TEXT NOT NULL, kind TEXT NOT NULL, tick INTEGER,
             PRIMARY KEY (origin, mid),
             FOREIGN KEY (origin, mid) REFERENCES messages(origin, mid) ON DELETE CASCADE)""")
-    db.execute("""ALTER TABLE owner ADD COLUMN relay_limit INTEGER NOT NULL DEFAULT 1024
-                  CHECK(relay_limit BETWEEN 1 AND 1024)""")
+    if version < 9:
+        db.execute("""ALTER TABLE owner ADD COLUMN relay_limit INTEGER NOT NULL DEFAULT 1024
+                      CHECK(relay_limit BETWEEN 1 AND 1024)""")
+    db.execute("""ALTER TABLE owner ADD COLUMN capacity INTEGER NOT NULL DEFAULT 256
+                  CHECK(capacity BETWEEN 1 AND 4096)""")
+    db.execute("""ALTER TABLE owner ADD COLUMN per_origin INTEGER NOT NULL DEFAULT 64
+                  CHECK(per_origin BETWEEN 1 AND capacity)""")
     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    return version < 10  # Earlier schemas had no stored quotas.
 
 
 def migrate_retired(db):
@@ -134,15 +145,11 @@ class Store:
     """Each operation commits before returning. Use a new epoch on uncertain clock continuity."""
 
     def __init__(self, path: Path, node, epoch, *, relay=False, clock=monotonic_ns,
-                 capacity=256, per_origin=64):
+                 capacity=None, per_origin=None):
         self.node = handle(node)
         self.epoch = handle(epoch)
         self.relay = relay
         self.clock = clock
-        if type(capacity) is not int or type(per_origin) is not int or not 1 <= per_origin <= capacity <= 4096:
-            raise ValueError("invalid custody quotas")
-        self.capacity = capacity
-        self.per_origin = per_origin
         self.db = sqlite3.connect(path, isolation_level=None, timeout=2)
         try:
             self.db.row_factory = sqlite3.Row
@@ -150,13 +157,23 @@ class Store:
             self.db.execute("PRAGMA journal_mode=DELETE")
             self.db.execute("PRAGMA foreign_keys=ON")
             with self.transaction() as db:
-                migrate(db)
+                initializing = migrate(db)
                 owner = db.execute("SELECT * FROM owner").fetchone()
                 if owner is None:
                     db.execute("INSERT INTO owner(node,epoch,tick) VALUES (?,?,?)", (node, epoch, self.clock()))
-                elif owner["node"] != node:
+                    owner = db.execute("SELECT * FROM owner").fetchone()
+                    initializing = True
+                if owner["node"] != node:
                     raise ValueError("store belongs to another node")
-                elif owner["epoch"] != epoch:
+                limits = (owner["capacity"], owner["per_origin"])
+                requested = (capacity if capacity is not None else limits[0],
+                             per_origin if per_origin is not None else limits[1])
+                check_quotas(*requested)
+                if requested != limits:
+                    if not initializing:
+                        raise ValueError("custody quotas differ from store, use set_quotas")
+                    db.execute("UPDATE owner SET capacity=?, per_origin=?", requested)
+                if owner["epoch"] != epoch:
                     now = self.clock()
                     # Elapsed time is unknown. Restart the hold for retained IDs.
                     db.execute("UPDATE retired SET tick=?", (now,))
@@ -209,6 +226,21 @@ class Store:
         with self.transaction() as db:
             self._tick()
             db.execute("UPDATE owner SET offline=?", (offline,))
+
+    @property
+    def capacity(self):
+        return self.db.execute("SELECT capacity FROM owner").fetchone()[0]
+
+    @property
+    def per_origin(self):
+        return self.db.execute("SELECT per_origin FROM owner").fetchone()[0]
+
+    def set_quotas(self, capacity, per_origin):
+        """Change new-message limits without evicting existing custody records."""
+        check_quotas(capacity, per_origin)
+        with self.transaction() as db:
+            self._tick()
+            db.execute("UPDATE owner SET capacity=?, per_origin=?", (capacity, per_origin))
 
     def set_relay_limit(self, limit):
         """Set the node's forwarding ceiling in payload bytes per fragment."""
@@ -381,7 +413,8 @@ class Store:
         total, used, local = self.db.execute("""SELECT count(*), count(*) FILTER (WHERE origin=?),
             count(*) FILTER (WHERE origin=?) FROM messages""", (origin, self.node)).fetchone()
         reserve = int(origin != self.node and local == 0)
-        if total >= self.capacity - reserve or used >= self.per_origin:
+        capacity, per_origin = self.db.execute("SELECT capacity,per_origin FROM owner").fetchone()
+        if total >= capacity - reserve or used >= per_origin:
             raise ValueError("custody quota exhausted")
 
     def missing(self, origin, mid):
@@ -547,10 +580,10 @@ class Store:
 
 def delivery_snapshot(db):
     """Read one consistent snapshot at the store's last committed monotonic tick."""
-    owner = db.execute("SELECT node,epoch,tick,offline,relay_limit FROM owner").fetchone()
+    owner = db.execute("SELECT node,epoch,tick,offline,relay_limit,capacity,per_origin FROM owner").fetchone()
     if owner is None:
         raise ValueError("missing custody store owner")
-    node, epoch, now, offline, relay_limit = owner
+    node, epoch, now, offline, relay_limit, capacity, per_origin = owner
     messages = []
     for origin, mid, destination, state, expires, parts, received, issuer, kind, tick in db.execute("""
             SELECT m.origin, m.mid, destination, state, expires, parts,
@@ -569,8 +602,15 @@ def delivery_snapshot(db):
         messages.append(dict(origin=origin, destination=destination, message_id=mid.hex(),
                              state=state, remaining_ns=remaining, received_parts=received,
                              total_parts=parts, last_notice=notice))
+    # Admission reclaims expired rows, but all other states occupy a slot.
+    used = sum(m["state"] != "expired" for m in messages)
+    local = sum(m["origin"] == node and m["state"] != "expired" for m in messages)
+    free = max(0, capacity - used)
+    quotas = dict(capacity=capacity, per_origin=per_origin, used=used,
+                  reclaimable=len(messages) - used, local_available=max(0, min(free, per_origin - local)),
+                  remote_pool=max(0, free - int(local == 0)))
     return dict(node=node, epoch=epoch, as_of_ns=now, offline=bool(offline),
-                relay_limit=relay_limit, messages=messages)
+                relay_limit=relay_limit, quotas=quotas, messages=messages)
 
 
 def inspect_store(path):

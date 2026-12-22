@@ -183,7 +183,8 @@ class Custody(unittest.TestCase):
         a.accept(DATA)
         a.acknowledge(Notice("A", "C", MID, "B", "custody"))
         before = a.delivery_report()
-        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; PRAGMA user_version=8;")
+        a.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin; ALTER TABLE owner DROP COLUMN capacity;
+                            ALTER TABLE owner DROP COLUMN relay_limit; PRAGMA user_version=8;""")
         a.close()
         a = self.node("A")
         self.assertEqual(before["relay_limit"], 1024)
@@ -235,7 +236,8 @@ class Custody(unittest.TestCase):
         a = self.node("A")
         a.accept(DATA)
         a.acknowledge(Notice("A", "C", MID, "B", "custody"))
-        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; PRAGMA user_version=7;")
+        a.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin; ALTER TABLE owner DROP COLUMN capacity;
+                            ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; PRAGMA user_version=7;""")
         a.close()
         self.now = 5*SECOND
         a = self.node("A")
@@ -290,7 +292,8 @@ class Custody(unittest.TestCase):
         a = self.node("A")
         a.set_route_budget(9)
         a.accept(DATA)
-        a.db.executescript("ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; PRAGMA user_version=6;")
+        a.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin; ALTER TABLE owner DROP COLUMN capacity;
+                            ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; PRAGMA user_version=6;""")
         a.close()
         a = self.node("A")
         self.assertIsNone(a.bandwidth())
@@ -405,6 +408,98 @@ class Custody(unittest.TestCase):
         self.assertIsNone(a.outgoing("A", MID))
         self.assertTrue(a.forget("A", MID))
         self.assertIsNone(a.status("A", MID))
+
+    def test_shared_quotas_reserve_local_slot_across_reopen(self):
+        b = self.node("B", relay=True, capacity=2, per_origin=1)
+        b.accept(DATA)
+        other = self.node("B", relay=True)
+        remote = replace(DATA, origin="D")
+        with self.assertRaisesRegex(ValueError, "quota"):
+            other.accept(remote)
+        with self.assertRaisesRegex(ValueError, "differ"):
+            self.node("B", capacity=256, per_origin=64)
+        self.assertEqual(other.delivery_report()["quotas"], dict(
+            capacity=2, per_origin=1, used=1, reclaimable=0, local_available=1, remote_pool=0))
+        other.enqueue("C", MID, b"local", lifetime=60)
+        b.set_quotas(3, 1)
+        self.assertEqual((other.capacity, other.per_origin), (3, 1))
+        with self.assertRaisesRegex(ValueError, "quota"):
+            other.enqueue("C", bytes(16), b"another")
+        self.assertEqual(other.accept(remote).kind, "custody")
+        self.now = 61*SECOND
+        self.assertEqual(b.delivery_report()["quotas"], dict(
+            capacity=3, per_origin=1, used=0, reclaimable=3, local_available=1, remote_pool=2))
+        b.close()
+        other.close()
+        self.assertEqual(self.node("B", "boot2").capacity, 3)
+
+    def test_simultaneous_remote_admissions_share_quota(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        from threading import Barrier
+
+        b = self.node("B", relay=True, capacity=2, per_origin=1)
+        start = Barrier(2, timeout=10)
+
+        def admit(origin):
+            with closing(Store(self.root/"B", "B", "boot1", relay=True, clock=lambda: self.now)) as peer:
+                start.wait()
+                try:
+                    return peer.accept(replace(DATA, origin=origin)).kind
+                except ValueError as error:
+                    return str(error)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(admit, ("A", "D")), ["custody", "custody quota exhausted"])
+        self.assertEqual(b.db.execute("SELECT count(*) FROM admission").fetchone()[0], 1)
+        self.assertEqual(b.enqueue("C", MID, b"local"), "queued")
+        self.assertEqual(b.delivery_report()["quotas"]["used"], 2)
+
+    def test_tightening_quotas_keeps_partial_and_completed_messages(self):
+        c = self.node("C")
+        other = self.node("C")
+        c.accept(fragment(0, count=2))
+        c.accept(replace(DATA, origin="D"))
+        other.set_quotas(1, 1)
+        self.assertEqual(c.accept(fragment(1, count=2)).kind, "receipt")
+        self.assertEqual(c.accept(fragment(1, count=2)).kind, "receipt")
+        self.assertEqual(len(c.inbox()), 2)
+        with self.assertRaisesRegex(ValueError, "quota"):
+            c.enqueue("B", MID, b"local")
+        self.assertEqual(c.delivery_report()["quotas"], dict(
+            capacity=1, per_origin=1, used=2, reclaimable=0, local_available=0, remote_pool=0))
+        for args in [(True, 1), (2, 0), (2, 3), (3, 1.0), (4097, 1)]:
+            with self.assertRaisesRegex(ValueError, "quotas"):
+                other.set_quotas(*args)
+        self.assertEqual(c.capacity, 1)
+
+    def test_v9_quota_migration_and_policy_rollback(self):
+        a = self.node("A")
+        a.set_relay_limit(17)
+        a.accept(DATA)
+        a.acknowledge(Notice("A", "C", MID, "B", "custody"))
+        before = a.delivery_report()
+        a.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin;
+                            ALTER TABLE owner DROP COLUMN capacity; PRAGMA user_version=9;""")
+        a.close()
+        with self.assertRaisesRegex(ValueError, "quotas"):
+            self.node("A", capacity=2, per_origin=3)
+        with sqlite3.connect(self.root/"A") as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertNotIn("capacity", [r[1] for r in db.execute("PRAGMA table_info(owner)")])
+        db.close()
+        a = self.node("A", capacity=5, per_origin=2)
+        after = a.delivery_report()
+        self.assertEqual(after.pop("quotas")["capacity"], 5)
+        before.pop("quotas")
+        self.assertEqual(after, before)
+        a.db.execute("""CREATE TRIGGER block_policy BEFORE UPDATE OF capacity ON owner
+                     BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
+        self.now = 61*SECOND
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "blocked"):
+            a.set_quotas(3, 1)
+        self.assertEqual((a.capacity, a.per_origin), (5, 2))
+        self.assertEqual(a.db.execute("SELECT state FROM messages").fetchone()[0], "relayed")
 
     def test_quotas_and_local_reservation(self):
         b = self.node("B", relay=True, capacity=3, per_origin=1)
@@ -771,7 +866,8 @@ class Custody(unittest.TestCase):
     def test_v4_migration_preserves_rate_and_inbox(self):
         c = self.node("C")
         c.accept(DATA)
-        c.db.executescript("""ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin; ALTER TABLE owner DROP COLUMN capacity;
+                            ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             PRAGMA user_version=4;""")
@@ -787,7 +883,8 @@ class Custody(unittest.TestCase):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("""ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN per_origin; ALTER TABLE owner DROP COLUMN capacity;
+                            ALTER TABLE owner DROP COLUMN relay_limit; DROP TABLE confirmations; DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             DROP TABLE admission; PRAGMA user_version=3;""")
@@ -843,13 +940,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 10)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=10")
+        b.db.execute("PRAGMA user_version=11")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")
