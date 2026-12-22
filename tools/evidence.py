@@ -49,6 +49,9 @@ def evidence_files():
         yield OUT/f"install-torn-{stage}.log"
     yield OUT/"install-cache.log"
     yield OUT/"install-cache.png"
+    for phase in ("install", "write", "restart", "media"):
+        yield OUT/f"resume-{phase}.log"
+    yield OUT/"resume-install.png"
     yield OUT/"install.png"
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
@@ -145,6 +148,17 @@ def package():
                 raise ValueError(f"missing or mismatched installer target: {phase}")
             disk_id = match[1]
 
+    resume = re.fullmatch(rb"Source ([0-9a-f]{16}) clone ([0-9a-f]{16})\r?\n"
+                          rb"Unchanged source SHA256 [0-9a-f]{64}",
+                          files["build/resume-media.log"].strip())
+    resumed = files["build/resume-install.log"]
+    if (not resume or resume[1] == resume[2]
+            or b"ERASE " + resume[1] not in files["build/install-cut-data.log"]
+            or b"Target 64 GiB ID " + resume[2] not in resumed
+            or b"ERASE " + resume[2] not in resumed
+            or b"MS5 installation verified" not in resumed):
+        raise ValueError("missing or mismatched resume clone evidence")
+
     preset = re.fullmatch(rb"Installed target ([0-9a-f]{16}) disk [0-9a-f-]{36}\r?\n"
                           rb"Verified two independent recovery clones at [0-9]+ MiB",
                           files["build/preset.log"].strip())
@@ -198,7 +212,7 @@ def package():
         raise ValueError("missing untouched control")
 
     profiles = {}
-    for prefix in ("machine", "clone", "import", "installed", "published"):
+    for prefix in ("machine", "clone", "import", "installed", "published", "resume"):
         profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files[f"build/{prefix}-write.log"])
         if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files[f"build/{prefix}-restart.log"]:
             raise ValueError(f"missing or mismatched profile marker: {prefix}")

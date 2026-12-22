@@ -21,9 +21,14 @@ def verified_plan(iso_digest):
     return plan
 
 
-def provision(path, plan):
+def new_marker(plan):
     label = uuid4().hex[:16]
     marker = b"MS5NEW01" + label.encode() + pack("<I", crc32(plan))
+    return label, marker.ljust(512, b"\0")
+
+
+def provision(path, plan):
+    label, marker = new_marker(plan)
     block = marker.ljust(vdi.BLOCK, b"\0")
     image = vdi.publish(path, 65536, [0], lambda _: block)
     return image, label
@@ -42,43 +47,47 @@ def prepare(path):
 def inspect_target(path):
     """Mirror the installer preflight. Only the plan's sectors are in scope."""
     plan = current_plan()
-    sectors = dict(iter_unpack("<Q512s", plan))
     with vdi.locked(path) as stream:
-        image = vdi.parse(stream)
-        if len(image.slots) != 65536:
-            raise ValueError("expected a 64 GiB target")
-        blocks = {}
-        marker = image.read(stream, 0)[:512]
-        published = marker == sectors.pop(0)
-        report = dict(uuid=str(image.disk_id), state="blocked", target_id=None)
-        if not published:
-            if (not re.fullmatch(rb"MS5NEW01[0-9a-fA-F]{16}", marker[:24])
-                    or any(marker[28:])):
-                return dict(report, reason="missing or invalid preparation marker")
-            if marker[24:28] != pack("<I", crc32(plan)):
-                return dict(report, reason="installer plan mismatch")
-            report["target_id"] = marker[8:24].decode("ascii")
-        matched = missing = 0
-        conflicts = []
-        for lba, expected in sectors.items():
-            block, offset = divmod(lba*512, vdi.BLOCK)
-            if block not in blocks:
-                blocks[block] = image.read(stream, block)
-            data = blocks[block][offset:offset+512]
-            if data == expected:
-                matched += int(any(expected))
-            elif any(data):
-                conflicts.append(lba)
-            else:
-                missing += 1
-        report.update(matched_nonzero=matched, missing_nonzero=missing, conflict_lbas=conflicts)
-        if published:
-            report["state"] = "published-changed" if conflicts or missing else "published"
-        elif conflicts:
-            report["reason"] = "conflicting target data"
+        return inspect_plan(stream, vdi.parse(stream), plan)
+
+
+def inspect_plan(stream, image, plan):
+    """Check plan sectors while the caller holds the disk lock."""
+    sectors = dict(iter_unpack("<Q512s", plan))
+    if len(image.slots) != 65536:
+        raise ValueError("expected a 64 GiB target")
+    blocks = {}
+    marker = image.read(stream, 0)[:512]
+    published = marker == sectors.pop(0)
+    report = dict(uuid=str(image.disk_id), state="blocked", target_id=None)
+    if not published:
+        if (not re.fullmatch(rb"MS5NEW01[0-9a-fA-F]{16}", marker[:24])
+                or any(marker[28:])):
+            return dict(report, reason="missing or invalid preparation marker")
+        if marker[24:28] != pack("<I", crc32(plan)):
+            return dict(report, reason="installer plan mismatch")
+        report["target_id"] = marker[8:24].decode("ascii")
+    matched = missing = 0
+    conflicts = []
+    for lba, expected in sectors.items():
+        block, offset = divmod(lba*512, vdi.BLOCK)
+        if block not in blocks:
+            blocks[block] = image.read(stream, block)
+        data = blocks[block][offset:offset+512]
+        if data == expected:
+            matched += int(any(expected))
+        elif any(data):
+            conflicts.append(lba)
         else:
-            report["state"] = "resumable" if matched else "prepared"
-        return report
+            missing += 1
+    report.update(matched_nonzero=matched, missing_nonzero=missing, conflict_lbas=conflicts)
+    if published:
+        report["state"] = "published-changed" if conflicts or missing else "published"
+    elif conflicts:
+        report["reason"] = "conflicting target data"
+    else:
+        report["state"] = "resumable" if matched else "prepared"
+    return report
 
 
 if __name__ == "__main__":

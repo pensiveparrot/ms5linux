@@ -205,6 +205,23 @@ python tools/machine.py check Work
 
 The check command reads sector zero. A pending preset accepts the original marker or the exact final protective MBR from its installation plan. Other contents stop verification. This checks the publication step only. Ejecting after successful installation saves the disk-only boot order and clears the consumed target ID. The show command displays the last saved metadata without checking media.
 
+#### Resume on an independent clone
+
+Power off the interrupted guest and release its disk. Keep the original VDI and matching build. Use the [read-only inspection](#inspect-an-interrupted-installation) first. Continue only for `resumable` and check the source ID against your original installation records. Replace SOURCE_ID with that 16-character ID and use the actual source path.
+
+~~~powershell
+python tools/prepare_target.py --inspect build/target.vdi
+python tools/machine.py create Resume --resume-from build/target.vdi SOURCE_ID --review
+python tools/machine.py create Resume --resume-from build/target.vdi SOURCE_ID
+python tools/machine.py check Resume
+~~~
+
+Review reports the interrupted disk UUID, source target ID, matching and missing sector counts in `clone_source`, plus the planned dynamic disk allocation. It saves nothing. Creation rechecks the ID, marker, plan and media under the source lock. It copies all nonzero blocks, including bytes outside the installation plan. Only the clone's preparation marker changes. This gives the clone its own target ID and a new VDI UUID. Use a trusted source. The check covers planned sectors only.
+
+Attach **only the new disk** and the saved installer ISO in the external VM. Confirm the **new** `disk.target_id` printed by creation. After installation, power off, remove the DVD, then run `python tools/machine.py configure Resume --eject` and `python tools/machine.py check Resume`. Boot the copy and verify it before deciding what to do with the original. The manager refuses blank prepared targets, conflicts, completed installations and mismatched IDs. It cannot reconstruct torn sectors.
+
+#### Recover an installed disk
+
 To inspect an installed 64 GiB disk, power off the source VM and make a backup. Replace the example source path with the installed disk.path. The manager validates the snapshots and offers a disposable clone for the [recovery ISO](#recovery-iso).
 
 ~~~powershell
@@ -320,9 +337,9 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
-- **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
+- **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.

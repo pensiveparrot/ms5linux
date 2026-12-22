@@ -532,6 +532,57 @@ class Profiles(unittest.TestCase):
         self.assertEqual(installed["boot_order"], ["disk"])
         self.assertEqual(installed["disk"]["uuid"], profile["disk"]["uuid"])
 
+    def interrupted(self):
+        from struct import iter_unpack
+        profile = self.call("create", "Source", "--install-ms5")
+        disk = profile["disk"]
+        path = Path(disk["path"])
+        plan = dict(iter_unpack("<Q512s", (machine.OUT/"installer/plan.bin").read_bytes()))
+        vdi.write_sector(path, 2048, plan[2048])
+        return disk, path, plan
+
+    def test_resume_clone_preserves_source_and_unplanned_data(self):
+        from prepare_target import inspect_target
+        disk, path, plan = self.interrupted()
+        vdi.write_sector(path, 1000, b"u"*512)
+        original = path.read_bytes()
+        args = ("create", "Copy", "--resume-from", path, disk["target_id"])
+        review = self.call(*args, "--review")
+        self.assertEqual(review["clone_source"], inspect_target(path))
+        self.assertEqual(len(self.call("disks")), 1)
+        self.assertFalse(Path(review["machine"]["disk"]["path"]).exists())
+        profile = self.call(*args)
+        copy = profile["disk"]
+        target = Path(copy["path"])
+        self.assertEqual(copy["file_bytes"], review["machine"]["disk"]["file_bytes"])
+        self.assertNotEqual(copy["uuid"], disk["uuid"])
+        self.assertNotEqual(copy["target_id"], disk["target_id"])
+        self.assertEqual(inspect_target(target)["target_id"], copy["target_id"])
+        self.assertEqual(vdi.read_sector(target, 1000), b"u"*512)
+        self.assertEqual(vdi.read_sector(target, 2048), plan[2048])
+        self.assertEqual(profile, self.call("check", "Copy")["machine"])
+        self.assertEqual(profile["boot_order"], ["iso", "disk"])
+        vdi.write_sector(target, 2048, bytes(512))
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_resume_requires_current_id_and_matching_partial_data(self):
+        disk, path, plan = self.interrupted()
+        args = ("create", "Copy", "--resume-from", path)
+        label = disk["target_id"]
+        with self.assertRaisesRegex(ValueError, "ID changed"):
+            self.call(*args, "wrong")
+        with vdi.locked(path), self.assertRaises((ValueError, OSError)):
+            self.call(*args, label)
+        self.call(*args, label, "--review")
+        for lba, data in ((2048, plan[2048][:256]+bytes(256)), (2048, bytes(512)), (0, plan[0])):
+            vdi.write_sector(path, lba, data)
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                self.call(*args, label)
+            self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(len(self.call("list")), 1)
+        self.assertEqual(len(self.call("disks")), 1)
+
     def test_recovery_preset_copies_only_to_new_disk(self):
         from rescue import layout
         source = self.base/"installed.vdi"

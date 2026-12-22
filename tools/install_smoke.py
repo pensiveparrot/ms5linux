@@ -10,7 +10,7 @@ from build import compile_efi, toolchain
 from live_iso import iso
 from prepare_target import prepare
 from smoke import OUT, boot, vbox
-from machine_smoke import exercise as installed
+from machine_smoke import exercise as installed, preset, run_manager
 import vdi
 
 STAGES = ("data", "backup", "primary", "mbr")
@@ -111,9 +111,10 @@ def run(export=None):
             medium.write_bytes(iso(payload, installer=True))
             return medium
 
-        def setup(phase, target, other, medium=optical, expected_id=label):
+        def setup(phase, target, other, medium=optical, expected_id=label, ram_mib=4096):
             try:
-                boot(target, phase, expected_id, exercise, optical=medium, control=other)
+                boot(target, phase, expected_id, exercise, optical=medium, control=other,
+                     ram_mib=ram_mib)
             finally:
                 vbox("closemedium", "dvd", medium, check=False)
                 for path in (target, other):
@@ -155,6 +156,38 @@ def run(export=None):
             if digest(copy) != damaged:
                 raise RuntimeError(f"installer modified damaged disk: {phase}")
 
+        def resume_clone():
+            root = Path(directory)/"profiles"
+            source_hash = digest(disk)
+            args = ("--resume-from", disk, label.decode(), "--ram-mib", "1024")
+            review = run_manager(root, "create", "Resume", *args, "--review")
+            if review["saved"] or run_manager(root, "disks") or run_manager(root, "list"):
+                raise RuntimeError("resume preview published media")
+            profile = preset(root, "Resume", *args)
+            copy = Path(profile["disk"]["path"])
+            new_id = profile["disk"]["target_id"].encode()
+            if new_id == label or profile["disk"]["uuid"] == review["clone_source"]["uuid"]:
+                raise RuntimeError("resume clone reused source identity")
+            verify_disk(copy, {**pending, 0: vdi.read_sector(copy, 0)})
+            setup("resume-install", copy, control, Path(profile["iso"]["path"]), new_id,
+                  profile["ram_mib"])
+            verify_disk(copy)
+            run_manager(root, "configure", "Resume", "--eject")
+            checked = run_manager(root, "check", "Resume")["machine"]
+            if checked["boot_order"] != ["disk"] or "target_id" in checked["disk"]:
+                raise RuntimeError("resume clone did not transition to installed")
+            token = uuid4().hex.encode()
+            try:
+                for phase in ("resume-write", "resume-restart"):
+                    boot(copy, phase, token, installed, ram_mib=checked["ram_mib"])
+            finally:
+                vbox("closemedium", "disk", copy, check=False)
+            if digest(disk) != source_hash:
+                raise RuntimeError("resume changed interrupted source")
+            (OUT/"resume-media.log").write_text(
+                f"Source {label.decode()} clone {new_id.decode()}\nUnchanged source SHA256 {source_hash}\n",
+                encoding="ascii")
+
         torn("payload")
         # Reconnect the same disk at successive publication checkpoints.
         # After the final flush it must already be a complete installation.
@@ -170,6 +203,7 @@ def run(export=None):
                 pending[(64 << 21)-1] = bytes(512)
             verify_disk(disk, pending)
             if stage == "data":
+                resume_clone()
                 # Model a subset of unflushed payload writes surviving in
                 # arbitrary order. Leave later sectors present across gaps.
                 cache = Path(directory)/"cache.vdi"

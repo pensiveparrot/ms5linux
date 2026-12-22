@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import managed
 import vdi
 from build import OUT
-from prepare_target import provision, verified_plan
+from prepare_target import inspect_plan, new_marker, provision, verified_plan
 from rescue import inspect_snapshots
 
 DEFAULT = Path.home() / ".ms5linux" / "machines"
@@ -197,7 +197,7 @@ def plan_disk(root, owner, size, fixed, allocated):
                 capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated, file_bytes=required)
 
 
-def clone_builder(stream, source, fixed):
+def clone_builder(stream, source, fixed, *, marker=None):
     # Scan only mapped blocks. A dynamic clone can omit allocated zeroes,
     # including blocks from a fixed source. Keep the source locked until save.
     size = len(source.slots)
@@ -206,8 +206,14 @@ def clone_builder(stream, source, fixed):
         if slot < vdi.FREE-1 and source.read(stream, i) != vdi.ZERO
     ]
 
+    def read(index):
+        block = source.read(stream, index)
+        if index == 0 and marker is not None:
+            return marker + block[512:]
+        return block
+
     def build_clone(path, _disk):
-        result = vdi.publish(path, size, mapped, lambda i: source.read(stream, i), fixed=fixed)
+        result = vdi.publish(path, size, mapped, read, fixed=fixed)
         if result.disk_id == source.disk_id:
             raise ValueError("clone must have an independent UUID")
         return result
@@ -261,24 +267,40 @@ def find(machines, selector):
     return matches[0]
 
 
-def preset_disk(args, item, stack):
+def preset_disk(args, item, stack, inventory):
     """Plan under the registry lock. Keep source handles open through staged publication."""
     if args.iso or args.boot_first == "disk":
         raise ValueError("the ms5linux preset selects its own ISO and boots it first")
-    kind = "installer" if args.install_ms5 else "recovery"
+    kind = "recovery" if args.recover_from else "installer"
     item["iso"] = optical(OUT/f"ms5linux-{kind}-x86_64.iso")
-    if args.install_ms5:
+    if kind == "installer":
         plan = verified_plan(item["iso"]["sha256"])
+        allocated, report = 1, None
+        if args.resume_from:
+            path, expected = args.resume_from
+            stream, source, _ = open_disk(stack, Path(path), inventory=inventory)
+            report = inspect_plan(stream, source, plan)
+            if report["state"] != "resumable":
+                raise ValueError("expected an interrupted matching installation, inspect the source")
+            if expected != report["target_id"]:
+                raise ValueError("source target ID changed, inspect the source")
+            label, replacement = new_marker(plan)
+            if label == expected:
+                raise ValueError("resume clone needs a new target ID")
+            allocated, clone = clone_builder(stream, source, False, marker=replacement)
 
         def build_target(path, disk):
-            image, label = provision(path, plan)
+            if args.resume_from:
+                image, target_id = clone(path, disk), label
+            else:
+                image, target_id = provision(path, plan)
             marker = vdi.read_sector(path, 0)
             # The plan publishes the protective MBR over the marker last.
-            disk.update(target_id=label, marker_sha256=sha256(marker).hexdigest(),
+            disk.update(target_id=target_id, marker_sha256=sha256(marker).hexdigest(),
                         mbr_sha256=sha256(plan[-512:]).hexdigest())
             return image
 
-        return 1, build_target, None
+        return allocated, build_target, report
 
     hashes = json.loads((OUT/"manifest.json").read_text())["sha256"]
     if item["iso"]["sha256"] != hashes["build/ms5linux-recovery-x86_64.iso"]:
@@ -395,8 +417,8 @@ def run(args):
             if size is None:
                 size = 65536
             allocated = size if fixed else 0
-            if args.install_ms5 or args.recover_from:
-                allocated, builder, source_report = preset_disk(args, item, stack)
+            if args.install_ms5 or args.recover_from or args.resume_from:
+                allocated, builder, source_report = preset_disk(args, item, stack, inventory)
             item["disk"] = plan_disk(root, item["id"], size, fixed, allocated)
         order = [k for k in ("iso", "disk") if item[k]]
         first = args.boot_first or next(iter(item["boot_order"]), None)
@@ -474,6 +496,8 @@ def parser():
         if action == "create":
             disk.add_argument("--install-ms5", action="store_true",
                               help="prepare a 64 GiB target and attach the built installer ISO")
+            disk.add_argument("--resume-from", nargs=2, metavar=("VDI", "TARGET_ID"),
+                              help="clone a matching interrupted installation with a new target ID")
             disk.add_argument("--recover-from", type=Path,
                               help="clone an installed 64 GiB VDI and attach the built recovery ISO")
             disk.add_argument("--size-mib", type=int, help="new dynamic disk, default 65536")

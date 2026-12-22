@@ -1,15 +1,12 @@
 """Rehearse offline recovery on a freshly installed disposable guest."""
 import argparse
-import json
 from pathlib import Path
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from build import ESP, LENGTH, OUT, ROOT_SECTORS
 from install_smoke import digest, exercise as install
-import machine
+from machine_smoke import preset, run_manager as manager
 from rescue import rescue
 from smoke import boot, vbox, wait_poweroff
 from vdi import clone, write_sector
@@ -100,19 +97,6 @@ def recovery(conn, log, phase, token, vm):
     conn.sendall(b"shutdown\r")
     receive(b"MS5 shutdown discarding RAM files")
     wait_poweroff(vm)
-
-
-def manager(root, *args):
-    command = [sys.executable, machine.__file__, "--root", root, *args]
-    return json.loads(subprocess.check_output(command, timeout=30))
-
-
-def preset(root, name, *args):
-    created = manager(root, "create", name, *args)
-    checked = manager(root, "check", created["id"])["machine"]
-    if checked != created or checked["boot_order"] != ["iso", "disk"]:
-        raise RuntimeError("preset did not survive a new manager process")
-    return checked
 
 
 def check_recovery(source, restored, tokens, ram_mib):

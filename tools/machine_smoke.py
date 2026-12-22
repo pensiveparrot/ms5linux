@@ -1,5 +1,6 @@
 """Exercise saved host profiles on disposable external VirtualBox guests."""
 from hashlib import file_digest
+from functools import partial
 import json
 from pathlib import Path
 import subprocess
@@ -52,13 +53,26 @@ def exercise(conn, log, phase, token, vm):
         inherited, token = token
         conn.sendall(b"cat profile\r")
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
-    if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write"):
+    if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write", "resume-write"):
         conn.sendall(b"write profile " + token + b"\r")
         receive(b"ms5> ", b"flushed\r\n")
     conn.sendall(b"cat profile\r")
     receive(b"ms5> ", b"\r\n" + token + b"\r\n")
     conn.sendall(b"halt\r")
     receive(b"MS5 halted\r\n", b"MS5 halted")
+
+
+def run_manager(root, *args):
+    command = [sys.executable, machine.__file__, "--root", root, *args]
+    return json.loads(subprocess.check_output(command, timeout=30))
+
+
+def preset(root, name, *args):
+    created = run_manager(root, "create", name, *args)
+    checked = run_manager(root, "check", created["id"])["machine"]
+    if checked != created or checked["boot_order"] != ["iso", "disk"]:
+        raise RuntimeError("preset did not survive a new manager process")
+    return checked
 
 
 def run():
@@ -70,9 +84,7 @@ def run():
             with vdi.locked(path) as stream:
                 return file_digest(stream, "sha256").hexdigest()
 
-        def manager(*args):
-            command = [sys.executable, machine.__file__, "--root", root, *args]
-            return json.loads(subprocess.check_output(command, timeout=20))
+        manager = partial(run_manager, root)
 
         def boot(name, disk, phase, token):
             profile = manager("check", name)["machine"]
