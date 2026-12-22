@@ -144,6 +144,26 @@ The verifier locks the VDI for read-only inspection and checks its layout agains
 
 A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
+## Find and replace text in the shell
+
+Use `find TEXT` to list current files whose name or contents contain the exact text. Each matching name appears once. Matching is case-sensitive and preserves the original UTF-8 encoding. Use `grep NAME TEXT` to display a matching file.
+
+~~~text
+write menu café / café
+find café
+preview menu |café|tea room|
+cat menu
+replace menu |café|tea room|
+cat menu
+previous menu
+~~~
+
+Preview shows `tea room / tea room` and leaves the file unchanged. Replace applies the expression to the current file immediately. It needs no prior preview. Check `previous menu` for the original text before making another edit.
+
+Use `/old/new/`, `|old|new|` or `#old#new#`. Choose a delimiter absent from both strings. Spaces inside the strings are significant. The shell replaces all non-overlapping matches from left to right and skips the inserted text. For example, `replace menu # / ##` removes the spaced slash. There are no regular expressions or escape sequences.
+
+The search text must be nonempty. The result must fit in 1 to 240 bytes. An invalid expression, missing match, unchanged result or size error leaves both snapshots intact. Replacement reuses the existing file slot even when all 32 slots are occupied.
+
 ## Recover a file in the shell
 
 **Stop editing as soon as you notice a mistake.** The filesystem keeps one previous snapshot for the entire volume. Every successful file change, including a VM plan edit or a restore, replaces it. A read or rejected edit preserves it. Use offline recovery on a copy of the disk if you need several older files or want to keep both versions on a full volume.

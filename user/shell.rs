@@ -251,6 +251,7 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
+                print(b"find TEXT preview|replace NAME /old/new/\r\n");
                 print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP ");
                 print(b"display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n")
             }

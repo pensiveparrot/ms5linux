@@ -28,6 +28,46 @@ fn unpack(field: &[u8]) -> &[u8] {
     field.split(|&b| b == 0).next().unwrap_or_default()
 }
 
+// Input and file contents are validated UTF-8. ASCII delimiters cannot split a scalar.
+fn substitute(mut input: &[u8], expression: &[u8], output: &mut [u8]) -> Result<(), &'static [u8]> {
+    let usage: &[u8] = b"usage: preview|replace NAME /old/new/\r\n";
+    let (&delimiter, body) = expression.split_first().ok_or(usage)?;
+    if !matches!(delimiter, b'/' | b'|' | b'#') {
+        return Err(usage);
+    }
+    let mut parts = body.split(|&b| b == delimiter);
+    let old = parts.next().filter(|s| !s.is_empty()).ok_or(usage)?;
+    let new = parts.next().ok_or(usage)?;
+    if parts.next() != Some(&b""[..]) || parts.next().is_some() {
+        return Err(usage);
+    }
+    let mut dest = output.iter_mut();
+    let mut matched = false;
+    while let Some((byte, rest)) = input.split_first() {
+        let piece = if let Some(tail) = input.strip_prefix(old) {
+            matched = true;
+            input = tail;
+            new
+        } else {
+            input = rest;
+            core::slice::from_ref(byte)
+        };
+        for &b in piece {
+            let Some(slot) = dest.next() else {
+                return Err(b"error: too long\r\n");
+            };
+            *slot = b;
+        }
+    }
+    if !matched {
+        return Err(b"no match\r\n");
+    }
+    if unpack(output).is_empty() {
+        return Err(b"error: empty file\r\n");
+    }
+    Ok(())
+}
+
 fn valid_name(name: &[u8]) -> bool {
     (1..=16).contains(&name.len())
         && name != b"."
@@ -237,6 +277,27 @@ impl Root {
         })
     }
 
+    fn find(&self, query: &[u8]) {
+        if query.is_empty() {
+            return print(b"usage: find TEXT\r\n");
+        }
+        let mut any = false;
+        for file in &self.current.files {
+            let name = unpack(&file.name);
+            if [name, unpack(&file.text)]
+                .iter()
+                .any(|field| field.windows(query.len()).any(|w| w == query))
+            {
+                print(name);
+                print(b"\r\n");
+                any = true;
+            }
+        }
+        if !any {
+            print(b"no match\r\n");
+        }
+    }
+
     fn changes(&self) {
         let mut any = false;
         for file in &self.current.files {
@@ -268,6 +329,12 @@ impl Root {
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
         let reviewed = self.revert_review.take();
+        if line == b"find" {
+            return self.find(b"");
+        }
+        if let Some(query) = line.strip_prefix(b"find ") {
+            return self.find(query);
+        }
         if line == b"vm" || line.starts_with(b"vm ") {
             return self.profile(line);
         }
@@ -308,6 +375,24 @@ impl Root {
         let found = source.files.iter().position(|f| unpack(&f.name) == name);
         let mut buffer = [0u8; 240];
         let (target, key, value) = match (op, text) {
+            (b"preview" | b"replace", Some(expression)) => {
+                let Some(file) = found.and_then(|i| files.get(i)) else {
+                    return print(b"error: absent\r\n");
+                };
+                let original = unpack(&file.text);
+                if let Err(message) = substitute(original, expression, &mut buffer) {
+                    return print(message);
+                }
+                let result = unpack(&buffer);
+                if op == b"preview" {
+                    print(result);
+                    return print(b"\r\n");
+                }
+                if result == original {
+                    return print(b"file unchanged\r\n");
+                }
+                (found, name, result)
+            }
             (b"revert", None | Some(b"confirm")) => {
                 let Some(old) = found.and_then(|i| source.files.get(i)) else {
                     return print(b"error: absent from previous snapshot\r\n");

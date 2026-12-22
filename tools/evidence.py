@@ -145,6 +145,8 @@ def package():
                 or b"restore draft draft\r\nsaved in RAM only" not in log
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
+                or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or b"cat draft\r\naaaaaaa\r\n" not in log
                 or b"cat draft\r\ntext\r\n" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
@@ -254,6 +256,13 @@ def package():
             raise ValueError(f"missing recovery refusal: {phase}")
 
     edits = files["build/write.log"]
+    if (b"find menu\r\nmenu\r\nindex\r\n" not in edits
+            or b"preview menu |caf\xc3\xa9|tea room|\r\ntea room / tea room\r\n" not in edits
+            or b"previous menu\r\ntea room / tea room\r\n" not in edits
+            or b"replace long /a/aa/\r\nerror: too long" not in edits
+            or b"replace note /old/new/\r\nflushed" not in edits
+            or b"find new text\r\nnote\r\n" not in files["build/restart.log"]):
+        raise ValueError("missing guest search and replacement evidence")
     if (b"restore draft draft\r\nerror: exists" not in edits
             or b"cat earlier\r\ncaf\xc3\xa9\r\n" not in edits
             or b"restore draft draft\r\nflushed" not in edits
