@@ -268,7 +268,11 @@ def package():
             or b"ERASE " + imported[0].split()[-1] not in install
             or b"MS5 installation verified" not in install
             or b"vm create Lab 1 512 dynamic 4" not in edits
-            or b"Preview only. Use vm update to save.\r\nms5> cat Lab\r\nMS5VM001 1 512 dynamic 4" not in edits
+            or b"Preview only. Use vm update to save.\r\nms5> vm space\r\n"
+            b"Offline profile only. Native VM execution unavailable.\r\n"
+            b"Valid saved plans=1 (host free space unknown)\r\n"
+            b"VDI estimate (MiB) virtual=4 initial=2 maximum=6\r\n"
+            b"ms5> cat Lab\r\nMS5VM001 1 512 dynamic 4" not in edits
             or b"vm update Lab 2 1024 install 65536" not in edits or b"VM plan unchanged." not in edits
             or b"MS5VM001 2 1024 install 65536" not in files["build/machine-restart.log"]):
         raise ValueError("missing guest VM import evidence")
