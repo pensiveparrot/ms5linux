@@ -387,7 +387,7 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update budget fit".split(|&c| c == b' '),
+                b"list space show plan create update budget fit caps".split(|&c| c == b' '),
             ),
             (b"vm", b"show" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
                 let prefix = if first == b"budget" || first == b"fit" {

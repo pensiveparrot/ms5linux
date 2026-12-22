@@ -1,6 +1,9 @@
 //! Offline VM plans in ordinary MS5FS002 text records. No device paths or host commands.
 use super::{decimal, print, unpack, valid_name, Root};
 
+#[path = "vm_caps.rs"]
+mod caps;
+
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
 const FIT_USAGE: &[u8] = b"usage: vm fit VCPUS AVAILABLE_RAM_MiB VDI_MiB [NAME ...]\r\n";
@@ -211,6 +214,12 @@ impl Root {
 
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
+        if line == b"vm caps" {
+            return caps::report(print);
+        }
+        if line.starts_with(b"vm caps ") {
+            return print(b"usage: vm caps\r\n");
+        }
         if let Some(args) = line.strip_prefix(b"vm budget ") {
             return self.budget(args, false);
         }
@@ -234,7 +243,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
-            return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
+            return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
             (Some(b"show"), None) => {

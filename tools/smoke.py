@@ -562,6 +562,7 @@ def exercise(conn, log, phase, token, vm):
                     (b"run wc test", b"2 words, 12 bytes"),
                     (b"grep test usable", b"\r\nstill usable\r\n")],
         "write": [
+            (b"vm caps", b"Firmware enablement unchecked. Offline VM plans available."),
             (b"calc -14 + 3", b"\r\n-11\r\n"),
             (b"calc 0 - 9", b"\r\n-9\r\n"),
             (b"calc -17 / 3", b"\r\n-5\r\n"),

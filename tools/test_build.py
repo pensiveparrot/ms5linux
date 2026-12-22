@@ -14,6 +14,16 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class VmCapabilities(unittest.TestCase):
+    def test_cpu_feature_reports(self):
+        rustc, _ = toolchain()
+        with TemporaryDirectory() as folder:
+            exe = Path(folder)/"vm_caps.exe"
+            subprocess.run([rustc, "--edition=2021", "-Dwarnings", "--test",
+                            OUT.parent/"boot/vm_caps.rs", "-o", exe], check=True)
+            subprocess.run([exe], check=True, timeout=30)
+
+
 class PowerEvidence(unittest.TestCase):
     def test_installer_sector_evidence(self):
         from evidence import SECTOR_CUTS, verify_sector_cuts

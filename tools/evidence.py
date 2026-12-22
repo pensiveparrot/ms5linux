@@ -212,6 +212,8 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or b"VMX not exposed\r\nSVM not exposed\r\nNo virtualization extensions visible." not in log
+                or b"Firmware enablement unchecked. Offline VM plans available." not in log
                 or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log
                 or b"layout save dvorak\r\nsaved in RAM only" not in log
                 or b"layout load\r\nlayout: dvorak" not in log

@@ -128,6 +128,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Save persistent and one-time boot choices together on creation and guest plan import. Bind new disk UUIDs after publication, check changed confirmations and exercise an ISO-first installer handoff with persistent disk priority.
 - [x] Persist a one-time boot medium per stopped host profile. Verify attachment identity, isolate choices across VMs and test interrupted consumption and an external installer boot.
 - [x] Store bounded firmware test variables per stopped profile on the host. Check namespace isolation, clone independence and interrupted updates.
+- [x] Report guest-visible VMX, SVM and NPT capabilities in the shell. Keep offline planning usable when nested virtualization is hidden.
 - [ ] Integrate the registry and creation wizard into the guest desktop, isolate firmware variables per VM and qualify host restart with a bootable installer ISO.
 - [ ] Prototype kernel VM handles, guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 

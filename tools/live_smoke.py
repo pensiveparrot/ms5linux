@@ -26,6 +26,13 @@ def exercise(conn, log, phase, token, vm):
 
     prompt = b"ms5> "
     receive(prompt, b"MS5 LIVE root=ram")
+    conn.sendall(b"vm ca\t\r")
+    receive(prompt, b"vm caps\r\nOffline profile only. Native VM execution unavailable.\r\n"
+            b"CPU features visible to ms5linux\r\nVMX not exposed\r\nSVM not exposed\r\n"
+            b"No virtualization extensions visible. Check firmware or nested VM settings.\r\n"
+            b"Firmware enablement unchecked. Offline VM plans available.")
+    conn.sendall(b"vm caps Lab\r")
+    receive(prompt, b"usage: vm caps")
     conn.sendall(b"df\r")
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
     conn.sendall(b"previous\r")

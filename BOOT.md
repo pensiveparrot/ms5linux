@@ -541,6 +541,12 @@ A fixed disk writes every logical block. A dynamic clone scans mapped 1 MiB bloc
 
 Clones have fresh VDI identifiers and no parent dependency. File contents, guest partition identifiers and any installer preparation marker are copied exactly. Use --install-ms5 to create a fresh installation target with a unique marker.
 
+### Check virtualization features
+
+Run `vm caps` in a live or persistent shell. The report describes the CPU presented to ms5linux. Inside VirtualBox, the physical CPU may support features the outer VM hides. If both VMX and SVM are absent, check whether the host firmware and outer hypervisor expose virtualization. You can still create, edit and budget offline plans.
+
+The report distinguishes exposed AMD nested paging (NPT), a missing NPT bit and an unavailable feature leaf. It leaves Intel EPT and firmware enablement unchecked. Even when extensions are visible, native VM execution is unavailable in this build.
+
 ### Check a VM resource budget
 
 Use `vm budget VCPUS RAM_MiB VDI_MiB [NAME ...]` to compare saved plans with limits you choose. Omit names to count all valid plans as if they ran together. Supply one or more names to check just those plans. Tab completes the subcommand and saved plan names.
