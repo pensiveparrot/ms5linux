@@ -3,7 +3,7 @@ from pathlib import Path
 from build import ROOT_SECTORS, SNAPSHOT
 import re
 import socket
-from vdi import clone, read_sector, write_sector
+from vdi import clone, compare, read_sector, write_sector
 from struct import unpack
 import subprocess
 import time
@@ -1117,11 +1117,34 @@ def run_copy(image, phases, token, runner=exercise):
         disk.unlink(missing_ok=True)
 
 
+def compact_boot(image, token):
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=OUT) as folder:
+        fixed = Path(folder)/"fixed.vdi"
+        compact = Path(folder)/"compact.vdi"
+        original = clone(image, fixed, fixed=True)
+        review = clone(fixed, compact, fixed=False, review=True)
+        if compact.exists() or review["file_bytes"] >= original.info()["file_bytes"]:
+            raise RuntimeError("expected a smaller unpublished clone")
+        clone(fixed, compact, fixed=False)
+        report = compare(fixed, compact)
+        if not report["equal"] or report["same_uuid"] or compact.stat().st_size != review["file_bytes"]:
+            raise RuntimeError("unexpected compact clone contents, identity or length")
+        try:
+            for phase in TRANSFER_PHASES:
+                boot(compact, phase, token, ram_mib=1024)
+        finally:
+            vbox("closemedium", "disk", compact, check=False)
+        if not compare(image, fixed)["equal"]:
+            raise RuntimeError("guest edits changed the fixed source")
+        print("PASS standalone compact clone review and cold restart")
+
+
 def run():
     token = uuid.uuid4().hex.encode()
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
-    run_copy(OUT/"ms5linux-x86_64.vdi", TRANSFER_PHASES, token)
+    compact_boot(OUT/"ms5linux-x86_64.vdi", token)
     run_copy(OUT/"ms5linux-x86_64.vdi", ROLLBACK_PHASES, token)
     run_copy(OUT/"ms5linux-x86_64.vdi", DISPLAY_PHASES, token)
     for phase in MODES:

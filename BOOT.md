@@ -1086,6 +1086,20 @@ On Windows the editor opens an existing regular file without sharing and verifie
 
 An interrupted command can leave a private .ms5-vdi- staging directory. Preserve the source and validate any published output before use. The tool has no automatic cleanup after process termination or guest UI. Host power-loss durability of directory changes remains unqualified.
 
+### Preview and compact a standalone VDI
+
+Power off the source and release it from other editors. Use the fixed copy from the preceding example and an unused destination path.
+
+~~~powershell
+python tools/vdi.py clone build/fixed-boot.vdi build/compact.vdi --dynamic --review
+python tools/vdi.py clone build/fixed-boot.vdi build/compact.vdi --dynamic
+python tools/vdi.py compare build/fixed-boot.vdi build/compact.vdi
+~~~
+
+Review reports the planned format, capacity, mapped block count, VDI length (`file_bytes`), free bytes on the destination filesystem and any `shortfall_bytes`. It creates no output and reserves no space. The clone command checks again and refuses an existing target or a shortfall. Filesystem overhead and concurrent writes can still cause a later failure.
+
+Use `--dynamic` to scan mapped blocks and omit those containing only zeros. This works on both fixed and dynamic sources. It preserves guest-visible bytes and capacity. It cannot reclaim deleted file contents that still contain nonzero bytes. Use `--fixed` to write all blocks. Omit both options to keep the source allocation type and mapped zero blocks. All three modes accept `--review`. Expect `equal` true and `same_uuid` false before booting the copy.
+
 ### Compare stopped virtual disks
 
 Power off both machines and release the disk files. Compare two distinct standalone files of the same virtual capacity. The second example uses the UUIDs from `python tools/machine.py disks` for two disks in one registry.

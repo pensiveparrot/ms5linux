@@ -74,6 +74,65 @@ class Disks(unittest.TestCase):
             self.assertEqual(sha256(self.source.read_bytes()).digest(), digest)
             self.target.unlink()
 
+    def test_compact_clone_cli_and_review(self):
+        marker = bytes(BLOCK-1) + b"!"
+        publish(self.source, 4, (), lambda i: marker if i == 3 else ZERO, fixed=True)
+        before = self.source.read_bytes()
+        cmd = [sys.executable, Path(__file__).with_name("vdi.py"), "clone", self.source, self.target]
+        review = json.loads(subprocess.check_output([*cmd, "--dynamic", "--review"]))
+        self.assertFalse(review["saved"])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(review["source"]["format"], "fixed")
+        self.assertEqual(review["format"], "dynamic")
+        self.assertEqual(review["file_bytes"], DATA + BLOCK)
+        self.assertEqual(review["shortfall_bytes"], 0)
+        copy = json.loads(subprocess.check_output([*cmd, "--dynamic"]))
+        for field in ("format", "capacity_bytes", "allocated_blocks", "file_bytes"):
+            self.assertEqual(copy[field], review[field])
+        self.assertEqual(self.target.stat().st_size, review["file_bytes"])
+        report = compare(self.source, self.target)
+        self.assertTrue(report["equal"])
+        self.assertFalse(report["same_uuid"])
+        write_sector(self.target, 0, b"m"*512)
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_compact_clone_sparse_permuted_and_zero(self):
+        publish(self.source, MAX_BLOCKS, [0, 1], lambda i: ZERO if i else b"a"*BLOCK)
+        with self.source.open("r+b") as stream:
+            stream.seek(BLOCK)
+            stream.write(bytes.fromhex("01000000 feffffff"))
+            stream.seek(BLOCK + 4*(MAX_BLOCKS-1))
+            stream.write(bytes(4))
+        self.assertEqual(clone(self.source, self.target, review=True)["allocated_blocks"], 2)
+        fixed = clone(self.source, self.target, True, review=True)
+        self.assertEqual(fixed["file_bytes"], DATA + MAX_BLOCKS*BLOCK)
+        result = clone(self.source, self.target, False)
+        self.assertEqual(result.info()["allocated_blocks"], 1)
+        self.assertEqual(result.slots[-1], 0)
+        self.assertTrue(compare(self.source, self.target)["equal"])
+
+    def test_clone_review_space_and_revalidation(self):
+        create(self.source, 2, True)
+        with patch("vdi.disk_usage") as usage:
+            usage.return_value.free = DATA - 1
+            plan = clone(self.source, self.target, False, review=True)
+            usage.assert_called_once_with(self.target.parent)
+            self.assertEqual(plan["shortfall_bytes"], 1)
+            with self.assertRaisesRegex(OSError, "requires"):
+                clone(self.source, self.target, False)
+            self.assertFalse(self.target.exists())
+            usage.return_value.free = DATA
+            self.assertEqual(clone(self.source, self.target, False, review=True)["shortfall_bytes"], 0)
+            write_sector(self.source, 5, b"m"*512)
+            with self.assertRaisesRegex(OSError, "requires"):
+                clone(self.source, self.target, False)
+        with locked(self.source), self.assertRaises(OSError):
+            clone(self.source, self.target, False, review=True)
+        self.target.write_bytes(b"other")
+        with self.assertRaises(FileExistsError):
+            clone(self.source, self.target, False, review=True)
+        self.assertEqual(self.target.read_bytes(), b"other")
+
     def test_permuted_map_and_explicit_zero(self):
         publish(self.source, 3, [0, 1], lambda i: bytes([i+1])*BLOCK)
         with self.source.open("r+b") as stream:

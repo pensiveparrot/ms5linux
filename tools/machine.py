@@ -219,13 +219,6 @@ def plan_disk(root, owner, size, fixed, allocated):
                 capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated, file_bytes=required)
 
 
-def nonzero_blocks(stream, source):
-    """Use the same logical block selection for space estimates and dynamic clones."""
-    for i, slot in enumerate(source.slots):
-        if slot < vdi.FREE-1 and source.read(stream, i) != vdi.ZERO:
-            yield i
-
-
 def open_managed_disk(doc, stack, key):
     record = managed.lookup(doc, key)
     path = Path(record["path"])
@@ -240,7 +233,7 @@ def disk_space(doc, stack, key, scan):
     path = Path(info["path"])
     growth = remaining_growth(info)
     if scan:
-        count = sum(1 for _ in nonzero_blocks(stream, source))
+        count = sum(1 for _ in vdi.nonzero_blocks(stream, source))
         info["mapped_zero_blocks"] = info["allocated_blocks"] - count
         info["dynamic_clone_bytes"] = vdi.DATA + count * vdi.BLOCK
     free = disk_usage(path.parent).free
@@ -254,7 +247,7 @@ def disk_space(doc, stack, key, scan):
 def clone_builder(stream, source, fixed, *, marker=None):
     # Keep the source locked until save.
     size = len(source.slots)
-    mapped = range(size) if fixed else list(nonzero_blocks(stream, source))
+    mapped = range(size) if fixed else list(vdi.nonzero_blocks(stream, source))
 
     def read(index):
         block = source.read(stream, index)

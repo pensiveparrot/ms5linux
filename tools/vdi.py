@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from shutil import disk_usage
 import stat
 from struct import Struct, pack, pack_into, unpack_from
 from tempfile import TemporaryDirectory
@@ -313,12 +314,38 @@ def create(path, mib, fixed=False):
     return publish(path, mib, (), lambda index: ZERO, fixed=fixed)
 
 
-def clone(source, target, fixed=None):
+def nonzero_blocks(stream, image):
+    """Logical blocks needed by both standalone and managed compact clones."""
+    for index, slot in enumerate(image.slots):
+        if slot < FREE-1 and image.read(stream, index) != ZERO:
+            yield index
+
+
+def clone(source, target, fixed=None, *, review=False):
+    check_path(target)
+    if os.path.lexists(target):
+        raise FileExistsError(target)
     with locked(source) as stream:
         image = parse(stream)
-        indices = (i for i, slot in enumerate(image.slots) if slot < FREE-1)
-        return publish(target, len(image.slots), indices, lambda i: image.read(stream, i),
-                       fixed=image.fixed if fixed is None else fixed)
+        blocks = len(image.slots)
+        output_fixed = image.fixed if fixed is None else fixed
+        if output_fixed:
+            indices = range(blocks)
+        elif fixed is False:
+            indices = list(nonzero_blocks(stream, image))
+        else:
+            # Default clones retain mapped zero blocks without an extra data scan.
+            indices = [i for i, slot in enumerate(image.slots) if slot < FREE-1]
+        required = DATA + len(indices)*BLOCK
+        free = disk_usage(target.parent).free
+        if review:
+            return dict(saved=False, source=image.info(), target=str(target.absolute()),
+                        format="fixed" if output_fixed else "dynamic", capacity_bytes=blocks*BLOCK,
+                        allocated_blocks=len(indices), file_bytes=required, host_free_bytes=free,
+                        shortfall_bytes=max(0, required-free))
+        if required > free:
+            raise OSError(f"clone requires {required} bytes, only {free} available")
+        return publish(target, blocks, indices, lambda i: image.read(stream, i), fixed=output_fixed)
 
 
 def compare_images(left_stream, left, right_stream, right):
@@ -371,8 +398,14 @@ def main():
             sub.add_argument("mib", type=int)
         if name in ("clone", "compare"):
             sub.add_argument("target", type=Path)
-        if name in ("create", "clone"):
-            sub.add_argument("--fixed", action="store_true", default=None)
+        if name == "create":
+            sub.add_argument("--fixed", action="store_true")
+        if name == "clone":
+            mode = sub.add_mutually_exclusive_group()
+            mode.add_argument("--fixed", action="store_true", default=None, help="materialize every block")
+            mode.add_argument("--dynamic", dest="fixed", action="store_false", default=None,
+                              help="omit all-zero blocks in an independent dynamic copy")
+            sub.add_argument("--review", action="store_true", help="estimate destination space without writing")
     args = parser.parse_args()
     try:
         if args.action == "compare":
@@ -391,6 +424,9 @@ def main():
         elif args.action == "create":
             image = create(args.path, args.mib, args.fixed)
         elif args.action == "clone":
+            if args.review:
+                print(json.dumps(clone(args.path, args.target, args.fixed, review=True), indent=2))
+                return
             image = clone(args.path, args.target, args.fixed)
         else:
             with locked(args.path) as stream:

@@ -122,6 +122,10 @@ The registry keys a stopped machine and its firmware variables by machine UUID. 
 
 The host manager validates the source under the registry lock and holds its disk lock through publication. It copies persistent resource and boot settings into a fresh profile, rechecks the ISO digest and shares only the read-only ISO. Firmware variables and one-time overrides remain with the source. The VDI follows the managed disk publication procedure. A final registry commit attaches the independent disk and registers its machine together. A crash between publication and registration leaves a recoverable detached disk.
 
+### Standalone clone sizing
+
+The offline editor and managed disk builder share the logical nonzero block scan for compact dynamic copies. A review holds the source lock and counts one MiB per selected block plus two MiB of metadata. Fixed copies use the virtual block count. Default dynamic copies use the existing mapped block count. Execution repeats selection and checks free space on the destination volume before staging. Neither path rewrites the original image.
+
 ### Offline disk comparison
 
 Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, validates equal capacities and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.
