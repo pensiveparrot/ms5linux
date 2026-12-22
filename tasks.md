@@ -135,6 +135,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Load and verify bounded files in stopped VM memory. Test page crossings, failed writes across holes, 64-bit offsets, independent handles and cold boot.
 - [x] Protect stopped VM page ranges in software. Test cross-page writes, unmapping, verification, permission rollback on gaps and handle reuse.
 - [x] Exercise virtual COM1 output and halt events in a bounded x86 software interpreter. Test read-only fetch across pages, denied ports, malformed input and instruction limits.
+- [x] Pause, resume and stop per-handle serial diagnostics. Retain the total instruction limit and pending output, block conflicting mutations and isolate simultaneous sessions.
 - [ ] Implement hardware guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06

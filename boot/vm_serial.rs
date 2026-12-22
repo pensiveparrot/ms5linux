@@ -32,6 +32,7 @@ struct Cpu {
 }
 
 enum Exit {
+    Continue,
     Out(u16, u8),
     Halt,
 }
@@ -43,43 +44,76 @@ impl Cpu {
         Ok(byte)
     }
 
-    fn run(&mut self, code: &[u8], budget: &mut u32) -> Result<Exit, Error> {
-        loop {
-            *budget = budget
-                .checked_sub(1)
-                .ok_or(&b"error: VM instruction limit\r\n"[..])?;
-            match self.fetch(code)? {
-                0x90 => {}
-                0xba => self.dx = u16::from_le_bytes([self.fetch(code)?, self.fetch(code)?]),
-                0xb0 => self.al = self.fetch(code)?,
-                0xee => return Ok(Exit::Out(self.dx, self.al)),
-                0xeb => {
-                    let delta = self.fetch(code)? as i8;
-                    self.ip = self.ip.checked_add_signed(delta as isize).ok_or(FETCH)?;
-                }
-                0xf4 => return Ok(Exit::Halt),
-                _ => return Err(b"error: unsupported VM instruction\r\n"),
+    fn step(&mut self, code: &[u8]) -> Result<Exit, Error> {
+        match self.fetch(code)? {
+            0x90 => {}
+            0xba => self.dx = u16::from_le_bytes([self.fetch(code)?, self.fetch(code)?]),
+            0xb0 => self.al = self.fetch(code)?,
+            0xee => return Ok(Exit::Out(self.dx, self.al)),
+            0xeb => {
+                let delta = self.fetch(code)? as i8;
+                self.ip = self.ip.checked_add_signed(delta as isize).ok_or(FETCH)?;
             }
+            0xf4 => return Ok(Exit::Halt),
+            _ => return Err(b"error: unsupported VM instruction\r\n"),
         }
+        Ok(Exit::Continue)
     }
 }
 
-// Resume after each virtual port exit with the same instruction budget.
-// Only publish printable output on a clean HLT.
-pub fn capture<'a>(code: &[u8], output: &'a mut [u8]) -> Result<&'a [u8], Error> {
-    let mut cpu = Cpu::default();
-    let mut budget = 256;
-    let mut used = 0usize;
-    loop {
-        match cpu.run(code, &mut budget)? {
-            Exit::Halt => return output.get(..used).ok_or(FULL),
-            Exit::Out(0x3f8, byte @ 0x20..=0x7e) => {
-                *output.get_mut(used).ok_or(FULL)? = byte;
-                used = used.checked_add(1).ok_or(FULL)?;
+const LIMIT: Error = b"error: VM instruction limit\r\n";
+
+pub struct Session {
+    cpu: Cpu,
+    code: [u8; 120],
+    len: usize,
+    output: [u8; 64],
+    used: usize,
+    remaining: u32,
+}
+
+impl Session {
+    pub fn new(code: &[u8]) -> Result<Self, Error> {
+        let mut snapshot = [0; 120];
+        snapshot
+            .get_mut(..code.len())
+            .ok_or(FETCH)?
+            .copy_from_slice(code);
+        Ok(Self {
+            cpu: Cpu::default(),
+            code: snapshot,
+            len: code.len(),
+            output: [0; 64],
+            used: 0,
+            remaining: 256,
+        })
+    }
+
+    pub fn remaining(&self) -> u32 {
+        self.remaining
+    }
+
+    // Only a clean HLT publishes the buffered output. Each instruction,
+    // including an OUT or HLT, counts against both limits.
+    pub fn advance(&mut self, steps: u32) -> Result<Option<&[u8]>, Error> {
+        let code = self.code.get(..self.len).ok_or(FETCH)?;
+        for _ in 0..steps {
+            self.remaining = self.remaining.checked_sub(1).ok_or(LIMIT)?;
+            match self.cpu.step(code)? {
+                Exit::Continue => {}
+                Exit::Halt => return self.output.get(..self.used).map(Some).ok_or(FULL),
+                Exit::Out(0x3f8, byte @ 0x20..=0x7e) => {
+                    *self.output.get_mut(self.used).ok_or(FULL)? = byte;
+                    self.used = self.used.checked_add(1).ok_or(FULL)?;
+                }
+                Exit::Out(0x3f8, _) => return Err(b"error: nonprintable virtual COM1 byte\r\n"),
+                Exit::Out(_, _) => return Err(b"error: unsupported virtual port\r\n"),
             }
-            Exit::Out(0x3f8, _) => return Err(b"error: nonprintable virtual COM1 byte\r\n"),
-            Exit::Out(_, _) => return Err(b"error: unsupported virtual port\r\n"),
         }
+        if self.remaining == 0 {
+            return Err(LIMIT);
+        }
+        Ok(None)
     }
 }
 
@@ -88,14 +122,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serial_and_fresh_registers() {
+    fn pause_across_output_and_resume() {
         let mut bytes = [0; 120];
         let code = decode(b"BAf803b04fee90b04beef4", &mut bytes).unwrap();
-        let mut out = [0; 2];
-        assert_eq!(capture(code, &mut out), Ok(&b"OK"[..]));
-        assert!(capture(&[0xee], &mut out).is_err());
-        assert_eq!(capture(code, &mut [0; 1]), Err(FULL));
-        assert_eq!(capture(&[0xeb, 1, 0xff, 0xf4], &mut out), Ok(&b""[..]));
+        let mut session = Session::new(code).unwrap();
+        bytes.fill(0);
+        assert_eq!(session.advance(3), Ok(None));
+        assert_eq!(session.remaining(), 253);
+        assert_eq!(session.advance(2), Ok(None));
+        assert_eq!(session.advance(2), Ok(Some(&b"OK"[..])));
+        assert!(Session::new(&[0xee]).unwrap().advance(1).is_err());
+        assert_eq!(
+            Session::new(&[0xeb, 1, 0xff, 0xf4]).unwrap().advance(2),
+            Ok(Some(&b""[..]))
+        );
     }
 
     #[test]
@@ -104,18 +144,26 @@ mod tests {
             assert_eq!(decode(text.as_bytes(), &mut [0; 1]), Err(HEX));
         }
         for code in [&[0xba, 1][..], &[0xb0], &[0xeb, 0xfd], &[0xeb, 0], &[0x90]] {
-            assert_eq!(capture(code, &mut []), Err(FETCH));
+            assert_eq!(Session::new(code).unwrap().advance(256), Err(FETCH));
         }
-        assert!(capture(&[0xff], &mut []).is_err());
-        assert!(capture(&[0xba, 0xf8, 3, 0xb0, 27, 0xee, 0xf4], &mut [0]).is_err());
-        assert_eq!(
-            capture(&[0xeb, 0xfe], &mut []),
-            Err(&b"error: VM instruction limit\r\n"[..])
-        );
-        let mut code = [0x90; 257];
-        code[256] = 0xf4;
-        assert!(capture(&code, &mut []).is_err());
-        code[255] = 0xf4;
-        assert!(capture(&code, &mut []).is_ok());
+        assert!(Session::new(&[0; 121]).is_err());
+        assert!(Session::new(&[0xff]).unwrap().advance(1).is_err());
+        assert!(Session::new(&[0xba, 0xf8, 3, 0xb0, 27, 0xee, 0xf4])
+            .unwrap()
+            .advance(4)
+            .is_err());
+        let mut outputs = Session::new(&[0xba, 0xf8, 3, 0xb0, 65, 0xee, 0xeb, 0xfd]).unwrap();
+        assert_eq!(outputs.advance(130), Ok(None));
+        assert_eq!(outputs.advance(1), Err(FULL));
+    }
+
+    #[test]
+    fn resumes_do_not_refresh_budget() {
+        let mut session = Session::new(&[0xeb, 0xfe]).unwrap();
+        assert_eq!(session.advance(255), Ok(None));
+        assert_eq!(session.advance(1), Err(LIMIT));
+        let mut last = Session::new(&[0xf4]).unwrap();
+        last.remaining = 1;
+        assert_eq!(last.advance(1), Ok(Some(&b""[..])));
     }
 }

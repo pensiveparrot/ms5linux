@@ -3,8 +3,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 #[path = "vm_caps.rs"]
 mod caps;
-#[path = "vm_serial.rs"]
-mod serial;
+use super::serial;
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
@@ -237,29 +236,49 @@ impl Root {
                 Err(message) => print(message),
             };
         }
-        if command == Some(b"serial") {
-            const USAGE: &[u8] = b"usage: vm serial ID BYTE_OFFSET BYTE_COUNT (1-120)\r\n";
-            let id = words.next().and_then(|s| number(s, 1, u32::MAX));
-            let offset = words.next().and_then(unsigned);
-            let len = words.next().and_then(|s| number(s, 1, 120));
-            let (Some(id), Some(offset), Some(len), None) = (id, offset, len, words.next()) else {
-                return print(USAGE);
+        if command == Some(b"stop") {
+            let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
+                return print(b"usage: vm stop ID\r\n");
             };
-            let mut buffer = [0; 120];
-            let Some(code) = buffer.get_mut(..len as usize) else {
-                return print(USAGE);
-            };
-            if let Err(message) = self.handles.fetch(id, offset, code) {
-                return print(message);
+            if words.next().is_some() {
+                return print(b"usage: vm stop ID\r\n");
             }
-            return match serial::capture(code, &mut [0; 64]) {
-                Ok(output) => {
-                    print(b"Software x86 HLT, virtual COM1: ");
-                    print(output);
-                    print(b"\r\n");
-                }
+            return match self.handles.stop(id) {
+                Ok(()) => print(b"Software serial diagnostic stopped\r\n"),
                 Err(message) => print(message),
             };
+        }
+        if let Some(op @ (b"serial" | b"resume")) = command {
+            const USAGE: &[u8] = b"usage: vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS]\r\n";
+            let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
+                return print(USAGE);
+            };
+            let start = if op == b"serial" {
+                let offset = words.next().and_then(unsigned);
+                let len = words.next().and_then(|s| number(s, 1, 120));
+                let (Some(offset), Some(len)) = (offset, len) else {
+                    return print(USAGE);
+                };
+                Some((offset, len as usize))
+            } else {
+                None
+            };
+            let steps = match words.next() {
+                None => 256,
+                Some(value) => {
+                    let Some(n) = number(value, 1, 256) else {
+                        return print(USAGE);
+                    };
+                    n
+                }
+            };
+            if words.next().is_some() {
+                return print(USAGE);
+            }
+            if let Err(message) = self.handles.serial(id, start, steps) {
+                print(message);
+            }
+            return;
         }
         if let Some(op @ (b"load" | b"verify" | b"hex")) = command {
             const USAGE: &[u8] = b"usage: vm load|verify|hex ID BYTE_OFFSET FILE\r\n";
@@ -359,7 +378,7 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
-            print(b"vm serial ID BYTE_OFFSET BYTE_COUNT\r\n");
+            print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");

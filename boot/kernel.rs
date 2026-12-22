@@ -7,7 +7,7 @@ pub extern "win64" fn start() -> ! {
     }
     print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
     print(b"MS5 frames=dynamic partial-oom=ok\r\n");
-    if crate::fs::handles::probe().is_none() {
+    if unsafe { crate::fs::handles::probe() }.is_none() {
         print(b"FAIL VM handle isolation\r\n");
         crate::halt();
     }

@@ -1,6 +1,6 @@
 //! Shell-only stopped VM prototypes. The boot CPU serializes access through
 //! the shell call gate. No worker, hardware page tables or vCPU exists yet.
-use super::{decimal, print, store, unpack};
+use super::{decimal, print, serial::Session, store, unpack};
 use crate::frames::{self, Frame};
 
 const PAGE: usize = 4096;
@@ -9,6 +9,8 @@ const OOM: &[u8] = b"error: insufficient VM frames\r\n";
 const UNKNOWN: &[u8] = b"error: unknown VM handle\r\n";
 type Status = Result<(), &'static [u8]>;
 
+const PAUSED: &[u8] = b"error: resume or stop the paused diagnostic first\r\n";
+const IDLE: &[u8] = b"error: no paused diagnostic\r\n";
 const READ_ONLY: &[u8] = b"error: VM page is read-only\r\n";
 const UNBACKED: &[u8] = b"error: range contains unbacked pages\r\n";
 
@@ -46,6 +48,7 @@ struct Machine {
     name: [u8; 16],
     cpus: u32,
     ram: u32,
+    paused: Option<Session>,
     low: Page,
     high: Page,
     extra: [Option<(u32, Page)>; EXTRA],
@@ -219,6 +222,7 @@ impl Table {
             name: label,
             cpus,
             ram,
+            paused: None,
             low: Page::new(low),
             high: Page::new(high),
             extra: [const { None }; EXTRA],
@@ -239,8 +243,45 @@ impl Table {
             .ok_or(UNKNOWN)
     }
 
-    pub fn protect(&mut self, id: u32, first: u32, count: u32, read_only: bool) -> Status {
+    fn stopped(&mut self, id: u32) -> Result<&mut Machine, &'static [u8]> {
         let machine = self.machine(id)?;
+        if machine.paused.is_some() {
+            return Err(PAUSED);
+        }
+        Ok(machine)
+    }
+
+    pub fn stop(&mut self, id: u32) -> Status {
+        self.machine(id)?.paused.take().ok_or(IDLE)?;
+        Ok(())
+    }
+
+    pub fn serial(&mut self, id: u32, start: Option<(usize, usize)>, steps: u32) -> Status {
+        // Take ownership on resume. Errors and HLT drop the session. Only a
+        // successful pause puts it back into this handle.
+        let mut session = if let Some((offset, len)) = start {
+            let mut buffer = [0; 120];
+            let code = buffer.get_mut(..len).ok_or(UNBACKED)?;
+            self.fetch(id, offset, code)?;
+            Session::new(code)?
+        } else {
+            self.machine(id)?.paused.take().ok_or(IDLE)?
+        };
+        if let Some(output) = session.advance(steps)? {
+            print(b"Software x86 HLT, virtual COM1: ");
+            print(output);
+            print(b"\r\n");
+        } else {
+            print(b"Software serial paused, instructions remaining=");
+            decimal(session.remaining());
+            print(b"\r\n");
+            self.machine(id)?.paused = Some(session);
+        }
+        Ok(())
+    }
+
+    pub fn protect(&mut self, id: u32, first: u32, count: u32, read_only: bool) -> Status {
+        let machine = self.stopped(id)?;
         let end = first.checked_add(count).ok_or(UNBACKED)?;
         if count == 0 || count as usize > EXTRA + 2 || end > machine.page_count() {
             return Err(UNBACKED);
@@ -256,9 +297,9 @@ impl Table {
     }
 
     // Discard the scratch buffer on any failed fetch before interpreting it.
-    pub fn fetch(&mut self, id: u32, start: usize, code: &mut [u8]) -> Status {
+    fn fetch(&mut self, id: u32, start: usize, code: &mut [u8]) -> Status {
         const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
-        let machine = self.machine(id)?;
+        let machine = self.stopped(id)?;
         let end = start.checked_add(code.len()).ok_or(RANGE)?;
         for (addr, byte) in (start..end).zip(code) {
             let page = machine.at(addr).ok_or(RANGE)?;
@@ -273,6 +314,9 @@ impl Table {
     pub fn transfer(&mut self, id: u32, start: usize, data: &[u8], load: bool) -> Status {
         const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
         let machine = self.machine(id)?;
+        if load && machine.paused.is_some() {
+            return Err(PAUSED);
+        }
         if data.is_empty() {
             return Err(b"error: empty VM input\r\n");
         }
@@ -303,7 +347,7 @@ impl Table {
     }
 
     pub fn change(&mut self, id: u32, first: u32, count: u32, map: bool) -> Status {
-        self.machine(id)?
+        self.stopped(id)?
             .change(first, count, map, || unsafe { Frame::take() })
     }
 
@@ -330,7 +374,13 @@ impl Table {
             decimal(m.ram);
             print(b" backed-KiB=");
             decimal(8 + 4 * m.extra.iter().flatten().count() as u32);
-            print(b" stopped\r\n");
+            if let Some(session) = &m.paused {
+                print(b" serial-paused remaining=");
+                decimal(session.remaining());
+                print(b"\r\n");
+            } else {
+                print(b" stopped\r\n");
+            }
             count = count.saturating_add(1);
         }
         print(b"VM handles=");
@@ -343,10 +393,10 @@ impl Table {
     }
 }
 
-// Run before enabling interrupts, against real supervisor frames.
-pub fn probe() -> Option<()> {
-    let before = unsafe { frames::free() };
-    let mut table = Table::new();
+// Safety: run once with interrupts masked, before the shell owns HANDLES.
+pub unsafe fn probe() -> Option<()> {
+    let before = frames::free();
+    let table = &mut *core::ptr::addr_of_mut!(super::HANDLES);
     let mut single = Some(unsafe { Frame::take()? });
     table.allocate(b"partial", 1, 512, || single.take()).err()?;
     if unsafe { frames::free() } != before {
@@ -433,5 +483,6 @@ pub fn probe() -> Option<()> {
         return None;
     }
     table.clear();
-    (unsafe { frames::free() } == before).then_some(())
+    table.last = 0;
+    (frames::free() == before).then_some(())
 }

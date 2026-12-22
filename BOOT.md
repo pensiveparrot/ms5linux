@@ -614,9 +614,26 @@ vm close 1
 
 Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, send O and K, then halt the interpreter. The handle stays stopped.
 
-`vm hex ID BYTE_OFFSET FILE` decodes pairs of hexadecimal digits from a guest text file. Supply 2 to 240 digits without spaces or a prefix. Decoding finishes before copying into writable pages. `vm serial ID BYTE_OFFSET BYTE_COUNT` reads 1 to 120 bytes from fully backed, read-only pages. Offsets and counts are decimal. The interpreter starts with zeroed registers and discards its state on return.
+`vm hex ID BYTE_OFFSET FILE` decodes pairs of hexadecimal digits from a guest text file. Supply 2 to 240 digits without spaces or a prefix. Decoding finishes before copying into writable pages. `vm serial ID BYTE_OFFSET BYTE_COUNT` reads 1 to 120 bytes from fully backed, read-only pages. Offsets and counts are decimal. Each new diagnostic starts with zeroed registers. A halt or interpreter error discards its state.
 
 This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `OUT DX, AL`, `NOP`, short relative `JMP` and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
+
+### Pause and resume the serial diagnostic
+
+In the example above, replace the `vm serial` line with these commands.
+
+```text
+vm serial 1 0 10 3
+vm handles
+vm resume 1 2
+vm resume 1
+```
+
+The first three instructions send O into the private buffer. The diagnostic pauses with 253 instructions left. Two more instructions buffer K. The final resume reaches HLT and prints OK once. Without a step count, a start or resume uses the remaining budget.
+
+Use `vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS]` or `vm resume ID [STEPS]` with 1 to 256 steps. A pause retains the instruction pointer, registers, code snapshot, pending output and unused budget. Each handle has its own session. The total limit stays at 256 instructions across all resumes.
+
+While paused, you can inspect pages and verify memory. To start over or edit memory, use `vm stop ID` to discard the diagnostic and pending output while keeping the handle and its pages. Closing the handle or restarting the shell also discards the diagnostic. These commands control only the software interpreter.
 
 ### Check virtualization features
 
