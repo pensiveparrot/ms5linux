@@ -3,7 +3,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 #[path = "vm_caps.rs"]
 mod caps;
-use super::{handles::{MediaSource, SectorMode}, serial};
+use super::{handles::{MediaSource, SectorMode, SerialSource}, serial};
 
 const EDIT_USAGE: &[u8] = b"vm media patch DISK LBA OFFSET FILE [confirm]\r\nvm media verify DISK LBA OFFSET FILE\r\nvm media zero DISK LBA [confirm]\r\n";
 const MAGIC: &[u8] = b"MS5VM001 ";
@@ -574,17 +574,28 @@ impl Root {
             };
         }
         if let Some(op @ (b"serial" | b"resume")) = command {
-            const USAGE: &[u8] = b"usage: vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS]\r\n";
+            const USAGE: &[u8] = b"usage: vm serial ID [disk LBA] BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS]\r\n";
             let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
                 return print(USAGE);
             };
             let start = if op == b"serial" {
-                let offset = words.next().and_then(unsigned);
+                let first = words.next();
+                let (disk, offset) = if first == Some(&b"disk"[..]) {
+                    let Some(lba) = words.next().and_then(|s| number(s, 0, u32::MAX)) else {
+                        return print(USAGE);
+                    };
+                    (Some(lba), words.next().and_then(unsigned))
+                } else {
+                    (None, first.and_then(unsigned))
+                };
                 let len = words.next().and_then(|s| number(s, 1, 120));
                 let (Some(offset), Some(len)) = (offset, len) else {
                     return print(USAGE);
                 };
-                Some((offset, len as usize))
+                Some(match disk {
+                    Some(lba) => SerialSource::Disk(lba, offset, len as usize),
+                    None => SerialSource::Memory(offset, len as usize),
+                })
             } else {
                 None
             };
@@ -736,7 +747,7 @@ impl Root {
             print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
             print(b"vm input ID TEXT | vm exits [ID]\r\n");
-            print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
+            print(b"vm serial ID [disk LBA] BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME [ARCHIVE [previous]] | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");

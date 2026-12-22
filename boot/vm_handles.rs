@@ -76,6 +76,11 @@ pub(super) enum MediaSource {
     Detached(u32),
 }
 
+pub(super) enum SerialSource {
+    Memory(usize, usize),
+    Disk(u32, usize, usize),
+}
+
 pub(super) enum SectorMode {
     Verify,
     Preview,
@@ -755,16 +760,28 @@ impl Table {
         }
     }
 
-    pub fn serial(&mut self, id: u32, start: Option<(usize, usize)>, steps: u32) -> Status {
+    pub(super) fn serial(&mut self, id: u32, start: Option<SerialSource>, steps: u32) -> Status {
         // Take ownership on resume. Errors and HLT drop the session. Only a
         // successful pause puts it back into this handle.
-        let mut session = if let Some((offset, len)) = start {
-            let mut buffer = [0; 120];
-            let code = buffer.get_mut(..len).ok_or(UNBACKED)?;
-            self.fetch(id, offset, code)?;
-            Session::new(code)?
-        } else {
-            self.machine(id)?.paused.take().ok_or(IDLE)?
+        let mut session = match start {
+            Some(SerialSource::Memory(offset, len)) => {
+                let mut buffer = [0; 120];
+                let code = buffer.get_mut(..len).ok_or(UNBACKED)?;
+                self.fetch(id, offset, code)?;
+                Session::new(code)?
+            }
+            Some(SerialSource::Disk(lba, offset, len)) => {
+                let disk = self.media_source(MediaSource::Attached(id))?;
+                if lba >= disk.sectors {
+                    return Err(b"error: sector outside VM disk\r\n");
+                }
+                let mut sector = [0; SECTOR];
+                disk.read(lba, &mut sector)?;
+                let code = sector.get(offset..).and_then(|tail| tail.get(..len))
+                    .ok_or(&b"error: code must fit in one sector\r\n"[..])?;
+                Session::new(code)?
+            }
+            None => self.machine(id)?.paused.take().ok_or(IDLE)?,
         };
         let result = match session.advance(steps) {
             Err(fault) => {

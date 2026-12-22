@@ -195,6 +195,7 @@ def package():
             < imported.rfind(b"Different bytes=24")
             < imported.find(b"error: RAM disk capacity mismatch")
             < imported.find(b"vm open Small roundtrip") < imported.find(b"Stopped VM handle 2")
+            < imported.find(b"vm serial 2 disk 62 502 10") < imported.find(b"Software x86 HLT, virtual COM1: DK")
             < imported.find(b"vm verify 2 8 Small") < imported.find(b"vm sector 2 read 1 0")
             < imported.rfind(b"vm verify 2 8 Small") < imported.rfind(b"Verified bytes=24")
             < imported.find(b"MS5 halted")):
@@ -411,6 +412,9 @@ def package():
                         < log.find(b"vm media update 18 saved confirm")
                         < log.find(b"ms5> vm media update attached 18 saved confirm")
                         < log.find(b"vm media remove saved confirm")
+                        < log.find(b"vm serial 19 disk 16383 502 10 3")
+                        < log.find(b"vm resume 19") < log.find(b"Software x86 HLT, virtual COM1: DK")
+                        < log.find(b"handle 19 exit=halt offset=9 completed=6")
                         < log.find(b"Changed sectors=8 file slots=1 -> 24\r\n")
                         < log.find(b"cat keepfile\r\nuntouched\r\n"))
                 or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"

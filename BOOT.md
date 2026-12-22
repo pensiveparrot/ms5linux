@@ -885,6 +885,34 @@ Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, 
 
 This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `IN AL, DX`, `OUT DX, AL`, `NOP`, `TEST AL, imm8`, short relative jumps (`JMP`, `JZ`, `JNZ`) and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
 
+### Run a serial diagnostic from a saved disk
+
+Use a fresh session on a persistent root with unused names. These commands place a ten-byte diagnostic at the end of sector 62, save the disk and close the handle.
+
+~~~text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write DiskTest BAF803B044EEB04BEEF4
+vm hex 1 502 DiskTest
+vm sector 1 write 62 0
+vm media save attached 1 demoDisk compact
+vm close 1
+~~~
+
+After a cold boot, run the following commands using the new handle ID.
+
+~~~text
+vm open Demo demoDisk
+vm serial 1 disk 62 502 10 3
+vm resume 1
+vm exits 1
+vm close 1
+~~~
+
+Expect a pause with 253 instructions remaining, then `Software x86 HLT, virtual COM1: DK`. The exit offset is relative to the selected bytes.
+
+`vm serial ID disk LBA OFFSET COUNT [STEPS]` copies 1 to 120 bytes from a single attached sector into the interpreter. The offset starts at zero and the range must end by byte 511. This leaves guest memory and the disk untouched. Opening a disk never runs code automatically.
+
 ### Pause and resume the serial diagnostic
 
 In the example above, replace the `vm serial` line with these commands.
