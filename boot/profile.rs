@@ -3,6 +3,8 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 #[path = "vm_caps.rs"]
 mod caps;
+#[path = "vm_serial.rs"]
+mod serial;
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
@@ -235,8 +237,32 @@ impl Root {
                 Err(message) => print(message),
             };
         }
-        if let Some(op @ (b"load" | b"verify")) = command {
-            const USAGE: &[u8] = b"usage: vm load|verify ID BYTE_OFFSET FILE\r\n";
+        if command == Some(b"serial") {
+            const USAGE: &[u8] = b"usage: vm serial ID BYTE_OFFSET BYTE_COUNT (1-120)\r\n";
+            let id = words.next().and_then(|s| number(s, 1, u32::MAX));
+            let offset = words.next().and_then(unsigned);
+            let len = words.next().and_then(|s| number(s, 1, 120));
+            let (Some(id), Some(offset), Some(len), None) = (id, offset, len, words.next()) else {
+                return print(USAGE);
+            };
+            let mut buffer = [0; 120];
+            let Some(code) = buffer.get_mut(..len as usize) else {
+                return print(USAGE);
+            };
+            if let Err(message) = self.handles.fetch(id, offset, code) {
+                return print(message);
+            }
+            return match serial::capture(code, &mut [0; 64]) {
+                Ok(output) => {
+                    print(b"Software x86 HLT, virtual COM1: ");
+                    print(output);
+                    print(b"\r\n");
+                }
+                Err(message) => print(message),
+            };
+        }
+        if let Some(op @ (b"load" | b"verify" | b"hex")) = command {
+            const USAGE: &[u8] = b"usage: vm load|verify|hex ID BYTE_OFFSET FILE\r\n";
             let id = words.next().and_then(|s| number(s, 1, u32::MAX));
             let offset = words.next().and_then(unsigned);
             let (Some(id), Some(offset), Some(name), None) = (id, offset, words.next(), words.next()) else {
@@ -245,7 +271,16 @@ impl Root {
             let Some(data) = Self::file_bytes(self.current, name) else {
                 return print(b"error: absent\r\n");
             };
-            let load = op == b"load";
+            let mut decoded = [0; 120];
+            let data = if op == b"hex" {
+                match serial::decode(data, &mut decoded) {
+                    Ok(bytes) => bytes,
+                    Err(message) => return print(message),
+                }
+            } else {
+                data
+            };
+            let load = op != b"verify";
             if let Err(message) = self.handles.transfer(id, offset, data, load) {
                 return print(message);
             }
@@ -324,7 +359,8 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
-            print(b"vm load|verify ID BYTE_OFFSET FILE\r\n");
+            print(b"vm serial ID BYTE_OFFSET BYTE_COUNT\r\n");
+            print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");
             return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");

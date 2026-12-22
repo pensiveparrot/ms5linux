@@ -255,6 +255,21 @@ impl Table {
         Ok(())
     }
 
+    // Discard the scratch buffer on any failed fetch before interpreting it.
+    pub fn fetch(&mut self, id: u32, start: usize, code: &mut [u8]) -> Status {
+        const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
+        let machine = self.machine(id)?;
+        let end = start.checked_add(code.len()).ok_or(RANGE)?;
+        for (addr, byte) in (start..end).zip(code) {
+            let page = machine.at(addr).ok_or(RANGE)?;
+            if !page.read_only {
+                return Err(b"error: protect VM code pages read-only first\r\n");
+            }
+            *byte = page.read(addr % PAGE).ok_or(RANGE)?;
+        }
+        Ok(())
+    }
+
     pub fn transfer(&mut self, id: u32, start: usize, data: &[u8], load: bool) -> Status {
         const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
         let machine = self.machine(id)?;

@@ -598,6 +598,26 @@ Use `vm protect ID FIRST_PAGE COUNT ro` to make a range read-only. Use `rw` to r
 
 All pages start writable. Both fixed and additional pages can be protected. Every requested page must be backed or the permissions remain unchanged. A single read-only page blocks the entire load or unmap. Verification still reads the protected bytes. The shell can restore write access or close the handle at any time. These software checks apply only to stopped handles and do not configure hardware memory protection.
 
+### Test virtual serial output
+
+Use a fresh session with two unused file names. Replace 1 with the handle ID returned by `vm open`.
+
+```text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write serial baf803b04feeb04beef4
+vm hex 1 0 serial
+vm protect 1 0 1 ro
+vm serial 1 0 10
+vm close 1
+```
+
+Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, send O and K, then halt the interpreter. The handle stays stopped.
+
+`vm hex ID BYTE_OFFSET FILE` decodes pairs of hexadecimal digits from a guest text file. Supply 2 to 240 digits without spaces or a prefix. Decoding finishes before copying into writable pages. `vm serial ID BYTE_OFFSET BYTE_COUNT` reads 1 to 120 bytes from fully backed, read-only pages. Offsets and counts are decimal. The interpreter starts with zeroed registers and discards its state on return.
+
+This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `OUT DX, AL`, `NOP`, short relative `JMP` and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
+
 ### Check virtualization features
 
 Run `vm caps` in a live or persistent shell. The report describes the CPU presented to ms5linux. Inside VirtualBox, the physical CPU may support features the outer VM hides. If both VMX and SVM are absent, check whether the host firmware and outer hypervisor expose virtualization. You can still create, edit and budget offline plans.

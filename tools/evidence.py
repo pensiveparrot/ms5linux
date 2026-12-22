@@ -143,6 +143,8 @@ def package():
             or b"Read-only pages: 1\r\n" not in loaded
             or b"error: VM page is read-only" not in loaded
             or b"Read-only pages: none\r\n" not in reopened
+            or b"error: protect VM code pages read-only first" not in reopened
+            or b"Software x86 HLT, virtual COM1: OK\r\n" not in reopened
             or b"error: VM bytes differ" not in loaded
             or reopened.count(b"generation=6 slots used=3") != 2
             or not (0 < reopened.find(b"VM handles=0") < reopened.find(b"error: VM bytes differ")
@@ -231,6 +233,9 @@ def package():
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
                 or log.count(b"error: unknown VM handle") != 5
+                or log.count(b"Software x86 HLT, virtual COM1: OK\r\n") != 1
+                or b"error: VM instruction limit" not in log
+                or b"error: unsupported virtual port" not in log
                 or b"Read-only pages: 0 2 3\r\n" not in log
                 or log.count(b"error: VM page is read-only") != 4
                 or b"Verified bytes=8" not in log

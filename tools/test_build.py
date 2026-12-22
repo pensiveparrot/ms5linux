@@ -15,6 +15,14 @@ from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
 class VmCapabilities(unittest.TestCase):
+    def test_serial_diagnostic(self):
+        rustc, _ = toolchain()
+        with TemporaryDirectory() as folder:
+            exe = Path(folder)/"vm_serial.exe"
+            subprocess.run([rustc, "--edition=2021", "-Dwarnings", "--test",
+                            OUT.parent/"boot/vm_serial.rs", "-o", exe], check=True)
+            subprocess.run([exe], check=True, timeout=30)
+
     def test_cpu_feature_reports(self):
         rustc, _ = toolchain()
         with TemporaryDirectory() as folder:
