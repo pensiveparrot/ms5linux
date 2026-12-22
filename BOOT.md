@@ -219,15 +219,20 @@ Boot a disposable writable copy of the developer VDI, here called build/working.
 
 ```text
 vm
+vm plan Lab 1 512 dynamic 4
+vm create Lab 1 512 dynamic 4
 vm plan Lab 2 1024 install 65536
-vm create Lab 2 1024 install 65536
+cat Lab
+vm update Lab 2 1024 install 65536
 vm list
 vm show Lab
 cat Lab
 shutdown
 ```
 
-The preview saves nothing. Creation requires an unused filename and a free file slot. It writes one ordinary MS5FS002 file containing `MS5VM001 2 1024 install 65536`. The usual copy, rename and removal commands apply. Plans in RAM on live or recovery media disappear at shutdown. The shell cannot allocate host disks or run virtual machines.
+Creation requires an unused filename and a free file slot. On a saved plan, `vm plan` displays the current and proposed settings, including the boot order. Stop here to cancel. The first `cat Lab` still shows `MS5VM001 1 512 dynamic 4`.
+
+Use `vm update` with all four settings to change an existing valid plan. It reuses the file slot even when all 32 are occupied. The second `cat Lab` shows `MS5VM001 2 1024 install 65536`. Missing files, invalid records and invalid settings are rejected. Repeating identical settings skips the snapshot write. Editing a plan leaves any previously imported host VM and its disks alone. The usual copy, rename and removal commands apply. Plans in RAM on live or recovery media disappear at shutdown. The shell cannot allocate host disks or run virtual machines.
 
 Names use 1 to 16 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. After the name supply 1 to 256 virtual CPUs, 512 to 1048576 MiB RAM, a mode and 1 to 262144 MiB disk capacity. Use decimal integers without leading zeros and single spaces. Modes `fixed` and `dynamic` request a new blank boot disk. Mode `install` requires 65536 MiB and uses the installation preset below. Host limits still apply.
 
@@ -422,7 +427,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `55d05969d95700c82461b56cc99716e84e8411e0b673170a1d5da44f24f018dd`. The live ISO SHA-256 also matched across builds at `42fdaa3e3e78e0d62f64e2e84fac2b7ecd116c0928f74563072e9d44a7d49611`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `85437bc17bad133009a58d47aa530978dd6b4fd81297e9ce69e91f9525934854`. The recovery ISO SHA-256 is `3e3a1bfe46aa6ce92a0502dba11ba7179e4780aa58715f2a1da4c66382fee8cf`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `3b0a3eb85459ca359babe5c3d7adb5aa4dca95d53aad72a5a9cb1b5483535239`. The live ISO SHA-256 also matched across builds at `dbe3be8289534b8946f3976caf255f54390014b887df465b3aa1cd9f93aaef77`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `62959744526d522dd9255e5ef0d99ef51891a78bd6cb9551264a2dcbbaa32cda`. The recovery ISO SHA-256 is `8c17e848d8ee79473bfe1e7775898785822f78850fe411ad40c4e85f6fb93200`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

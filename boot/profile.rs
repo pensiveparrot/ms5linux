@@ -34,6 +34,10 @@ fn settings(data: &[u8]) -> Option<()> {
     }
 }
 
+fn decode(record: &[u8]) -> Option<&[u8]> {
+    record.strip_prefix(MAGIC).filter(|d| settings(d).is_some())
+}
+
 fn display(name: &[u8], data: &[u8]) {
     print(name);
     print(b" [vCPU RAM-MiB mode disk-MiB] ");
@@ -51,10 +55,8 @@ impl Root {
         print(LIMIT);
         if line == b"vm list" {
             for file in &self.current.files {
-                if let Some(data) = unpack(&file.text).strip_prefix(MAGIC) {
-                    if settings(data).is_some() {
-                        display(unpack(&file.name), data);
-                    }
+                if let Some(data) = decode(unpack(&file.text)) {
+                    display(unpack(&file.name), data);
                 }
             }
             return;
@@ -64,21 +66,40 @@ impl Root {
         let name = parts.next().unwrap_or_default();
         let data = parts.next();
         if !valid_name(name) {
-            return print(b"vm list | vm show NAME | vm plan|create NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
+            return print(b"vm list | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
         }
         match (op, data) {
             (Some(b"show"), None) => {
                 let Some(file) = self.read(name) else {
                     return print(b"error: absent\r\n");
                 };
-                let Some(value) = file.strip_prefix(MAGIC).filter(|d| settings(d).is_some()) else {
+                let Some(value) = decode(file) else {
                     return print(b"error: invalid VM profile\r\n");
                 };
                 display(name, value);
             }
-            (Some(b"plan" | b"create"), Some(value)) if settings(value).is_some() => {
-                if self.read(name).is_some() {
-                    return print(b"error: exists\r\n");
+            (Some(b"plan" | b"create" | b"update"), Some(value)) if settings(value).is_some() => {
+                let files = &self.current.files;
+                let found = files.iter().position(|f| unpack(&f.name) == name);
+                if let Some(file) = found.and_then(|i| files.get(i)) {
+                    if op == Some(b"create") {
+                        return print(b"error: exists\r\n");
+                    }
+                    let Some(old) = decode(unpack(&file.text)) else {
+                        return print(b"error: invalid VM profile\r\n");
+                    };
+                    if old == value {
+                        return print(b"VM plan unchanged.\r\n");
+                    }
+                    if op == Some(b"plan") {
+                        print(b"Current: ");
+                        display(name, old);
+                        print(b"Proposed: ");
+                        display(name, value);
+                        return print(b"Preview only. Use vm update to save.\r\n");
+                    }
+                } else if op == Some(b"update") {
+                    return print(b"error: absent\r\n");
                 }
                 display(name, value);
                 if op == Some(b"plan") {
@@ -88,7 +109,7 @@ impl Root {
                 for (out, byte) in record.iter_mut().zip(MAGIC.iter().chain(value)) {
                     *out = *byte;
                 }
-                let slot = self.current.files.iter().position(|f| f.name[0] == 0);
+                let slot = found.or_else(|| files.iter().position(|f| f.name[0] == 0));
                 self.commit(slot, name, unpack(&record));
             }
             _ => print(b"error: invalid VM settings. Type vm for usage.\r\n"),

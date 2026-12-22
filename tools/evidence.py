@@ -129,6 +129,9 @@ def package():
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
+                or b"error: invalid VM profile" not in log or b"error: full" not in log
+                or b"vm update Lab 2 1024 fixed 8" not in log
+                or b"cat Lab\r\nMS5VM001 2 1024 fixed 8\r\n" not in log
                 or b"MS5 shutdown discarding RAM files" not in log):
             raise ValueError(f"missing live session evidence: {phase}")
 
@@ -252,12 +255,14 @@ def package():
         raise ValueError("missing disk conversion evidence")
     imported = files["build/import-media.log"].splitlines()
     install = files["build/import-install.log"]
+    edits = files["build/machine-write.log"]
     if (len(imported) != 2 or not re.fullmatch(rb"Installed target [0-9a-f]{16}", imported[0])
             or imported[1] != media[1].replace(b"fixed", b"source")
             or b"ERASE " + imported[0].split()[-1] not in install
             or b"MS5 installation verified" not in install
-            or b"Preview only" not in files["build/machine-write.log"]
-            or b"vm create Lab 2 1024 install 65536" not in files["build/machine-write.log"]
+            or b"vm create Lab 1 512 dynamic 4" not in edits
+            or b"Preview only. Use vm update to save.\r\nms5> cat Lab\r\nMS5VM001 1 512 dynamic 4" not in edits
+            or b"vm update Lab 2 1024 install 65536" not in edits or b"VM plan unchanged." not in edits
             or b"MS5VM001 2 1024 install 65536" not in files["build/machine-restart.log"]):
         raise ValueError("missing guest VM import evidence")
 

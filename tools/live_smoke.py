@@ -41,8 +41,14 @@ def exercise(conn, log, phase, token, vm):
         receive(prompt, expected)
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
     for line, expected in [
+        (b"vm update session 2 1024 dynamic 4", b"error: invalid VM profile"),
+        (b"vm create Lab 1 512 dynamic 4", b"saved in RAM only"),
+        *((f"write slot{i} x".encode(), b"saved in RAM only") for i in range(30)),
+        (b"vm create Extra 1 512 fixed 2", b"error: full"),
+        (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),
         (b"run vmem", b"16 released"),
         (b"probe-restart", b"MS5 shell restart fault=6"),
+        (b"cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
         conn.sendall(line+b"\r")
