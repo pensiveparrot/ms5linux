@@ -178,6 +178,31 @@ impl Table {
             .ok_or(UNKNOWN)
     }
 
+    pub fn transfer(&mut self, id: u32, start: usize, data: &[u8], load: bool) -> Status {
+        const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
+        let machine = self.machine(id)?;
+        if data.is_empty() {
+            return Err(b"error: empty VM input\r\n");
+        }
+        let end = start.checked_add(data.len()).ok_or(RANGE)?;
+        // Check every touched page before changing any byte. The shell gate
+        // serializes mappings and close for the duration of this borrow.
+        let mut address = start;
+        while address < end {
+            machine.byte(address).ok_or(RANGE)?;
+            address = address.saturating_add(PAGE - address % PAGE);
+        }
+        for (addr, &value) in (start..end).zip(data) {
+            let byte = machine.byte(addr).ok_or(RANGE)?;
+            if load {
+                *byte = value;
+            } else if *byte != value {
+                return Err(b"error: VM bytes differ\r\n");
+            }
+        }
+        Ok(())
+    }
+
     pub fn pages(&mut self, id: u32) -> Status {
         self.machine(id)?.pages();
         Ok(())
@@ -251,8 +276,25 @@ pub fn probe() -> Option<()> {
             return None;
         }
     }
+    let edge = PAGE - 2;
+    table.transfer(a, edge, b"AB", true).ok()?;
+    if table.transfer(a, edge, b"XYZ", true).is_ok()
+        || table.transfer(a, usize::MAX, b"x", true).is_ok()
+        || table.transfer(a, end - 1, b"AB", true).is_ok()
+        || table.transfer(a, 0, b"", true).is_ok()
+    {
+        return None;
+    }
+    table.transfer(a, edge, b"AB", false).ok()?;
     table.change(a, 1, 2, true).ok()?;
     table.change(b, 1, 2, true).ok()?;
+    table.transfer(a, edge, b"ABCD", true).ok()?;
+    table.transfer(a, edge, b"ABCD", false).ok()?;
+    if table.transfer(b, edge, b"ABCD", false).is_ok()
+        || *table.byte(a, PAGE)? != b'C'
+    {
+        return None;
+    }
     *table.byte(a, PAGE)? = 31;
     *table.byte(a, 3 * PAGE - 1)? = 32;
     let baseline = unsafe { frames::free() };

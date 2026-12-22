@@ -14,7 +14,7 @@ from install_smoke import SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
 from power_test import TRIALS, verify_trial
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
-from smoke import DISPLAY_PHASES, MODES, ROLLBACK_PHASES
+from smoke import DISPLAY_PHASES, MODES, ROLLBACK_PHASES, TRANSFER_PHASES
 
 
 def revision():
@@ -82,7 +82,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES):
+    for phase in (*phases, *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -137,6 +137,14 @@ def package():
 
     for trial in TRIALS:
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
+
+    loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
+    if (loaded.count(b"Verified bytes=240") != 2
+            or b"error: VM bytes differ" not in loaded
+            or reopened.count(b"generation=6 slots used=3") != 2
+            or not (0 < reopened.find(b"VM handles=0") < reopened.find(b"error: VM bytes differ")
+                    < reopened.find(b"Loaded bytes=240") < reopened.find(b"Verified bytes=240"))):
+        raise ValueError("missing stopped VM transfer or cold boot evidence")
 
     first, undo, damaged, mirror, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
     if (b"added note\r\ndeleted renamed" not in first
@@ -219,7 +227,12 @@ def package():
                 or b"error: range contains unbacked pages" not in log
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
-                or log.count(b"error: unknown VM handle") != 3
+                or log.count(b"error: unknown VM handle") != 4
+                or b"Verified bytes=8" not in log
+                or log.count(b"Verified bytes=32") < 3
+                or b"vm verify 7 1099511627744 session" not in log
+                or b"error: VM range not fully backed" not in log
+                or b"error: VM bytes differ" not in log
                 or not (0 < log.find(b"VM handles=4") < log.find(b"MS5 shell restart fault=6")
                         < log.find(b"VM handles=0") < log.find(b"handle 6 Lab vCPU=2 RAM-MiB=1024"))
                 or b"VMX not exposed\r\nSVM not exposed\r\nNo virtualization extensions visible." not in log

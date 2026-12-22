@@ -572,6 +572,24 @@ The first command assigns pages 10 through 12. With the two fixed pages, `vm han
 
 Both `vm map ID FIRST_PAGE COUNT` and `vm unmap ID FIRST_PAGE COUNT` require positive decimal arguments. The first and last pages stay fixed. You can assign up to 16 additional pages per handle, for 72 KiB total. Mapping requires the entire range to be free. Unmapping requires the entire range to be assigned. A failed request leaves all pages unchanged. Released pages are cleared. These commands only change the kernel's software mapping for a stopped VM.
 
+### Load a file into stopped VM memory
+
+Start with a fresh session and two unused file names. Substitute the ID printed by `vm open` if it differs.
+
+```text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write message hello
+vm map 1 1 1
+vm load 1 4094 message
+vm verify 1 4094 message
+vm close 1
+```
+
+The five bytes start two bytes before the end of page zero and continue onto page one. `vm load ID BYTE_OFFSET FILE` copies the current MS5FS002 file into the stopped handle. `vm verify ID BYTE_OFFSET FILE` compares the current file with those bytes. Use a decimal guest physical byte offset. Tab completes the file name.
+
+Files must contain 1 through 240 bytes. The full range must be backed before either command proceeds. Loading overwrites only the selected bytes. Verification reports a count or an error without printing the contents. Neither command changes the disk, starts a processor or executes the data. Later file edits leave the copy in memory alone. Closing the handle discards it.
+
 ### Check virtualization features
 
 Run `vm caps` in a live or persistent shell. The report describes the CPU presented to ms5linux. Inside VirtualBox, the physical CPU may support features the outer VM hides. If both VMX and SVM are absent, check whether the host firmware and outer hypervisor expose virtualization. You can still create, edit and budget offline plans.

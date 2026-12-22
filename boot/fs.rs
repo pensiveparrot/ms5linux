@@ -391,8 +391,11 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update budget fit caps open handles close map unmap pages".split(|&c| c == b' '),
+                b"list space show plan create update budget fit caps open handles close map unmap pages load verify".split(|&c| c == b' '),
             ),
+            (b"vm", b"load" | b"verify", Some(args)) => {
+                shared_next(args.splitn(3, |&b| b == b' ').nth(2)?, current)
+            }
             (b"vm", b"show" | b"open" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
                 let prefix = if first == b"budget" || first == b"fit" {
                     let names = args.splitn(4, |&b| b == b' ').nth(3)?;
@@ -438,10 +441,14 @@ impl Root {
         }
     }
     pub fn read(&self, name: &[u8]) -> Option<&[u8]> {
+        Self::file_bytes(self.current, name)
+    }
+
+    fn file_bytes<'a>(snapshot: &'a Snapshot, name: &[u8]) -> Option<&'a [u8]> {
         if !valid_name(name) {
             return None;
         }
-        self.current
+        snapshot
             .files
             .iter()
             .find(|f| unpack(&f.name) == name)

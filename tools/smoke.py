@@ -9,6 +9,7 @@ import subprocess
 import time
 import uuid
 
+TRANSFER_PHASES = ("vm-load", "vm-reopen")
 ROLLBACK_PHASES = ("rollback-write", "rollback-restart", "rollback-damage", "rollback-mirror", "rollback-repaired")
 DISPLAY_PHASES = ("display-save", "display-restart", "display-invalid", "display-reset")
 MODES = {"compact": (800, 600), "large": (1280, 1024)}
@@ -482,6 +483,33 @@ def exercise(conn, log, phase, token, vm):
         "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
+        "vm-load": [
+            (b"vm create Demo 1 512 dynamic 8", b"flushed"),
+            (b"write payload " + b"A"*80, b"flushed"),
+            (b"append payload " + b"B"*80, b"flushed"),
+            (b"append payload " + b"C"*80, b"flushed"),
+            (b"vm open Demo", b"Stopped VM handle 1"),
+            (b"vm map 1 1 1", b"VM page range updated"),
+            (b"vm load 1 4000 payload", b"Loaded bytes=240"),
+            (b"vm verify 1 4000 payload", b"Verified bytes=240"),
+            (b"df", b"generation=4 slots used=2"),
+            (b"write payload changed", b"flushed"),
+            (b"vm verify 1 4000 payload", b"error: VM bytes differ"),
+            (b"restore payload original", b"flushed"),
+            (b"vm verify 1 4000 original", b"Verified bytes=240"),
+            (b"vm close 1", b"VM handle closed"),
+        ],
+        "vm-reopen": [
+            (b"df", b"generation=6 slots used=3"),
+            (b"vm handles", b"VM handles=0"),
+            (b"vm open Demo", b"Stopped VM handle 1"),
+            (b"vm map 1 1 1", b"VM page range updated"),
+            (b"vm verify 1 4000 original", b"error: VM bytes differ"),
+            (b"vm load 1 4000 original", b"Loaded bytes=240"),
+            (b"vm verify 1 4000 original", b"Verified bytes=240"),
+            (b"vm close 1", b"VM handle closed"),
+            (b"df", b"generation=6 slots used=3"),
+        ],
         "rollback-write": [
             (b"rollback", b"error: no previous snapshot"),
             (b"write note " + unicode_text, b"flushed"),
@@ -1039,6 +1067,7 @@ def run():
     token = uuid.uuid4().hex.encode()
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
+    run_copy(OUT/"ms5linux-x86_64.vdi", TRANSFER_PHASES, token)
     run_copy(OUT/"ms5linux-x86_64.vdi", ROLLBACK_PHASES, token)
     run_copy(OUT/"ms5linux-x86_64.vdi", DISPLAY_PHASES, token)
     for phase in MODES:

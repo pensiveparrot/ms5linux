@@ -9,17 +9,22 @@ const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\
 const FIT_USAGE: &[u8] = b"usage: vm fit VCPUS AVAILABLE_RAM_MiB VDI_MiB [NAME ...]\r\n";
 const BUDGET_USAGE: &[u8] = b"usage: vm budget VCPUS RAM_MiB VDI_MiB [NAME ...]\r\n";
 
-fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
+fn unsigned(bytes: &[u8]) -> Option<usize> {
     if bytes.is_empty() || (bytes.len() > 1 && bytes.first() == Some(&b'0')) {
         return None;
     }
-    let mut n = 0u32;
+    let mut n = 0usize;
     for &byte in bytes {
         if !byte.is_ascii_digit() {
             return None;
         }
-        n = n.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
+        n = n.checked_mul(10)?.checked_add(usize::from(byte - b'0'))?;
     }
+    Some(n)
+}
+
+fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
+    let n = u32::try_from(unsigned(bytes)?).ok()?;
     (low..=high).contains(&n).then_some(n)
 }
 
@@ -215,7 +220,27 @@ impl Root {
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
         let mut words = line.split(|&b| b == b' ').skip(1);
-        if let Some(op @ (b"map" | b"unmap" | b"pages")) = words.next() {
+        let command = words.next();
+        if let Some(op @ (b"load" | b"verify")) = command {
+            const USAGE: &[u8] = b"usage: vm load|verify ID BYTE_OFFSET FILE\r\n";
+            let id = words.next().and_then(|s| number(s, 1, u32::MAX));
+            let offset = words.next().and_then(unsigned);
+            let (Some(id), Some(offset), Some(name), None) = (id, offset, words.next(), words.next()) else {
+                return print(USAGE);
+            };
+            let Some(data) = Self::file_bytes(self.current, name) else {
+                return print(b"error: absent\r\n");
+            };
+            let load = op == b"load";
+            if let Err(message) = self.handles.transfer(id, offset, data, load) {
+                return print(message);
+            }
+            print(if load { b"Loaded bytes=" } else { b"Verified bytes=" });
+            decimal(data.len() as u32);
+            print(b"\r\n");
+            return;
+        }
+        if let Some(op @ (b"map" | b"unmap" | b"pages")) = command {
             const USAGE: &[u8] = b"usage: vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n";
             let mut next = || number(words.next()?, 1, u32::MAX);
             let Some(id) = next() else {
@@ -284,6 +309,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm load|verify ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");
             return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
