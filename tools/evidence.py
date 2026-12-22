@@ -163,8 +163,13 @@ def package():
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
-    if (loaded.count(b"Verified bytes=240") != 3
-            or loaded.count(b"Transferred 512 bytes (RAM only)") != 2
+    if (loaded.count(b"Verified bytes=240") != 4
+            or loaded.count(b"Transferred 512 bytes (RAM only)") != 3
+            or b"Detached RAM disks=0/4 volatile" not in reopened
+            or not (0 < loaded.find(b"Detached RAM disk 1\r\n") < loaded.find(b"VM handle closed")
+                    < loaded.find(b"disk 1 sectors=16384 nonzero=1/8")
+                    < loaded.find(b"\r\nRAM disk attached\r\n") < loaded.find(b"vm verify 2 0 original")
+                    < loaded.rfind(b"Verified bytes=240"))
             or b"vm sector 1 read 0 4000\r\nOffline profile only. Native VM execution unavailable.\r\n"
                b"error: VM page is read-only" not in loaded
             or b"RAM disk sectors=16384 nonzero=0/8 volatile" not in reopened
@@ -268,6 +273,14 @@ def package():
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
                 or log.count(b"error: unknown VM handle") != 8
+                or b"error: RAM disk capacity mismatch" not in log
+                or b"error: detached disk table full" not in log
+                or b"Detached RAM disks=4/4 volatile" not in log
+                or b"Detached RAM disk discarded" not in log
+                or not (0 < log.find(b"Detached RAM disk 1\r\n") < log.find(b"MS5 shell restart fault=6")
+                        < log.find(b"Detached RAM disks=0/4 volatile") < log.find(b"Detached RAM disk 2\r\n")
+                        < log.find(b"vm close 8") < log.find(b"\r\nRAM disk attached\r\n")
+                        < log.find(b"vm verify 9 992 session") < log.rfind(b"Verified bytes=32"))
                 or b"error: RAM disk full (8 nonzero sectors)" not in log
                 or b"RAM disk sectors=8192 nonzero=7/8 volatile" not in log
                 or b"error: sector outside VM disk" not in log

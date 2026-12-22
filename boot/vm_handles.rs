@@ -117,8 +117,13 @@ impl Scratch {
     }
 }
 
+const DETACHED: &[u8] = b"error: no RAM disk attached\r\n";
+const MISSING: &[u8] = b"error: unknown detached disk\r\n";
+const DISKLESS: &[u8] = b"error: diskless VM plan\r\n";
+
 struct Machine {
-    disk: Scratch,
+    planned_sectors: u32,
+    disk: Option<Scratch>,
     id: u32,
     name: [u8; 16],
     cpus: u32,
@@ -288,7 +293,16 @@ impl Machine {
     }
 }
 
+struct Detached {
+    id: u32,
+    disk: Scratch,
+}
+
+type Media = [Option<Detached>; 4];
+
 pub struct Table {
+    media: Media,
+    last_disk: u32,
     last: u32,
     history: History,
     slots: [Option<Machine>; 4],
@@ -297,6 +311,8 @@ pub struct Table {
 impl Table {
     pub const fn new() -> Self {
         Self {
+            media: [const { None }; 4],
+            last_disk: 0,
             last: 0,
             history: History::new(),
             slots: [const { None }; 4],
@@ -304,6 +320,7 @@ impl Table {
     }
 
     pub fn clear(&mut self) {
+        self.media = [const { None }; 4];
         for slot in &mut self.slots {
             if let Some(machine) = slot.take() {
                 if let Some(session) = machine.paused {
@@ -349,11 +366,12 @@ impl Table {
         let low = take().ok_or(OOM)?;
         let high = take().ok_or(OOM)?;
         self.publish(slot, Machine {
-            disk: Scratch {
+            planned_sectors: capacity.saturating_mul(2048),
+            disk: (capacity != 0).then_some(Scratch {
                 sectors: capacity.saturating_mul(2048),
                 keys: [None; SLOTS],
                 data: None,
-            },
+            }),
             id,
             name: label,
             cpus,
@@ -373,11 +391,8 @@ impl Table {
         let (slot, id) = self.vacant()?;
         let original = self.stopped(source)?;
         let mut copy = Machine {
-            disk: Scratch {
-                sectors: original.disk.sectors,
-                keys: original.disk.keys,
-                data: None,
-            },
+            planned_sectors: original.planned_sectors,
+            disk: None,
             id,
             name: original.name,
             cpus: original.cpus,
@@ -392,8 +407,15 @@ impl Table {
                 *target = Some((*number, page.duplicate(take().ok_or(OOM)?)));
             }
         }
-        if let Some(page) = &original.disk.data {
-            copy.disk.data = Some(page.duplicate(take().ok_or(OOM)?));
+        if let Some(disk) = &original.disk {
+            copy.disk = Some(Scratch {
+                sectors: disk.sectors,
+                keys: disk.keys,
+                data: match &disk.data {
+                    Some(page) => Some(page.duplicate(take().ok_or(OOM)?)),
+                    None => None,
+                },
+            });
         }
         self.publish(slot, copy)
     }
@@ -419,19 +441,78 @@ impl Table {
     }
 
     fn machine(&mut self, id: u32) -> Result<&mut Machine, &'static [u8]> {
-        self.slots
-            .iter_mut()
-            .flatten()
-            .find(|m| m.id == id)
-            .ok_or(UNKNOWN)
+        Self::lookup(&mut self.slots, id)
+    }
+
+    fn lookup(slots: &mut [Option<Machine>], id: u32) -> Result<&mut Machine, &'static [u8]> {
+        slots.iter_mut().flatten().find(|m| m.id == id).ok_or(UNKNOWN)
     }
 
     fn stopped(&mut self, id: u32) -> Result<&mut Machine, &'static [u8]> {
-        let machine = self.machine(id)?;
+        Self::idle(&mut self.slots, id)
+    }
+
+    fn idle(slots: &mut [Option<Machine>], id: u32) -> Result<&mut Machine, &'static [u8]> {
+        let machine = Self::lookup(slots, id)?;
         if machine.paused.is_some() {
             return Err(PAUSED);
         }
         Ok(machine)
+    }
+
+    pub fn detach(&mut self, id: u32) -> Result<u32, &'static [u8]> {
+        let machine = Self::idle(&mut self.slots, id)?;
+        if machine.planned_sectors == 0 {
+            return Err(DISKLESS);
+        }
+        let slot = self.media.iter_mut().find(|s| s.is_none())
+            .ok_or(&b"error: detached disk table full\r\n"[..])?;
+        let next = self.last_disk.checked_add(1).ok_or(&b"error: disk IDs exhausted\r\n"[..])?;
+        let disk = machine.disk.take().ok_or(DETACHED)?;
+        *slot = Some(Detached { id: next, disk });
+        self.last_disk = next;
+        Ok(next)
+    }
+
+    pub fn attach(&mut self, id: u32, disk: u32) -> Status {
+        let machine = Self::idle(&mut self.slots, id)?;
+        if machine.planned_sectors == 0 {
+            return Err(DISKLESS);
+        }
+        if machine.disk.is_some() {
+            return Err(b"error: detach current RAM disk first\r\n");
+        }
+        let slot = Self::find_disk(&mut self.media, disk)?;
+        if slot.as_ref().ok_or(MISSING)?.disk.sectors != machine.planned_sectors {
+            return Err(b"error: RAM disk capacity mismatch\r\n");
+        }
+        // Move the sole owner only after every check succeeds.
+        machine.disk = Some(slot.take().ok_or(MISSING)?.disk);
+        Ok(())
+    }
+
+    fn find_disk(media: &mut Media, id: u32) -> Result<&mut Option<Detached>, &'static [u8]> {
+        media.iter_mut().find(|s| s.as_ref().is_some_and(|d| d.id == id)).ok_or(MISSING)
+    }
+
+    pub fn discard(&mut self, disk: u32) -> Status {
+        *Self::find_disk(&mut self.media, disk)? = None;
+        Ok(())
+    }
+
+    pub fn media(&self) {
+        for entry in self.media.iter().flatten() {
+            print(b"disk ");
+            decimal(entry.id);
+            print(b" sectors=");
+            decimal(entry.disk.sectors);
+            print(b" nonzero=");
+            decimal(entry.disk.keys.iter().flatten().count() as u32);
+            print(b"/8\r\n");
+        }
+        print(b"Detached RAM disks=");
+        decimal(self.media.iter().flatten().count() as u32);
+        print(b"/4 volatile\r\n");
     }
 
     pub fn input(&mut self, id: u32, text: &[u8]) -> Result<usize, &'static [u8]> {
@@ -564,18 +645,19 @@ impl Table {
 
     pub fn sector(&mut self, id: u32, request: Option<(bool, u32, usize)>) -> Status {
         let machine = self.stopped(id)?;
-        if machine.disk.sectors == 0 {
-            return Err(b"error: diskless VM plan\r\n");
+        if machine.planned_sectors == 0 {
+            return Err(DISKLESS);
         }
+        let disk = machine.disk.as_ref().ok_or(DETACHED)?;
         let Some((write, lba, start)) = request else {
             print(b"RAM disk sectors=");
-            decimal(machine.disk.sectors);
+            decimal(disk.sectors);
             print(b" nonzero=");
-            decimal(machine.disk.keys.iter().flatten().count() as u32);
+            decimal(disk.keys.iter().flatten().count() as u32);
             print(b"/8 volatile\r\n");
             return Ok(());
         };
-        if lba >= machine.disk.sectors {
+        if lba >= disk.sectors {
             return Err(b"error: sector outside VM disk\r\n");
         }
         let mut bytes = [0; SECTOR];
@@ -585,9 +667,9 @@ impl Table {
             for (addr, byte) in (start..end).zip(&mut bytes) {
                 *byte = machine.at(addr).and_then(|p| p.read(addr % PAGE)).ok_or(RANGE)?;
             }
-            machine.disk.write(lba, &bytes)
+            machine.disk.as_mut().ok_or(DETACHED)?.write(lba, &bytes)
         } else {
-            machine.disk.read(lba, &mut bytes)?;
+            disk.read(lba, &mut bytes)?;
             self.transfer(id, start, &bytes, true)
         }
     }
@@ -758,6 +840,12 @@ pub unsafe fn probe() -> Option<()> {
     if *table.byte(a, PAGE)? != 0 || *table.byte(a, 3 * PAGE - 1)? != 32 {
         return None;
     }
+    // Detaching transfers frame ownership to the shell until table cleanup.
+    table.sector(a, Some((true, 0, 0))).ok()?;
+    let detached = table.detach(a).ok()?;
+    if table.attach(b, detached) != Err(DISKLESS) || table.detach(a) != Err(DETACHED) {
+        return None;
+    }
     if !table.close(a) {
         return None;
     }
@@ -772,5 +860,6 @@ pub unsafe fn probe() -> Option<()> {
     }
     table.clear();
     table.last = 0;
+    table.last_disk = 0;
     (frames::free() == before).then_some(())
 }

@@ -102,6 +102,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Share VDI allocation reports between the standalone editor and manager. Check compact savings against a bootable copy and refuse scans with pending writes.
 - [x] Preview standalone VDI clones and compact fixed or dynamic sources by omitting zero blocks. Verify destination space, independent UUIDs, logical equality and cold boot persistence.
 - [x] Compare stopped fixed and dynamic VDIs by path or managed UUID. Check logical equality, sector ranges, independent guest edits and cold boot after journal replay.
+- [x] Detach and reattach volatile disks between stopped guest handles. Check single ownership, capacity matching, confirmed discard, slot exhaustion and restart cleanup.
 - [ ] Connect live block allocation and flushes to the VM backend. Qualify physical power loss, space accounting and disk detach in the guest manager.
 - [ ] Preinstall the manager and disk editor. Complete the offline disk suite on a host with virtualization disabled.
 

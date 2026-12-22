@@ -322,6 +322,39 @@ impl Root {
             }
             return self.audit_plans();
         }
+        if command == Some(b"media") {
+            const USAGE: &[u8] = b"usage: vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n";
+            let Some(op) = words.next() else {
+                return self.handles.media();
+            };
+            let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
+                return print(USAGE);
+            };
+            return match (op, words.next(), words.next()) {
+                (b"detach", None, None) => match self.handles.detach(id) {
+                    Ok(disk) => {
+                        print(b"Detached RAM disk ");
+                        decimal(disk);
+                        print(b"\r\n");
+                    }
+                    Err(message) => print(message),
+                },
+                (b"attach", Some(value), None) => {
+                    let Some(disk) = number(value, 1, u32::MAX) else {
+                        return print(USAGE);
+                    };
+                    match self.handles.attach(id, disk) {
+                        Ok(()) => print(b"RAM disk attached\r\n"),
+                        Err(message) => print(message),
+                    }
+                }
+                (b"discard", Some(b"confirm"), None) => match self.handles.discard(id) {
+                    Ok(()) => print(b"Detached RAM disk discarded\r\n"),
+                    Err(message) => print(message),
+                },
+                _ => print(USAGE),
+            };
+        }
         if command == Some(b"sector") {
             const USAGE: &[u8] = b"usage: vm sector ID [read|write LBA BYTE_OFFSET]\r\n";
             let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
@@ -551,6 +584,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");
             print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
             print(b"vm input ID TEXT | vm exits [ID]\r\n");

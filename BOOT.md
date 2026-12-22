@@ -609,7 +609,33 @@ Expect one occupied sector and five verified bytes. The first number after `read
 
 Fixed, dynamic and installer plans start with a blank volatile disk. Diskless plans reject sector commands. Up to eight sectors can hold nonzero data anywhere within the planned capacity. Unwritten sectors read as zeros. Writing 512 zero bytes releases a slot. Use `vm sector ID` to check usage. Stop any paused diagnostic before accessing the disk.
 
-**Closing a handle discards its disk.** Shell restart and shutdown also discard it. No VDI file or installation marker is created.
+**Closing a handle discards its attached disk.** Detach first to keep it in the same shell session. No VDI file or installation marker is created.
+
+### Move a RAM disk between stopped handles
+
+Start in a fresh boot with unused names. Replace the example numbers with the handle and disk IDs printed by your shell.
+
+~~~text
+vm create Source 1 512 dynamic 8
+vm create Target 1 512 fixed 8
+vm open Source
+write sample hello
+vm load 1 0 sample
+vm sector 1 write 7 0
+vm media detach 1
+vm close 1
+vm media
+vm open Target
+vm media detach 2
+vm media attach 2 1
+vm sector 2 read 7 0
+vm verify 2 0 sample
+vm media
+~~~
+
+Expect five verified bytes. The first detach preserves the source disk as disk 1. The second sets aside the target's blank disk as disk 2. Attach takes the handle ID first and the detached disk ID second. It moves the disk and retires its ID. The target must be stopped with an empty drive and the same planned capacity. Diskless plans cannot receive disks.
+
+Run `vm media` to list up to four detached disks and their sector counts. If all slots are occupied, attach one to a compatible empty drive or discard an unwanted disk. In this example `vm media discard 2 confirm` permanently releases the blank disk. **A shell restart or shutdown clears all RAM disks, including detached ones.**
 
 ### Copy a stopped VM handle
 

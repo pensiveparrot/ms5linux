@@ -401,7 +401,7 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list audit space show plan create update budget fit caps open handles copy diff close map unmap pages load verify protect hex sector serial resume stop input exits".split(|&c| c == b' '),
+                b"list audit space show plan create update budget fit caps open handles copy diff close map unmap pages load verify protect hex sector media serial resume stop input exits".split(|&c| c == b' '),
             ),
             (b"vm", b"load" | b"verify" | b"hex", Some(args)) => {
                 shared_next(args.splitn(3, |&b| b == b' ').nth(2)?, current)
