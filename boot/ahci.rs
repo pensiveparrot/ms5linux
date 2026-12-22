@@ -245,48 +245,76 @@ impl Disk {
 
     // Present only in the disposable power-interruption test image.
     #[cfg(power_test)]
-    fn boundary(&self, stage: &[u8]) {
+    fn boundary(&self, stage: &[u8]) -> bool {
         crate::serial::print(stage);
         loop {
             match crate::serial::receive() {
-                Some(b'+') => return,
+                Some(b'+') => return false,
+                Some(b'?') => return true,
                 Some(b'!') => {
                     // Exercise timeout without modifying the command or its data.
                     unsafe {
                         self.write(0x14, 0);
                     }
-                    return;
+                    return false;
                 }
                 _ => core::hint::spin_loop(),
             }
         }
     }
 
-    pub fn save(&mut self, second: bool, image: &[[u8; 512]; 17]) -> bool {
+    #[cfg(power_test)]
+    fn damage(&mut self, sector: u32, expected: &[u8; 512]) -> bool {
+        let mut changed = *expected;
+        changed[511] ^= 1;
+        self.write_sector(sector, &changed) && self.flush()
+    }
+
+    fn verify_sector(&mut self, sector: u32, expected: &[u8; 512]) -> bool {
+        // The single DMA buffer is exclusively owned until the next command.
+        unsafe { self.issue(0x25, sector) && self.matches(0, expected) }
+    }
+
+    pub fn save(&mut self, second: bool, image: &[[u8; 512]; 17]) -> Result<(), &'static [u8]> {
+        const WRITE: &[u8] = b"FAIL write-or-flush\r\n";
         let base = LBA + u32::from(second) * SECTORS;
-        // Flush all records before publishing the generation and its CRC.
-        for (sector, block) in (base + 1..base + SECTORS).zip(&image[1..]) {
+        let records = (base + 1..base + SECTORS).zip(&image[1..]);
+        for (sector, block) in records.clone() {
             if !self.write_sector(sector, block) {
-                return false;
+                return Err(WRITE);
             }
         }
         #[cfg(power_test)]
         self.boundary(b"CUT data-pending\r\n");
         if !self.flush() {
-            return false;
+            return Err(WRITE);
         }
         #[cfg(power_test)]
-        self.boundary(b"CUT data-flushed\r\n");
+        if self.boundary(b"CUT data-flushed\r\n") && !self.damage(base + 16, &image[16]) {
+            return Err(WRITE);
+        }
+        // Keep the current slot intact. Publish the generation only when all
+        // data in the other slot matches the image used to compute its CRC.
+        for (sector, block) in records {
+            if !self.verify_sector(sector, block) {
+                return Err(b"FAIL snapshot-data-readback\r\n");
+            }
+        }
         if !self.write_sector(base, &image[0]) {
-            return false;
+            return Err(WRITE);
         }
         #[cfg(power_test)]
         self.boundary(b"CUT header-pending\r\n");
         if !self.flush() {
-            return false;
+            return Err(WRITE);
         }
         #[cfg(power_test)]
-        self.boundary(b"CUT header-flushed\r\n");
-        true
+        if self.boundary(b"CUT header-flushed\r\n") && !self.damage(base, &image[0]) {
+            return Err(WRITE);
+        }
+        if !self.verify_sector(base, &image[0]) {
+            return Err(b"FAIL snapshot-header-readback\r\n");
+        }
+        Ok(())
     }
 }

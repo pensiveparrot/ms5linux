@@ -913,8 +913,8 @@ impl Root {
         print(b"saved in RAM only\r\n");
         #[cfg(not(live))]
         {
-            if !self.disk.save(!self.second, self.current.bytes()) {
-                print(b"FAIL write-or-flush\r\n");
+            if let Err(message) = self.disk.save(!self.second, self.current.bytes()) {
+                print(message);
                 crate::halt();
             }
             self.second = !self.second;

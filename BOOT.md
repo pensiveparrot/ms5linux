@@ -1070,13 +1070,13 @@ The tested VirtualBox ICH8 controller reports PCI INTA on IRQ10. The driver requ
 
 A command error or a missing completion after 256 delivered timer ticks disables port interrupts and prevents reuse of the DMA buffer until reboot. The timeout is uncalibrated and depends on timer delivery. The driver still polls controller startup and readiness. It serializes operations and does not schedule other tasks during kernel waits.
 
-The `sata` field in `irqs` counts successfully completed commands, including reads during boot. The smoke test requires exactly 19 more completions for one text mutation, covering 17 writes and two flushes.
+The `sata` field in `irqs` counts successfully completed commands, including reads during boot. The smoke test requires exactly 36 more completions for one text mutation, covering 17 writes, two flushes and 17 verification reads.
 
 boot/ahci.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
 
 boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 ASCII name bytes and 240 UTF-8 text bytes excluding C0, DEL and C1 controls, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
 
-Each mutation writes all 16 data sectors of the inactive copy, flushes, writes its header and flushes again. A failed write or flush halts the monitor. This costs 17 sector writes per change. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector.
+Each mutation writes all 16 data sectors of the inactive copy, flushes and compares every sector with the intended bytes before writing the header. After flushing the header, the driver reads it back and compares all 512 bytes. Only then does the shell report `flushed`. A write, flush or verification failure halts the monitor. The other slot remains untouched. A header verification failure leaves the result uncertain until remount. A successful read may come from a device cache and cannot prove physical durability. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector.
 
 Older ASCII-only kernels can reject a snapshot containing non-ASCII text and roll back to an earlier generation or fail to mount. Keep a backup before upgrading and avoid downgrading a modified volume.
 
@@ -1085,6 +1085,10 @@ The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands
 ### Interrupted writes
 
 Run python tools/power_test.py after the regular build. It builds a diagnostic VDI under build/power with a previous marker and a second file. Only this kernel waits for serial acknowledgement before and after each flush. Each trial overwrites the marker on a fresh disk copy. For each power cut the harness stops the VM at the selected pause and remounts that disk in a new VM. See the cut and check serial logs in the build directory.
+
+The diagnostic suite runs 11 trials, each with a new disposable clone and a second boot to inspect it. Four trials interrupt ordinary writes and four interrupt confirmed rollbacks at the same boundaries. For a rollback, the first write must finish and publish generation 1. Recovery must find either that generation with the random marker or generation 2 with the restored original marker, according to the cut point. Generation 0 is never an acceptable rollback result.
+
+Two mismatch trials change the final byte of the last data sector or the header in the inactive slot after its flush. The diagnostic image flushes that change and resumes the ordinary comparison. Expect `FAIL snapshot-data-readback` or `FAIL snapshot-header-readback`, then generation 0 and the intact control file on cold boot.
 
 The additional timeout trial disables port interrupts immediately before the first flush. The harness requires both `FAIL ahci-irq-timeout` and `FAIL write-or-flush` before powering off. A fresh VM must read the previous marker and the unchanged second file. See cut-irq-timeout.log and check-irq-timeout.log. This tests a lost notification. A disk may still complete the flush.
 

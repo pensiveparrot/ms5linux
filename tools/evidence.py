@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from build import OUT, ROOT
 from extend import extend
 from install_smoke import STAGES as INSTALL_STAGES, TEARS
-from power_test import STAGES
+from power_test import TRIALS, verify_trial
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
 from smoke import DISPLAY_PHASES, MODES, ROLLBACK_PHASES
@@ -82,7 +82,7 @@ def evidence_files():
     yield OUT/"import-install.png"
     for phase in (*phases, *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES):
         yield OUT/f"{phase}.log"
-    for stage in ("irq-timeout", *STAGES):
+    for stage in TRIALS:
         for action in ("cut", "check"):
             yield OUT/f"{action}-{stage}.log"
     for name in ("prompt", "console", "local-prompt", "local", "wrap", "scroll", "clear",
@@ -116,6 +116,9 @@ def package():
             folder = OUT/"power" if name.startswith(("build/cut-", "build/check-")) else OUT
             if not data or (ROOT/name).stat().st_mtime_ns < (folder/"manifest.json").stat().st_mtime_ns:
                 raise ValueError(f"empty or stale evidence: {name}")
+
+    for trial in TRIALS:
+        verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
     first, undo, damaged, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
     if (b"added note\r\ndeleted renamed" not in first

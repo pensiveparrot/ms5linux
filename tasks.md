@@ -23,6 +23,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Expand text storage to 32 files, flush records before publishing a generation, test capacity, recover from data-sector damage and boot an upgraded v1 fixture.
 - [x] Cut VirtualBox power before and after both MS5FS002 flushes. Check generation recovery and unrelated file contents on cold boot.
 - [x] Flush SATA on shell shutdown, request ACPI S5, verify VM power-off and read back the last overwrite on restart.
+- [x] Verify all 17 sectors of each guest snapshot before acknowledging a save. Inject data and header mismatches and cut VirtualBox power around both flushes during ordinary writes and confirmed rollback.
 - [ ] Test physical power loss and qualify migration from independently created previous-release disks.
 - [x] Schedule four children on one CPU. Recycle private frames per slot and check stack, R12 and XMM15 preservation across preemption and independent fault handling.
 - [x] Start two catalog applications together, report separate results and cancel incomplete launches before execution.

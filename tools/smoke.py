@@ -855,8 +855,8 @@ def exercise(conn, log, phase, token, vm):
         if line.startswith(b"pair echo ") and b"\r\nsecond\r\n" not in reply:
             raise RuntimeError("second TLS instance failed")
         if line == b"write note old text":
-            if interrupts()[2] - before_write != 19:
-                raise RuntimeError("expected 17 sector writes and two flush completions")
+            if interrupts()[2] - before_write != 36:
+                raise RuntimeError("expected 17 writes, two flushes and 17 verification reads")
             for _ in range(3):
                 conn.sendall(b"pair calc 6 * 7 | wc note\r")
                 reply = receive(b"ms5> ", b"\r\n42\r\n")

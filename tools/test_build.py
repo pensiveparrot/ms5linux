@@ -14,6 +14,31 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class PowerEvidence(unittest.TestCase):
+    def test_rollback_generation_and_contents(self):
+        from power_test import outcomes
+        self.assertEqual(outcomes("rollback-data-flushed", b"new"), ((1, b"new"),))
+        self.assertEqual(outcomes("rollback-header-pending", b"new"), ((1, b"new"), (2, b"old")))
+        self.assertEqual(outcomes("rollback-header-flushed", b"new"), ((2, b"old"),))
+        with self.assertRaises(ValueError):
+            outcomes("unrecognized", b"new")
+
+    def test_readback_log_rejection(self):
+        from power_test import verify_trial
+        cut = (b"ms5> write marker " + b"a"*32 + b"\r\nCUT data-pending\r\n"
+               b"CUT data-flushed\r\nFAIL snapshot-data-readback\r\n")
+        check = (b"ms5> cat marker\r\nold\r\nms5> df\r\nMS5FS002 disk generation=0 slots used=2 free=30\r\n"
+                 b"ms5> cat keep\r\nunchanged\r\nms5> halt\r\nMS5 halted\r\n")
+        verify_trial("fault-data", cut, check)
+        for bad in (cut.replace(b"data-pending", b"header-pending"), cut.replace(b"FAIL", b"OK")):
+            with self.assertRaises(ValueError):
+                verify_trial("fault-data", bad, check)
+        for bad in (check.replace(b"generation=0", b"generation=1"), check.replace(b"old", b"a"*32),
+                    check.replace(b"unchanged", b"changed")):
+            with self.assertRaises(ValueError):
+                verify_trial("fault-data", cut, bad)
+
+
 class Shutdown(unittest.TestCase):
     def test_unlock_requires_confirmed_poweroff(self):
         from unittest.mock import patch
