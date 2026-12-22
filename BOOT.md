@@ -846,6 +846,8 @@ cat Lab
 shutdown
 ```
 
+For a new or changed plan, read the projected totals before saving. They include the proposed machine and every other valid saved plan. The installer example alone needs 2 vCPUs, 2,176 MiB of RAM including reserves and a VDI that starts at 3 MiB and can grow to 65,538 MiB. The preview flags other valid plans whose names differ only by case. Choose a distinct name for host import. If the file table is full you can still preview a new plan and update an existing one.
+
 Creation requires an unused filename and a free file slot. On a saved plan, `vm plan` displays the current and proposed settings, including the boot order. Stop here to cancel. The first `cat Lab` still shows `MS5VM001 1 512 dynamic 4`.
 
 Use `vm update` with all four settings to change an existing valid plan. It reuses the file slot even when all 32 are occupied. The second `cat Lab` shows `MS5VM001 2 1024 install 65536`. Missing files, invalid records and invalid settings are rejected. Repeating identical settings skips the snapshot write. Editing a plan leaves any previously imported host VM and its disks alone. The usual copy, rename and removal commands apply. Plans in RAM on live or recovery media disappear at shutdown. The shell cannot allocate host disks or run virtual machines.

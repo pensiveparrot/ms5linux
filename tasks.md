@@ -132,6 +132,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Compare selected VM groups in the guest and host manager. Check per-VM video reserves, mixed disk growth, duplicate and invalid names, full-volume selection and host agreement after clone restart.
 - [x] Compare named or aggregate VM plans against explicit vCPU, RAM and VDI budgets. Verify exact fits, shortfalls, malformed inputs, cold restart and a full live volume.
 - [x] Include host and per-VM video reserves in guest fit checks and host group reports. Check shortages below the reserve and exact fits after restart.
+- [x] Project combined CPU, RAM with reserves and VDI sizes before saving a guest plan. Flag host name conflicts and full file tables.
 - [x] Preview and update an existing guest VM plan in place. Test invalid records, full file tables, restart persistence and installation from the edited plan.
 - [x] Save persistent and one-time boot choices together on creation and guest plan import. Bind new disk UUIDs after publication, check changed confirmations and exercise an ISO-first installer handoff with persistent disk priority.
 - [x] Persist a one-time boot medium per stopped host profile. Verify attachment identity, isolate choices across VMs and test interrupted consumption and an external installer boot.

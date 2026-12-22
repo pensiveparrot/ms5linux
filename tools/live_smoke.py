@@ -248,6 +248,8 @@ def exercise(conn, log, phase, token, vm):
         (b"vm create pair 1 512 live 0", b"saved in RAM only"),
         (b"vm audit", b"Invalid VM plan: LaB\r\nHost name conflict: Lab lab LAB\r\n"
          b"Host name conflict: Pair pair\r\nVM audit valid=5 invalid=1 name-conflict groups=2"),
+        (b"vm plan PAIR 1 512 live 0", b"Host name conflict: Pair\r\nHost name conflict: pair\r\n"
+         b"Projected valid plans=6"),
         (b"previous", b"\r\nPair\r\n"),
         *((b"rm "+name, b"saved in RAM only") for name in (b"lab", b"LAB", b"LaB", b"Pair", b"pair")),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
@@ -257,6 +259,12 @@ def exercise(conn, log, phase, token, vm):
          b"RAM MiB required=512 shortfall=512\r\nInitial VDI MiB required=2 shortfall=2"),
         (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
         *((f"vm create slot{i} 1 512 fixed 262144".encode(), b"saved in RAM only") for i in range(1, 30)),
+        (b"vm plan Extra 1 512 fixed 2", b"Preview only. File table full."),
+        (b"vm plan Lab 2 1024 fixed 8", b"Projected valid plans=30 vCPU=31\r\n"
+         b"Memory MiB guest=15872 video=3840 host=1024\r\nTotal RAM MiB=20736\r\n"
+         b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244\r\n"
+         b"Preview only. Use vm update to save."),
+        (b"vm show Lab", b"1 512 dynamic 4 boot=disk"),
         (b"vm create Extra 1 512 fixed 2", b"error: full"),
         (b"df", b"slots used=32 free=0"),
         (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),

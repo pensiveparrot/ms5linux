@@ -113,19 +113,23 @@ impl Resources {
         print(b"\r\n");
     }
 
+    fn host_memory(&self) -> u32 {
+        // Match the offline manager's shared host and per-VM video reserves.
+        let video = self.count.saturating_mul(128);
+        let reserve = if self.count == 0 { 0 } else { 1024 };
+        print(b"Memory MiB guest=");
+        decimal(self.ram);
+        print(b" video=");
+        decimal(video);
+        print(b" host=");
+        decimal(reserve);
+        print(b"\r\n");
+        self.ram.saturating_add(video).saturating_add(reserve)
+    }
+
     fn report(&self, cpus: u32, ram: u32, disk: u32, host: bool) {
         let (ram_label, required_ram): (&[u8], u32) = if host {
-            // Match the offline manager's shared host and per-VM video reserves.
-            let video = self.count.saturating_mul(128);
-            let reserve = if self.count == 0 { 0 } else { 1024 };
-            print(b"Memory MiB guest=");
-            decimal(self.ram);
-            print(b" video=");
-            decimal(video);
-            print(b" host=");
-            decimal(reserve);
-            print(b"\r\n");
-            (b"Total RAM MiB", self.ram.saturating_add(video).saturating_add(reserve))
+            (b"Total RAM MiB", self.host_memory())
         } else {
             (b"RAM MiB", self.ram)
         };
@@ -216,6 +220,44 @@ impl Root {
         print(b" name-conflict groups=");
         decimal(groups);
         print(b"\r\n");
+    }
+
+    fn preview_plan(&self, name: &[u8], proposed: &Plan, replacing: bool) {
+        let mut total = Resources::default();
+        total.add(proposed);
+        let mut free = false;
+        for file in &self.current.files {
+            let other = unpack(&file.name);
+            if other.is_empty() {
+                free = true;
+            } else if other != name {
+                if let Some(plan) = decode(unpack(&file.text)) {
+                    total.add(&plan);
+                    if other.eq_ignore_ascii_case(name) {
+                        print(b"Host name conflict: ");
+                        print(other);
+                        print(b"\r\n");
+                    }
+                }
+            }
+        }
+        print(b"Projected valid plans=");
+        decimal(total.count);
+        print(b" vCPU=");
+        decimal(total.cpus);
+        print(b"\r\n");
+        let ram = total.host_memory();
+        print(b"Total RAM MiB=");
+        decimal(ram);
+        print(b"\r\n");
+        total.estimate();
+        print(if replacing {
+            b"Preview only. Use vm update to save.\r\n"
+        } else if free {
+            b"Preview only. Use vm create to save.\r\n"
+        } else {
+            b"Preview only. File table full. Free a slot before creating a plan.\r\n"
+        });
     }
 
     fn totals(&self, list: bool) -> Resources {
@@ -536,15 +578,13 @@ impl Root {
                         print(b"Current: ");
                         display(name, &old);
                         print(b"Proposed: ");
-                        display(name, &plan);
-                        return print(b"Preview only. Use vm update to save.\r\n");
                     }
                 } else if op == Some(b"update") {
                     return print(b"error: absent\r\n");
                 }
                 display(name, &plan);
                 if op == Some(b"plan") {
-                    return print(b"Preview only. Use vm create to save.\r\n");
+                    return self.preview_plan(name, &plan, found.is_some());
                 }
                 let mut record = [0u8; 240];
                 for (out, byte) in record.iter_mut().zip(MAGIC.iter().chain(value)) {

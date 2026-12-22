@@ -34,7 +34,10 @@ def exercise(conn, log, phase, token, vm):
     if phase == "machine-write":
         for command, expected in (
             (b"vm", b"Native VM execution unavailable"),
-            (b"vm plan Lab 2 1024 install 65536", b"Preview only"),
+            (b"vm plan Lab 2 1024 install 65536", b"Projected valid plans=1 vCPU=2\r\n"
+             b"Memory MiB guest=1024 video=128 host=1024\r\nTotal RAM MiB=2176\r\n"
+             b"VDI estimate (MiB) virtual=65536 initial=3 maximum=65538\r\n"
+             b"Preview only. Use vm create to save."),
             (b"vm space", b"VDI estimate (MiB) virtual=0 initial=0 maximum=0"),
             (b"vm budget 0 0 0", b"Valid plans=0\r\nvCPU required=0 remaining=0"),
             (b"vm budget 1 512 2 Lab", b"error: absent"),
@@ -63,6 +66,10 @@ def exercise(conn, log, phase, token, vm):
             (b"vm plan Thin 1 512 dynamic 8", b"dynamic 8 boot=disk"),
             (b"vm create Archive 1 512 fixed 2", b"flushed"),
             (b"vm create Thin 1 512 dynamic 8", b"flushed"),
+            (b"vm plan Archive 3 2048 live 0", b"Projected valid plans=3 vCPU=6\r\n"
+             b"Memory MiB guest=3584 video=384 host=1024\r\nTotal RAM MiB=4992\r\n"
+             b"VDI estimate (MiB) virtual=65544 initial=5 maximum=65548\r\n"
+             b"Preview only. Use vm update to save."),
             (b"vm space", b"Valid saved plans=3 (host free space unknown)\r\n"
              b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552"),
             (b"vm budget 3 2048 9", b"Valid plans=3\r\nvCPU required=4 shortfall=1\r\n"

@@ -344,6 +344,11 @@ def package():
                 or b"cat draft\r\ntext\r\n" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
+                or b"Host name conflict: Pair\r\nHost name conflict: pair\r\nProjected valid plans=6" not in log
+                or b"Preview only. File table full." not in log
+                or b"Projected valid plans=30 vCPU=31\r\nMemory MiB guest=15872 video=3840 host=1024\r\n"
+                   b"Total RAM MiB=20736\r\nVDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244\r\n"
+                   b"Preview only. Use vm update to save." not in log
                 or b"vm update Lab 2 1024 fixed 8" not in log
                 or b"cat Lab\r\nMS5VM001 2 1024 fixed 8\r\n" not in log
                 or b"vm budget 1 512 4 slot0\r\nOffline profile only. Native VM execution unavailable.\r\nerror: invalid VM profile" not in log
@@ -636,6 +641,12 @@ def package():
             or imported[1] != media[1].replace(b"fixed", b"source")
             or b"ERASE " + imported[0].split()[-1] not in install
             or b"MS5 installation verified" not in install
+            or b"Projected valid plans=1 vCPU=2\r\nMemory MiB guest=1024 video=128 host=1024\r\n"
+               b"Total RAM MiB=2176\r\nVDI estimate (MiB) virtual=65536 initial=3 maximum=65538\r\n"
+               b"Preview only. Use vm create to save." not in edits
+            or b"Projected valid plans=3 vCPU=6\r\nMemory MiB guest=3584 video=384 host=1024\r\n"
+               b"Total RAM MiB=4992\r\nVDI estimate (MiB) virtual=65544 initial=5 maximum=65548\r\n"
+               b"Preview only. Use vm update to save." not in edits
             or b"vm create Lab 1 512 dynamic 4" not in edits
             or b"Preview only. Use vm update to save.\r\nms5> vm space\r\n"
             b"Offline profile only. Native VM execution unavailable.\r\n"
