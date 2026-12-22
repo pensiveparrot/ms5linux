@@ -14,7 +14,7 @@ from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
-from smoke import DISPLAY_PHASES, MODES
+from smoke import DISPLAY_PHASES, MODES, ROLLBACK_PHASES
 
 
 def revision():
@@ -80,7 +80,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, *MODES, *DISPLAY_PHASES):
+    for phase in (*phases, *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES):
         yield OUT/f"{phase}.log"
     for stage in ("irq-timeout", *STAGES):
         for action in ("cut", "check"):
@@ -116,6 +116,19 @@ def package():
             folder = OUT/"power" if name.startswith(("build/cut-", "build/check-")) else OUT
             if not data or (ROOT/name).stat().st_mtime_ns < (folder/"manifest.json").stat().st_mtime_ns:
                 raise ValueError(f"empty or stale evidence: {name}")
+
+    first, undo, damaged, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
+    if (b"added note\r\ndeleted renamed" not in first
+            or first.count(b"rollback confirm\r\nerror: preview with rollback first") != 3
+            or b"generation=34 slots used=32 free=0" not in undo
+            or b"added renamed\r\ndeleted note" not in undo
+            or b"generation=38 slots used=32 free=0" not in undo
+            or b"WARN recovered single snapshot" not in damaged
+            or b"rollback confirm\r\nerror: no previous snapshot" not in damaged
+            or b"generation=39 slots used=32 free=0" not in recovered
+            or "cat renamed\r\ncafé € 🚀\r\n".encode() not in recovered
+            or b"xargs cat | grep -x keep | wc -l\r\n31\r\n" not in recovered):
+        raise ValueError("missing full-volume rollback or recovery evidence")
 
     saved, restored, invalid, reset = (files[f"build/{phase}.log"] for phase in DISPLAY_PHASES)
     if (b"layout save korean\r\nflushed" not in saved or b"layout settings unchanged" not in saved
@@ -183,6 +196,7 @@ def package():
                 or b"vm show Lab\r\n" not in log
                 or b"previous\r\nerror: no previous snapshot" not in log
                 or b"restore draft draft\r\nsaved in RAM only" not in log
+                or log.count(b"rollback confirm\r\nsaved in RAM only") != 2
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log

@@ -288,6 +288,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         }
         RESTARTING = true;
         reset_children();
+        crate::task::cancel_review();
         reset_shell_tls();
         write_bytes(SHELL_STACK as *mut u8, 0, 4096);
         initialize(frame, SHELL_ENTRY);

@@ -40,6 +40,13 @@ pub unsafe fn map_shell(
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static mut ROOT: Option<Root> = None;
 
+// Called on the boot CPU with interrupts masked before restarting the shell.
+pub unsafe fn cancel_review() {
+    if let Some(root) = &mut *addr_of_mut!(ROOT) {
+        root.cancel_review();
+    }
+}
+
 #[repr(align(16))]
 struct CallStack([u8; 32768]);
 static mut CALL_STACK: CallStack = CallStack([0; 32768]);

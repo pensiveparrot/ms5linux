@@ -298,13 +298,19 @@ pub unsafe fn recover(
     Some(())
 }
 
+#[derive(PartialEq)]
+enum Review {
+    File(usize),
+    Rollback,
+}
+
 pub struct Root {
     pub(crate) disk: Disk,
     current: &'static mut Snapshot,
     previous: &'static mut Snapshot,
     pipeline: &'static mut [u8],
     has_previous: bool,
-    revert_review: Option<usize>,
+    review: Option<Review>,
     #[cfg(not(live))]
     second: bool,
 }
@@ -336,7 +342,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -448,7 +454,7 @@ impl Root {
             current,
             previous,
             has_previous: false,
-            revert_review: None,
+            review: None,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
         })
     }
@@ -480,7 +486,7 @@ impl Root {
         Some(Self {
             disk,
             has_previous: valid == (true, true) && current.version() != previous.version(),
-            revert_review: None,
+            review: None,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
             current,
             previous,
@@ -553,13 +559,13 @@ impl Root {
         }
     }
 
-    fn changes(&self) {
+    fn changes(previous: &Snapshot, current: &Snapshot) -> bool {
         let mut any = false;
-        for file in &self.current.files {
+        for file in &current.files {
             if file.name[0] == 0 {
                 continue;
             }
-            match self.previous.files.iter().find(|old| old.name == file.name) {
+            match previous.files.iter().find(|old| old.name == file.name) {
                 Some(old) if old.text == file.text => continue,
                 Some(_) => print(b"modified "),
                 None => print(b"added "),
@@ -568,8 +574,8 @@ impl Root {
             print(b"\r\n");
             any = true;
         }
-        for old in &self.previous.files {
-            if old.name[0] != 0 && !self.current.files.iter().any(|file| file.name == old.name) {
+        for old in &previous.files {
+            if old.name[0] != 0 && !current.files.iter().any(|file| file.name == old.name) {
                 print(b"deleted ");
                 print(unpack(&old.name));
                 print(b"\r\n");
@@ -578,6 +584,36 @@ impl Root {
         }
         if !any {
             print(b"no file changes\r\n");
+        }
+        any
+    }
+
+    pub fn cancel_review(&mut self) {
+        self.review = None;
+    }
+
+    fn rollback(&mut self, line: &[u8], reviewed: Option<Review>) {
+        if !self.has_previous {
+            return print(b"error: no previous snapshot\r\n");
+        }
+        match line {
+            b"rollback" => {
+                print(b"Restore all files from generation ");
+                decimal(self.previous.version());
+                print(b". Changes to current files:\r\n");
+                if Self::changes(self.current, self.previous) {
+                    print(b"To replace the file table, type rollback confirm\r\n");
+                    self.review = Some(Review::Rollback);
+                }
+            }
+            b"rollback confirm" if reviewed == Some(Review::Rollback) => {
+                // Swap the two static buffers, keeping the current disk slot intact.
+                // Publish over the older slot with a new, monotonically increasing ID.
+                core::mem::swap(&mut self.current, &mut self.previous);
+                self.publish();
+            }
+            b"rollback confirm" => print(b"error: preview with rollback first\r\n"),
+            _ => print(b"usage: rollback [confirm]\r\n"),
         }
     }
 
@@ -640,7 +676,10 @@ impl Root {
 
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
-        let reviewed = self.revert_review.take();
+        let reviewed = self.review.take();
+        if line == b"rollback" || line.starts_with(b"rollback ") {
+            return self.rollback(line, reviewed);
+        }
         if line == b"layout" || line.starts_with(b"layout ") {
             return self.layout(line);
         }
@@ -680,7 +719,8 @@ impl Root {
             return print(b"error: no previous snapshot\r\n");
         }
         if line == b"changes" {
-            return self.changes();
+            Self::changes(self.previous, self.current);
+            return;
         }
         if matches!(command, b"ls" | b"previous" | b"cat" | b"sort") {
             return lines::run(self, history, line);
@@ -788,10 +828,10 @@ impl Root {
                     print(b"\r\nTo replace this file, type revert ");
                     print(name);
                     print(b" confirm\r\n");
-                    self.revert_review = Some(index);
+                    self.review = Some(Review::File(index));
                     return;
                 }
-                if reviewed != Some(index) {
+                if reviewed != Some(Review::File(index)) {
                     return print(b"error: preview with revert NAME first\r\n");
                 }
                 // commit replaces the entire previous table before writing.
@@ -846,6 +886,12 @@ impl Root {
             return print(b"error: full\r\n");
         };
         // Preserve the last committed state only after all edit checks passed.
+        // The inactive buffer can contain a damaged header after recovery.
+        // Preserve a complete valid snapshot for a later rollback.
+        self.previous.magic = self.current.magic;
+        self.previous.generation = self.current.generation;
+        self.previous.reserved.copy_from_slice(&self.current.reserved);
+        self.previous.checksum = self.current.checksum;
         self.previous.files.copy_from_slice(&self.current.files);
         self.has_previous = true;
         let Some(file) = self.current.files.get_mut(index) else {
@@ -853,7 +899,11 @@ impl Root {
         };
         store(&mut file.name, key);
         store(&mut file.text, value);
-        let Some(next) = self.current.version().checked_add(1) else {
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let Some(next) = self.previous.version().checked_add(1) else {
             print(b"FAIL generation exhausted\r\n");
             crate::halt();
         };

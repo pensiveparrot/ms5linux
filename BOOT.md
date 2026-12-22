@@ -350,6 +350,14 @@ Use `/old/new/`, `|old|new|` or `#old#new#`. Choose a delimiter absent from both
 
 The search text must be nonempty. The result must fit in 1 to 240 bytes. An invalid expression, missing match, unchanged result or size error leaves both snapshots intact. Replacement reuses the existing file slot even when all 32 slots are occupied.
 
+## Roll back the guest file table
+
+Run `rollback` to preview the previous MS5FS002 generation. The list shows what applying it would add, modify and delete. A rename appears as two entries. Read the list before proceeding.
+
+Run `rollback confirm` as the next filesystem command to replace **all guest files**, including preferences and VM plans. Another filesystem command or a shell restart cancels the preview. A single-file `revert` preview cannot authorize this operation. Missing history and identical file sets cannot be confirmed.
+
+A successful rollback creates a newer generation. To undo it, preview and confirm again before making another change. No free file slot is needed. The active display and keyboard stay unchanged until you reload settings or reboot. Live and recovery sessions change RAM only. This command does not change installed programs, firmware or partitions.
+
 ## Recover a file in the shell
 
 **Stop editing as soon as you notice a mistake.** The filesystem keeps one previous snapshot for the entire volume. Every successful file change, including a VM plan edit or a restore, replaces it. A read or rejected edit preserves it. Use offline recovery on a copy of the disk if you need several older files or want to keep both versions on a full volume.

@@ -9,6 +9,7 @@ import subprocess
 import time
 import uuid
 
+ROLLBACK_PHASES = ("rollback-write", "rollback-restart", "rollback-damage", "rollback-repaired")
 DISPLAY_PHASES = ("display-save", "display-restart", "display-invalid", "display-reset")
 MODES = {"compact": (800, 600), "large": (1280, 1024)}
 
@@ -480,6 +481,60 @@ def exercise(conn, log, phase, token, vm):
         "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
+        "rollback-write": [
+            (b"rollback", b"error: no previous snapshot"),
+            (b"write note " + unicode_text, b"flushed"),
+            *((f"write f{i} keep".encode(), b"flushed") for i in range(31)),
+            (b"mv note renamed", b"flushed"),
+            (b"rol\t", b"rollback\r\nRestore all files from generation 32. Changes to current files:\r\n"
+             b"added note\r\ndeleted renamed\r\nTo replace the file table, type rollback confirm"),
+            (b"df", b"generation=33 slots used=32 free=0"),
+            (b"rollback confirm", b"error: preview with rollback first"),
+            (b"rollback", b"added note"),
+            (b"probe-restart", b"MS5 shell restart fault=6"),
+            (b"rollback confirm", b"error: preview with rollback first"),
+            (b"rollback", b"deleted renamed"),
+            (b"rollback confirm", b"flushed"),
+            (b"rollback confirm", b"error: preview with rollback first"),
+            (b"df", b"generation=34 slots used=32 free=0"),
+            (b"cat note", unicode_file[1]),
+            (b"previous renamed", unicode_file[1]),
+        ],
+        "rollback-restart": [
+            (b"df", b"generation=34 slots used=32 free=0"),
+            (b"cat note", unicode_file[1]),
+            (b"cat renamed", b"error: absent"),
+            (b"rollback", b"added renamed\r\ndeleted note"),
+            (b"rollback confirm", b"flushed"),
+            (b"cat renamed", unicode_file[1]),
+            (b"write renamed next", b"flushed"),
+            (b"revert renamed", b"Current: next"),
+            (b"rollback confirm", b"error: preview"),
+            (b"rollback", b"modified renamed"),
+            (b"revert renamed confirm", b"error: preview"),
+            (b"rollback", b"modified renamed"),
+            (b"rollback confirm", b"flushed"),
+            (b"cat renamed", unicode_file[1]),
+            (b"previous renamed", b"\r\nnext\r\n"),
+            (b"rollback", b"modified renamed"),
+            (b"rollback confirm", b"flushed"),
+            (b"df", b"generation=38 slots used=32 free=0"),
+        ],
+        "rollback-damage": [
+            (b"df", b"generation=37 slots used=32 free=0"),
+            (b"rollback confirm", b"error: no previous snapshot"),
+            (b"cat renamed", unicode_file[1]),
+            (b"rm renamed", b"flushed"),
+            (b"rollback", b"added renamed"),
+            (b"rollback confirm", b"flushed"),
+            (b"df", b"generation=39 slots used=32 free=0"),
+        ],
+        "rollback-repaired": [
+            (b"df", b"generation=39 slots used=32 free=0"),
+            (b"cat renamed", unicode_file[1]),
+            (b"previous renamed", b"error: absent"),
+            (b"ls | grep -v renamed | xargs cat | grep -x keep | wc -l", b"\r\n31\r\n"),
+        ],
         "extended": [absent, (b"write note private", b"flushed"),
                      (b"run ec\t note", b"run echo note\r\nnote\r\n"),
                      (b"run echo " + token, b"\r\n" + token + b"\r\n"),
@@ -942,7 +997,7 @@ def run_copy(image, phases, token, runner=exercise):
                 raise ValueError("expected an unused test sector")
             write_sector(disk, sector, marker)
         for phase in phases:
-            if phase in ("recover", "invalid", "bad-app", "bad-extra", "duplicate-extra"):
+            if phase in ("recover", "rollback-damage", "invalid", "bad-app", "bad-extra", "duplicate-extra"):
                 damage(disk, phase)
             boot(disk, phase, token, runner)
         if phases[0] in ("write", "control"):
@@ -958,6 +1013,7 @@ def run():
     token = uuid.uuid4().hex.encode()
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
+    run_copy(OUT/"ms5linux-x86_64.vdi", ROLLBACK_PHASES, token)
     run_copy(OUT/"ms5linux-x86_64.vdi", DISPLAY_PHASES, token)
     for phase in MODES:
         run_copy(OUT/"ms5linux-x86_64.vdi", (phase,), token)
