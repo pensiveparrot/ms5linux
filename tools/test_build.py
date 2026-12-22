@@ -1,8 +1,9 @@
 """Check the layout assumptions used to install bootstrap page permissions."""
 from struct import pack_into, unpack_from
 import unittest
+from zlib import crc32
 
-from build import OUT, audit, shell_image
+from build import OUT, audit, user_image
 
 
 class ImageAudit(unittest.TestCase):
@@ -34,7 +35,7 @@ class ShellAudit(unittest.TestCase):
         self.pe = unpack_from("<I", self.payload, 60)[0]
 
     def test_packed_shell(self):
-        self.assertEqual(shell_image(self.payload), (OUT/"shell.bin").read_bytes())
+        self.assertEqual(user_image(self.payload), (OUT/"shell.bin").read_bytes())
 
     def test_reject_bad_user_image(self):
         for offset, value in [(40, 8192), (48, 1), (144, 1), (264+8, 4097),
@@ -43,7 +44,31 @@ class ShellAudit(unittest.TestCase):
                 changed = self.payload.copy()
                 pack_into("<I", changed, self.pe + offset, value)
                 with self.assertRaises(ValueError):
-                    shell_image(changed)
+                    user_image(changed)
+
+
+class CalculatorAudit(unittest.TestCase):
+    def test_program_partition(self):
+        with (OUT/"ms5linux-x86_64.vdi").open("rb") as disk:
+            def read(lba, size):
+                block, offset = divmod(lba * 512, 1048576)
+                disk.seek(1048576 + 4*block)
+                slot, = unpack_from("<I", disk.read(4))
+                disk.seek((slot+2)*1048576 + offset)
+                return disk.read(size)
+
+            first, last, flags = unpack_from("<QQQ", read(2,512), 288)
+            self.assertEqual((first,last,flags), (198658,198674,1 << 60))
+            image = read(first, 17*512)
+            self.assertEqual(image[:8], b"MS5APP01")
+            self.assertEqual(image[8:12] + image[512:], user_image((OUT/"calc.exe").read_bytes()))
+            self.assertEqual(crc32(image), int.from_bytes((OUT/"calc.crc").read_bytes(), "little"))
+
+    def test_invalid_headers(self):
+        payload = (OUT/"calc.exe").read_bytes()
+        for size in (0, 63, 150, 350, 512):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                user_image(payload[:size])
 
 
 if __name__ == "__main__":

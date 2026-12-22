@@ -41,7 +41,7 @@ class Disk:
             offset += length
             data = data[length:]
 
-    def gpt(self):
+    def gpt(self, program):
         mbr = bytearray(512)
         pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
                   bytes([255]*3), 1, SECTORS - 1)
@@ -54,6 +54,9 @@ class Disk:
         root = ESP + LENGTH
         pack_into("<16s16sQQQ72s", entries, 128, identity(b"ms5-type"),
                   identity(b"ms5-marker"), root, root + 1, 0, "MS5 root".encode("utf-16le"))
+        pack_into("<16s16sQQQ72s", entries, 256, identity(b"ms5-program"),
+                  identity(b"ms5-calc"), root + 2, root + 18, 1 << 60, "MS5 calc".encode("utf-16le"))
+        self.put(root + 2, program)
         snapshot = b"MS5FS001" + bytes(500)
         self.put(root, (snapshot + pack("<I", crc32(snapshot))) * 2)
         last = SECTORS - 1
@@ -173,16 +176,26 @@ def test_archive_rejection(linker, obj):
     raise RuntimeError("static archive was accepted")
 
 
-def shell_image(payload):
-    """Pack the fixed-address shell as entry offset followed by RX and RO pages."""
+def user_image(payload):
+    """Pack a fixed-address user program as entry offset followed by RX and RO pages."""
+    if len(payload) < 64 or payload[:2] != b"MZ":
+        raise ValueError("missing PE header")
     pe = unpack_from("<I", payload, 60)[0]
+    if (pe + 264 > len(payload) or payload[pe:pe+4] != b"PE\0\0" or
+            unpack_from("<H", payload, pe+4)[0] != 0x8664 or
+            unpack_from("<H", payload, pe+20)[0] != 240 or
+            unpack_from("<H", payload, pe+24)[0] != 0x20b):
+        raise ValueError("invalid x86-64 user header")
+    count = unpack_from("<H", payload, pe+6)[0]
+    if count not in (2, 3) or pe + 264 + 40*count > len(payload):
+        raise ValueError("invalid user section table")
     entry = unpack_from("<I", payload, pe+40)[0]
     if (unpack_from("<Q", payload, pe+48)[0] != 0x100000000 or
             unpack_from("<II", payload, pe+144) != (0, 0)):
-        raise ValueError("unexpected shell base or imports")
+        raise ValueError("unexpected user image base or imports")
     image = bytearray(8192)
     seen = set()
-    for i in range(unpack_from("<H", payload, pe+6)[0]):
+    for i in range(count):
         s = pe + 264 + 40*i
         name = bytes(payload[s:s+8]).rstrip(b"\0")
         length, rva, size, start = unpack_from("<IIII", payload, s+8)
@@ -191,15 +204,15 @@ def shell_image(payload):
             continue  # no unwinder in the guest
         if (name, rva, flags & 0xe0000000) not in {
                 (b".text",4096,0x60000000), (b".rdata",8192,0x40000000)}:
-            raise ValueError(f"unsupported shell section {name}")
+            raise ValueError(f"unsupported user section {name}")
         if name in seen or not 0 < length <= size <= 4096 or start + size > len(payload):
-            raise ValueError("bad shell section extent")
+            raise ValueError("bad user section extent")
         if name == b".text" and not rva <= entry < rva + length:
-            raise ValueError("invalid shell entry")
+            raise ValueError("invalid user entry")
         seen.add(name)
         image[rva-4096:rva-4096+length] = payload[start:start+length]
     if len(seen) != 2:
-        raise ValueError("incomplete shell")
+        raise ValueError("incomplete user image")
     return pack("<I",entry) + image
 
 
@@ -211,14 +224,18 @@ def build():
     linker = base/"lib/rustlib"/target/"bin/rust-lld.exe"
     versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
-    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
-                    "user/shell.rs", "-o", "build/shell.obj"], cwd=ROOT, check=True)
-    subprocess.run([linker, "-flavor", "link", "/entry:shell", "/fixed",
-                    "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
-                    "/timestamp:0", "/map:build/shell.map", "/out:build/shell.exe",
-                    "build/shell.obj"], cwd=ROOT, check=True)
-    (OUT/"shell.bin").write_bytes(shell_image((OUT/"shell.exe").read_bytes()))
+    for name in ("shell", "calc"):
+        subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                        "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                        f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
+        subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
+                        "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
+                        "/timestamp:0", f"/map:build/{name}.map", f"/out:build/{name}.exe",
+                        f"build/{name}.obj"], cwd=ROOT, check=True)
+        (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
+    calc = (OUT/"calc.bin").read_bytes()
+    program = b"MS5APP01" + calc[:4] + bytes(500) + calc[4:]
+    (OUT/"calc.crc").write_bytes(pack("<I", crc32(program)))
     obj, efi = OUT/"boot.obj", OUT/"boot.efi"
     subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                     "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
@@ -230,12 +247,12 @@ def build():
     audit(payload, (OUT/"boot.map").read_text())
     test_archive_rejection(linker, obj)
     disk = Disk()
-    disk.gpt()
+    disk.gpt(program)
     disk.fat(payload)
     path = OUT/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), ROOT/"user/shell.rs", OUT/"shell.bin", Path(__file__), obj, efi, path]
-    manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI"],
+    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", OUT/"calc.bin", OUT/"calc.crc", Path(__file__), obj, efi, path]
+    manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", "GPT3/MS5APP01 calc"],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
     (OUT/"manifest.json").write_text(json.dumps(manifest, indent=2))

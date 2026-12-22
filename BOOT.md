@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs a restricted diagnostic worker. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs either a diagnostic worker or a separately compiled calculator loaded from disk. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -12,34 +12,35 @@ python tools/test_build.py
 python tools/smoke.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, calc 6 * 7, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `38f208fcc9b099c20dc2ed664815de4451420194f93c067de16cac17e6f064ee`. Six VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `9b465490a7c10b09137331b0b5beefa5e6d1ccdc065d69c3e0369791d27b5580`. Seven VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. A sixth file, invalid path and oversized line are rejected. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
 - **control.log** shows absence on an independent copy of the pristine image.
+- **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot and the shell reads storage.
 - **invalid.log** shows FAIL root-fs before the prompt after corruption of both snapshots.
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP and a two-sector text volume. The writer supports this layout only.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a two-sector text volume and a 17-sector calculator partition. The writer supports this layout only.
 
-Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel and shell objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in both programs and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
+Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and calculator objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in all three programs and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
 boot/main.rs takes the UEFI memory map into a 128 KiB static buffer and retries stale keys up to three times. It exits boot services, disables maskable interrupts and passes the map and stride to boot/paging.rs. The unsigned image requires x86-64 NX support and four-level paging.
 
-The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,060 conventional frames between 1 MiB and 4 GiB for page tables and four more for shared user code, constants and two private stacks. It never frees them. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
+The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for permanent page tables, three for the shell and seven for the reusable child pool. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
 
 The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
 
 ### User tasks and prototype ABI 1
 
-tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissions, and embeds two pages plus the entry offset. Relative to that base, offset 0x1000 maps user code RX, 0x2000 maps constants read-only and 0x4000 maps a writable non-executable stack. The intervening guard and all other user pages are absent. Low identity mappings remain supervisor-only. Each task has a separate page-table root and private stack at the same virtual address. Both roots reference the same supervisor mappings, read-only user constants and executable code. boot/task.rs enters user mode through IRETQ with interrupts enabled, IOPL zero and Win64 stack alignment.
+tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissions, and embeds two pages plus the entry offset. Relative to that base, offset 0x1000 maps user code RX, 0x2000 maps constants read-only and 0x4000 maps a writable non-executable stack. The intervening guard and all other user pages are absent. Low identity mappings remain supervisor-only. Each task has a separate page-table root and private stack at the same virtual address. Only the supervisor mappings are shared. Each task has private code and constants. boot/task.rs enters user mode through IRETQ with interrupts enabled, IOPL zero and Win64 stack alignment.
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
@@ -47,23 +48,32 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **1** prints a byte string and returns its length.
 - **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
-- **4** halts the machine. Only the shell may use operations 0, 1, 2 and 4.
-- **5** identifies the shell as zero or returns the worker mode.
+- **4** halts the machine. Only the shell may use operations 0, 2 and 4. The calculator can print with operation 1.
+- **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies the calculator.
 - **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only while the slot is free.
 - **7** returns the worker result to the shell. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it.
-- **8** requests worker exit on the next timer tick. RDX zero means success.
+- **8** requests child exit on the next timer tick. RDX zero means success.
+- **9** launches the calculator with printable arguments from the shell. Zero indicates successful launch. Call 7 reports completion.
 
-Calls 1 and 2 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
+Calls 1, 2 and 9 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
 
 ### Scheduling and fault recovery
 
-boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. With both slots active it alternates tasks, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling has fixed memory cost and no dynamic process allocation. Extended state such as AVX and per-task TLS is unsupported.
+boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. With both slots active it alternates tasks, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and at most one child. The child pool has fixed capacity. Extended state such as AVX and per-task TLS is unsupported.
 
 Run **probe** to start four workers in sequence. Each checks that its stack starts clear, stores a distinct value at the same address used by the shell and waits for a timer preemption. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The smoke runner repeats the probe on each valid mount.
 
-Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. These checks cover the built-in executable only.
+Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
+
+### Standalone calculator and child lifetime
+
+Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
+
+The builder packs user/calc.rs into a native MS5APP01 image in GPT partition 3 at sectors 198658 through 198674. The first sector holds an eight-byte format tag and a little-endian entry offset. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
+
+boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
 
 ### Persistent storage
 

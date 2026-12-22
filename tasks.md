@@ -14,7 +14,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Install bootstrap page tables, a guarded stack and exception handlers. Exercise write protection, guard faults and NX in VirtualBox.
 - [x] Enter the built-in serial shell at ring 3, validate syscall buffers and exercise periodic xAPIC interrupts.
 - [x] Preempt two built-in ring-3 tasks on one CPU. Test distinct stack mappings, worker exit, three fault paths and shell restart.
-- [ ] Load independent programs, reclaim task resources and extend register isolation and fault recovery beyond the two built-in slots.
+- [x] Load a separate calculator from a read-only partition. Reuse its seven frames after exit, fault or rejected load. Exercise integer operations and damaged code in VirtualBox.
+- [ ] Generalize executable loading, frame allocation, register isolation and fault recovery beyond the single child slot.
 - [ ] Implement verified EFI boot and device interrupts.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.

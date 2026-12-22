@@ -6,6 +6,7 @@ mod fs;
 mod kernel;
 mod memory;
 mod paging;
+mod process;
 mod schedule;
 mod serial;
 mod task;

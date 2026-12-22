@@ -4,18 +4,8 @@
 
 use core::arch::asm;
 
-fn call(number: usize, ptr: usize, size: usize) -> usize {
-    let result;
-    unsafe {
-        asm!("int 0x80", in("rcx") number, in("rdx") ptr, in("r8") size,
-             lateout("rax") result, clobber_abi("win64"));
-    }
-    result
-}
-
-fn print(bytes: &[u8]) {
-    call(1, bytes.as_ptr() as usize, bytes.len());
-}
+mod abi;
+use abi::{call, print};
 
 #[panic_handler]
 fn stop(_: &core::panic::PanicInfo) -> ! {
@@ -64,6 +54,23 @@ fn worker(mode: usize) -> ! {
     }
     loop {
         core::hint::spin_loop();
+    }
+}
+
+fn calculate(args: &[u8]) {
+    if call(9, args.as_ptr() as usize, args.len()) != 0 {
+        print(b"error: calculator unavailable\r\n");
+        return;
+    }
+    loop {
+        match call(7, 0, 0) {
+            0 => core::hint::spin_loop(),
+            1 => return,
+            _ => {
+                print(b"error: calculator failed\r\n");
+                return;
+            }
+        }
     }
 }
 
@@ -152,9 +159,11 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"pwd ls write NAME TEXT cat NAME rm NAME ticks probe probe-restart halt\r\n")
+                print(b"pwd ls write NAME TEXT cat NAME rm NAME calc A OP B ticks probe probe-restart halt\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
+            b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
+            [b'c',b'a',b'l',b'c',b' ',args @ ..] => calculate(args),
             b"probe" => probe(),
             b"probe-restart" => unsafe {
                 asm!("ud2", options(noreturn));

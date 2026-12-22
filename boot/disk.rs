@@ -139,8 +139,42 @@ impl Disk {
     }
 
     pub fn load(&mut self, second: bool, bytes: &mut [u8; 512]) -> bool {
+        self.read_sector(LBA + u32::from(second), bytes)
+    }
+
+    // Only this bounded read path reaches the third GPT partition.
+    pub fn load_calc(&mut self, code: &mut [u8; 4096], data: &mut [u8; 4096]) -> Option<usize> {
+        let mut block = [0u8; 512];
+        if !self.read_sector(2, &mut block)
+            || block[288..296] != u64::from(LBA + 2).to_le_bytes()
+            || block[296..304] != u64::from(LBA + 18).to_le_bytes()
+            || !self.read_sector(LBA + 2, &mut block)
+            || &block[..8] != b"MS5APP01"
+        {
+            return None;
+        }
+        let entry = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as usize;
+        if !(4096..8192).contains(&entry) {
+            return None;
+        }
+        let mut crc = crate::fs::crc_update(u32::MAX, &block);
+        let chunks = code.chunks_exact_mut(512).chain(data.chunks_exact_mut(512));
+        for (sector, chunk) in (LBA + 3..LBA + 19).zip(chunks) {
+            if !self.read_sector(sector, &mut block) {
+                return None;
+            }
+            crc = crate::fs::crc_update(crc, &block);
+            chunk.copy_from_slice(&block);
+        }
+        if (!crc).to_le_bytes() != *include_bytes!("../build/calc.crc") {
+            return None;
+        }
+        Some(crate::task::BASE | entry)
+    }
+
+    fn read_sector(&mut self, sector: u32, bytes: &mut [u8; 512]) -> bool {
         unsafe {
-            if !self.issue(0x25, LBA + u32::from(second)) {
+            if !self.issue(0x25, sector) {
                 return false;
             }
             for (i, byte) in bytes.iter_mut().enumerate() {

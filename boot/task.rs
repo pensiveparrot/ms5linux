@@ -55,7 +55,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
     if (5..=8).contains(&op) {
         return crate::schedule::operation(op, ptr);
     }
-    if crate::schedule::child() && op != 3 {
+    if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::calculator()) {
         return usize::MAX;
     }
     match op {
@@ -71,7 +71,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // so the suspended syscall frame on IST2 remains intact.
             asm!("sti", "hlt", "cli");
         },
-        1 | 2 => {
+        1 | 2 | 9 => {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
@@ -88,6 +88,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 serial::print(data);
             } else if data.iter().all(|c| (32..=126).contains(c)) {
                 if let Some(root) = &mut *addr_of_mut!(ROOT) {
+                    if op == 9 {
+                        return crate::schedule::spawn(5, Some(root), data);
+                    }
                     root.command(data);
                 } else {
                     return usize::MAX;

@@ -1,5 +1,6 @@
 //! Two fixed ring-3 slots on one CPU. Only timer ticks in user mode switch
 //! contexts. All scheduler state changes run with maskable interrupts off.
+use crate::process::Space;
 use crate::task::{BASE, IMAGE};
 use core::{
     arch::{asm, global_asm},
@@ -31,20 +32,17 @@ const EMPTY: Context = Context {
 static mut SHELL: Context = EMPTY;
 static mut CHILD: Context = EMPTY;
 static mut SHELL_ROOT: usize = 0;
-static mut CHILD_ROOT: usize = 0;
+static mut SPACE: Option<Space> = None;
 static mut SHELL_STACK: usize = 0;
 static mut RESTARTING: bool = false;
-static mut CHILD_STACK: usize = 0;
 static mut IN_CHILD: bool = false;
 static mut MODE: usize = 0;
 static mut PREEMPTED: bool = false;
 static mut RESULT: usize = 0;
 static mut EXIT: usize = 0;
 
-pub unsafe fn configure(shell: usize, child: usize, stack: usize, shell_stack: usize) {
+pub unsafe fn configure(shell: usize, shell_stack: usize) {
     SHELL_ROOT = shell;
-    CHILD_ROOT = child;
-    CHILD_STACK = stack;
     SHELL_STACK = shell_stack;
 }
 
@@ -53,10 +51,9 @@ pub unsafe fn shell_ready() {
     RESTARTING = false;
 }
 
-unsafe fn initialize(frame: *mut Context, stack: usize) {
-    write_bytes(stack as *mut u8, 0, 4096);
+unsafe fn initialize(frame: *mut Context, entry: usize) {
     frame.write(EMPTY);
-    (*frame).rip = BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize;
+    (*frame).rip = entry;
     // Initial x87 control word and MXCSR.
     (*frame).fx[0] = 0x7f;
     (*frame).fx[1] = 3;
@@ -71,6 +68,26 @@ pub unsafe fn child() -> bool {
     IN_CHILD
 }
 
+pub unsafe fn calculator() -> bool {
+    IN_CHILD && MODE == 5
+}
+
+pub unsafe fn spawn(mode: usize, program: Option<&mut crate::fs::Root>, args: &[u8]) -> usize {
+    if IN_CHILD || MODE != 0 {
+        return usize::MAX;
+    }
+    let Some(space) = Space::load(program, args) else {
+        return usize::MAX;
+    };
+    initialize(addr_of_mut!(CHILD), space.entry);
+    SPACE = Some(space);
+    PREEMPTED = false;
+    RESULT = 0;
+    EXIT = 0;
+    MODE = mode;
+    0
+}
+
 pub unsafe fn operation(op: usize, arg: usize) -> usize {
     match op {
         5 => {
@@ -80,15 +97,7 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
                 0
             }
         }
-        6 if !IN_CHILD && MODE == 0 && (1..=4).contains(&arg) => {
-            // Reuse only after clearing all private writable state.
-            initialize(addr_of_mut!(CHILD), CHILD_STACK);
-            PREEMPTED = false;
-            RESULT = 0;
-            EXIT = 0;
-            MODE = arg;
-            0
-        }
+        6 if !IN_CHILD && MODE == 0 && (1..=4).contains(&arg) => spawn(arg, None, &[]),
         7 => {
             if IN_CHILD {
                 PREEMPTED as usize
@@ -115,7 +124,12 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         RESTARTING = true;
         MODE = 0;
         RESULT = 0;
-        initialize(frame, SHELL_STACK);
+        SPACE = None;
+        write_bytes(SHELL_STACK as *mut u8, 0, 4096);
+        initialize(
+            frame,
+            BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize,
+        );
         crate::serial::print(match fault {
             6 => b"MS5 shell restart fault=6\r\n",
             13 => b"MS5 shell restart fault=13\r\n",
@@ -139,10 +153,17 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
     } else {
         copy_nonoverlapping(frame, addr_of_mut!(SHELL), 1);
         copy_nonoverlapping(addr_of_mut!(CHILD), frame, 1);
-        CHILD_ROOT
+        let Some(space) = &*addr_of_mut!(SPACE) else {
+            crate::halt();
+        };
+        space.root()
     };
     IN_CHILD = !IN_CHILD;
     asm!("mov cr3, {}",in(reg) root,options(nostack));
+    // Release only after switching back to the permanent shell tables.
+    if MODE == 0 {
+        SPACE = None;
+    }
 }
 
 // IST1 is 16-byte aligned. 40 bytes of hardware frame and 120 bytes of

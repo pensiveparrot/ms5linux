@@ -2,7 +2,7 @@
 
 A design for an independently written, Linux-compatible desktop operating system. The target is a daily driver with a red and black desktop, built-in productivity tools, compatibility with Linux, Windows and macOS applications, and peer communication during Internet outages.
 
-**Experimental boot prototype.** [Build and test the VDI](BOOT.md) in disposable VirtualBox machines only. A first-party EFI loader enters a small kernel with its own page tables, a guarded stack, a local APIC timer, a ring-3 serial shell and a persistent five-file text volume. A timer schedules the shell and one built-in diagnostic worker in separate address spaces. There is no general program loader, general filesystem, installer, desktop or application compatibility yet.
+**Experimental boot prototype.** [Build and test the VDI](BOOT.md) in disposable VirtualBox machines only. A first-party EFI loader enters a small kernel with its own page tables, a guarded stack, a local APIC timer, a ring-3 serial shell and a persistent five-file text volume. The shell can launch a separate calculator from disk with `calc 6 * 7`. A timer schedules one child alongside the shell in a separate address space. There is no general program loader, general filesystem, installer, desktop or application compatibility yet.
 
 - [OS requirements](requirements.md) list proposed hardware profiles and acceptance criteria.
 - [System design](design.md) explains boot, storage, application execution and the preinstalled Virtual Machine Manager.

@@ -59,11 +59,30 @@ def exercise(conn, log, phase, token):
         raise RuntimeError("timer failed to advance across input")
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
+    if phase == "bad-app":
+        for _ in range(2):
+            conn.sendall(b"calc 6 * 7\r")
+            receive(b"ms5> ", b"error: calculator unavailable")
+        conn.sendall(b"probe\r")
+        receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
+    else:
+        conn.sendall(b"calc 6 * 7\r")
+        receive(b"ms5> ", b"\r\n42\r\n")
     marker = (b"cat marker", b"\r\n" + token + b"\r\n")
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
     cases = {
+        "bad-app": [absent],
         "write": [
+            (b"calc -14 + 3", b"\r\n-11\r\n"),
+            (b"calc 0 - 9", b"\r\n-9\r\n"),
+            (b"calc -17 / 3", b"\r\n-5\r\n"),
+            (b"calc 19 % 5", b"\r\n4\r\n"),
+            (b"calc -9223372036854775808 + 0", b"\r\n-9223372036854775808\r\n"),
+            (b"calc 9223372036854775807 + 1", b"error: integer overflow"),
+            (b"calc 1 / 0", b"error: division by zero"),
+            (b"calc 1 x 2", b"usage: calc"),
+
             (b"pwd", b"/ (ahci)"), absent,
             (b"write marker " + token, b"flushed"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
@@ -120,25 +139,34 @@ def boot(disk, phase, token):
             vbox("unregistervm", vm, "--delete")
 
 
-def damage(path, both):
+def damage(path, phase):
     # Only alter the disposable copy. Preserve the previous snapshot on recovery.
     with path.open("r+b") as stream:
         stream.seek(1048576 + 97 * 4)
         slot, = unpack("<I", stream.read(4))
         start = (slot + 2) * 1048576
         stream.seek(start)
+        if phase == "bad-app":
+            stream.seek(start + 2*512)
+            if stream.read(8) != b"MS5APP01":
+                raise ValueError("unexpected program location")
+            stream.seek(start + 3*512)
+            byte = stream.read(1)[0]
+            stream.seek(-1, 1)
+            stream.write(bytes([byte ^ 1]))
+            return
         copies = [stream.read(512), stream.read(512)]
         if not all(data.startswith(b"MS5FS001") for data in copies):
             raise ValueError("unexpected snapshot location")
         newest = max(range(2), key=lambda i: unpack("<I", copies[i][8:12])[0])
-        for idx in range(2) if both else [newest]:
+        for idx in range(2) if phase == "invalid" else [newest]:
             stream.seek(start + idx * 512 + 100)
             stream.write(bytes([copies[idx][100] ^ 1]))
 
 
 def run():
     token = uuid.uuid4().hex.encode()
-    for phases in [("write", "restart", "recover", "repaired"), ("control",), ("invalid",)]:
+    for phases in [("write", "restart", "recover", "repaired"), ("control",), ("bad-app",), ("invalid",)]:
         disk = OUT/(uuid.uuid4().hex + ".vdi")
         # Give each byte copy a distinct VDI identity without registering the source.
         with (OUT/"ms5linux-x86_64.vdi").open("rb") as source, disk.open("xb+") as copy:
@@ -147,8 +175,8 @@ def run():
             copy.write(uuid.uuid4().bytes_le)
         try:
             for phase in phases:
-                if phase in ("recover", "invalid"):
-                    damage(disk, phase == "invalid")
+                if phase in ("recover", "invalid", "bad-app"):
+                    damage(disk, phase)
                 boot(disk, phase, token)
         finally:
             vbox("closemedium", "disk", disk, check=False)

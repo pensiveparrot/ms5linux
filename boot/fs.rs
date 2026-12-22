@@ -2,6 +2,16 @@
 //! Publish only after the inactive sector has been written and flushed.
 use crate::{disk::Disk, serial::print};
 
+pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 };
+        }
+    }
+    crc
+}
+
 const MAGIC: &[u8; 8] = b"MS5FS001";
 
 #[repr(C)]
@@ -52,14 +62,7 @@ impl Snapshot {
     }
 
     fn crc(&self) -> [u8; 4] {
-        let mut crc = u32::MAX;
-        for &byte in &self.bytes()[..508] {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 };
-            }
-        }
-        (!crc).to_le_bytes()
+        (!crc_update(u32::MAX, &self.bytes()[..508])).to_le_bytes()
     }
 
     fn valid(&self) -> bool {
@@ -101,6 +104,10 @@ pub struct Root {
 }
 
 impl Root {
+    pub fn load_calc(&mut self, code: &mut [u8; 4096], data: &mut [u8; 4096]) -> Option<usize> {
+        self.disk.load_calc(code, data)
+    }
+
     pub fn mount(mut disk: Disk) -> Option<Self> {
         let mut raw = [0; 512];
         if !disk.load(false, &mut raw) {
