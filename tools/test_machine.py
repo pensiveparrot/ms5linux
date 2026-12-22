@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -1334,6 +1335,84 @@ class Profiles(unittest.TestCase):
         path.write_text(json.dumps(doc), encoding="utf8")
         with self.assertRaisesRegex(ValueError, "binding"):
             self.call("check", "Lab")
+
+    def test_check_group_shared_volume_and_boot_override(self):
+        first = self.call("create", "One", "--disk", self.disk, "--iso", self.iso,
+                          "--boot-next", "disk", "--cpus", 3)
+        second = self.call("create", "Two", "--size-mib", 5)
+        registry = self.root/"machines.json"
+        original = registry.read_bytes()
+        vdi.write_sector(self.disk, 0, b"x"*512)
+        with patch("machine.disk_usage") as usage:
+            usage.return_value.free = 6*vdi.BLOCK
+            result = self.call("check-group", first["id"], "two")
+            usage.assert_called_once()
+        self.assertFalse(result["execution_available"])
+        self.assertEqual(result["budget"]["cpus"]["shortfall"], 1)
+        self.assertEqual(result["budget"]["ram_mib"]["shortfall"], 128)
+        self.assertEqual(result["volumes"], [dict(disks=[first["disk"]["uuid"], second["disk"]["uuid"]],
+            growth_bytes=dict(required=7*vdi.BLOCK, available=6*vdi.BLOCK,
+                              remaining=0, shortfall=vdi.BLOCK))])
+        checked, other = result["machines"]
+        self.assertEqual(checked["disk"]["allocated_blocks"], 1)
+        self.assertEqual(checked["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(checked["boot_order"], ["iso", "disk"])
+        self.assertEqual(other["effective_boot_order"], ["disk"])
+        self.assertEqual(registry.read_bytes(), original)
+        self.assertEqual(self.call("show", "One")["boot_next"], first["boot_next"])
+
+    def test_check_group_selection_and_media(self):
+        item = self.call("create", "Work", "--disk", self.disk, "--iso", self.iso)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.call("check-group", item["id"], "WORK")
+        with self.assertRaisesRegex(ValueError, "select one"):
+            self.call("check-group", "Work", "absent")
+        self.call("configure", "Work", "--detach-disk")
+        self.assertEqual(self.call("check-group", "Work")["volumes"], [])
+        with self.iso.open("r+b") as stream:
+            stream.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "Work: ISO changed"):
+            self.call("check-group", "Work")
+        self.call("create", "Empty", "--disk", self.disk)
+        self.call("configure", "Empty", "--detach-disk")
+        with self.assertRaisesRegex(ValueError, "Empty: attach"):
+            self.call("check-group", "Empty")
+
+    def test_check_group_lock_lifetime(self):
+        self.call("create", "One", "--disk", self.disk)
+        other = self.call("create", "Two", "--fixed-mib", 2)
+        path = Path(other["disk"]["path"])
+        with vdi.locked(path), self.assertRaisesRegex(OSError, "Two"):
+            self.call("check-group", "One", "Two")
+        with vdi.locked(self.disk):
+            pass
+
+        def sample(available):
+            self.assertTrue(available)
+            for disk in (self.disk, path):
+                with self.assertRaises(OSError), vdi.locked(disk):
+                    pass
+            return 4, 8192
+
+        with patch("machine.limits", side_effect=sample):
+            result = self.call("check-group", "One", "Two")
+        self.assertEqual(result["volumes"][0]["growth_bytes"]["required"], 3*vdi.BLOCK)
+        with vdi.locked(self.disk), vdi.locked(path):
+            pass
+
+    def test_check_group_independent_volumes(self):
+        one = self.call("create", "One", "--disk", self.disk)
+        two = self.call("create", "Two", "--size-mib", 5)
+        doc = dict(machines={m["id"]: m for m in (one, two)}, managed_disks={})
+        # Simulate different devices independently of the host's mount layout.
+        with patch("machine.verify_media"), patch("machine.os.fstat") as info, \
+                patch("machine.disk_usage") as usage:
+            info.side_effect = [SimpleNamespace(st_dev=1), SimpleNamespace(st_dev=2)]
+            usage.side_effect = [SimpleNamespace(free=10*vdi.BLOCK), SimpleNamespace(free=2*vdi.BLOCK)]
+            result = machine.check_group(doc, None, ["One", "Two"])
+        first, second = result["volumes"]
+        self.assertEqual(first["growth_bytes"]["remaining"], 7*vdi.BLOCK)
+        self.assertEqual(second["growth_bytes"]["shortfall"], 3*vdi.BLOCK)
 
     def test_resources_and_boot_order(self):
         for option, value in (("--cpus", 0), ("--cpus", 5), ("--ram-mib", 511),

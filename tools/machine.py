@@ -204,8 +204,8 @@ def open_disk(stack, path, expected=None, *, inventory=None):
     return stream, image, info
 
 
-def disk_info(stack, path, expected=None, *, inventory=None):
-    return open_disk(stack, path, expected, inventory=inventory)[2]
+def remaining_growth(disk):
+    return vdi.DATA + disk["capacity_bytes"] - disk["file_bytes"]
 
 
 def plan_disk(root, owner, size, fixed, allocated):
@@ -231,7 +231,7 @@ def disk_space(doc, stack, key, scan):
     stream, source, info = open_disk(stack, path, inventory=doc["managed_disks"])
     if info["uuid"] != key:
         raise ValueError("disk identity changed")
-    growth = vdi.DATA + info["capacity_bytes"] - info["file_bytes"]
+    growth = remaining_growth(info)
     if scan:
         count = sum(1 for _ in nonzero_blocks(stream, source))
         info["mapped_zero_blocks"] = info["allocated_blocks"] - count
@@ -322,14 +322,16 @@ def standalone_disk(root, doc, stack, args):
 
 
 def verify_media(item, stack, *, verify_iso=True, inventory=None):
+    stream = None
     if item["disk"]:
-        current = disk_info(stack, Path(item["disk"]["path"]), item["disk"], inventory=inventory)
+        stream, _, current = open_disk(stack, Path(item["disk"]["path"]), item["disk"], inventory=inventory)
         for key in ("uuid", "capacity_bytes", "format"):
             if current[key] != item["disk"][key]:
                 raise ValueError("disk identity or geometry changed, review attachment")
         item["disk"] = current
     if verify_iso and item["iso"] and optical(Path(item["iso"]["path"])) != item["iso"]:
         raise ValueError("ISO changed, review attachment")
+    return stream
 
 
 def find(machines, selector):
@@ -399,20 +401,51 @@ def decode_plan(raw):
     return cpu, ram, mode, size
 
 
-def group_budget(plans, totals, free):
+def compare(required, available):
+    return dict(required=required, available=available,
+                remaining=max(0, available - required), shortfall=max(0, required - available))
+
+
+def compute_budget(plans):
     """Compare simultaneous requests with a sample, without reserving resources."""
     cores, ram = limits(available=True)
     # limits already leaves space for the host and the first framebuffer.
     ram -= max(0, len(plans) - 1) * DEVICES["video_mib"]
 
-    def compare(required, available):
-        return dict(required=required, available=available,
-                    remaining=max(0, available - required), shortfall=max(0, required - available))
-
     return dict(cpus=compare(sum(p["cpus"] for p in plans), cores),
-                ram_mib=compare(sum(p["ram_mib"] for p in plans), max(0, ram)),
-                initial_bytes=compare(totals["initial_bytes"], free),
-                maximum_bytes=compare(totals["maximum_bytes"], free))
+                ram_mib=compare(sum(p["ram_mib"] for p in plans), max(0, ram)))
+
+
+def check_group(doc, stack, selectors):
+    """Hold every selected VDI lock through the last media and resource check."""
+    machines = [find(doc["machines"], selector).copy() for selector in selectors]
+    if len({item["id"] for item in machines}) != len(machines):
+        raise ValueError("duplicate machine in group")
+    volumes = {}
+    for item in machines:
+        if not item["boot_order"]:
+            raise ValueError(f"{item['name']}: attach a disk or ISO before checking this profile")
+        if item["cpus"] < 1 or item["ram_mib"] < 512:
+            raise ValueError(f"{item['name']}: invalid CPU or RAM configuration")
+        try:
+            stream = verify_media(item, stack, inventory=doc["managed_disks"])
+        except OSError as error:
+            raise OSError(f"{item['name']}: {error}") from error
+        except ValueError as error:
+            raise ValueError(f"{item['name']}: {error}") from error
+        item["effective_boot_order"] = boot_order(item["boot_order"], item.get("boot_next", {}).get("medium"))
+        if stream is None:
+            continue
+        disk = item["disk"]
+        device = os.fstat(stream.fileno()).st_dev
+        if device not in volumes:
+            volumes[device] = dict(disks=[], free=disk_usage(Path(disk["path"]).parent).free, growth=0)
+        volume = volumes[device]
+        volume["disks"].append(disk["uuid"])
+        volume["growth"] += remaining_growth(disk)
+    return dict(machines=machines, budget=compute_budget(machines), execution_available=False,
+                volumes=[dict(disks=v["disks"], growth_bytes=compare(v["growth"], v["free"]))
+                         for v in volumes.values()])
 
 
 def guest_plans(root, machines, report, files, selection=()):
@@ -471,7 +504,8 @@ def guest_plans(root, machines, report, files, selection=()):
     totals["initial_shortfall_bytes"] = max(0, totals["initial_bytes"] - free)
     return dict(source_uuid=report["source_uuid"], generation=report["selected"],
                 host=dict(cpus=cores, guest_ram_mib=max(0, memory), free_bytes=free),
-                budget=group_budget(plans, totals, free),
+                budget=dict(**compute_budget(plans), initial_bytes=compare(totals["initial_bytes"], free),
+                            maximum_bytes=compare(totals["maximum_bytes"], free)),
                 name_conflicts=[group for group in names.values() if len(group) > 1],
                 plans=plans, rejected=rejected, totals=totals)
 
@@ -518,6 +552,8 @@ def run(args):
         if action == "list":
             return list(machines.values())
         inventory = doc["managed_disks"]
+        if action == "check-group":
+            return check_group(doc, stack, args.machines)
         if action == "disks":
             return managed.inventory(doc)
         if action == "disk-space":
@@ -666,6 +702,8 @@ def parser():
     cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
+    group = actions.add_parser("check-group", help="verify stopped machines and compare combined resource needs")
+    group.add_argument("machines", nargs="+", metavar="MACHINE", help="registered machine name or ID")
     variables = actions.add_parser("firmware", help="list or access a stopped profile's test variables")
     variables.add_argument("name", help="machine name or ID")
     variables.add_argument("vendor", nargs="?", help="vendor UUID")

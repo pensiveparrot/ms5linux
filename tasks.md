@@ -108,6 +108,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Discover plans on a stopped guest VDI, compare space estimates with the guest and flag resource, media and name conflicts before import.
 - [x] Select a host ISO and boot priority when importing a fixed or dynamic plan. Reject stale media and boot order confirmations. Boot the live ISO externally and compare both disks and the ISO after shutdown.
 - [x] Import a guest plan under a chosen host name and attach a matching detached disk by UUID. Bind confirmation to disk contents and verify the original marker after cold boot.
+- [x] Check registered host profiles together. Verify media, preserve one-time boot settings, compare shared resource demand and account for remaining VDI growth separately per filesystem.
 - [x] Compare selected VM groups in the guest and host manager. Check per-VM video reserves, mixed disk growth, duplicate and invalid names, full-volume selection and host agreement after clone restart.
 - [x] Compare named or aggregate VM plans against explicit vCPU, RAM and VDI budgets. Verify exact fits, shortfalls, malformed inputs, cold restart and a full live volume.
 - [x] Preview and update an existing guest VM plan in place. Test invalid records, full file tables, restart persistence and installation from the edited plan.

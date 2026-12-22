@@ -429,6 +429,22 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
+### Check registered machines together
+
+Run this on the development host with the selected machines stopped. Supply one or more registered names or machine IDs.
+
+```text
+python tools/machine.py check-group Work Lab
+```
+
+- `machines` follows the requested order. Each entry shows the current disk allocation, saved boot order and effective order for the next handoff. The command leaves one-time boot choices intact.
+- `budget` compares the combined vCPU and RAM requests with the manager's logical CPU limit and currently available memory. RAM accounts for a 1 GiB host reserve and 128 MiB of video memory per machine.
+- `volumes` groups attached disk UUIDs by filesystem device. Each `growth_bytes` entry compares the space needed for all those VDIs to grow to full file length with one free-space sample. Existing file lengths are already accounted for. Fixed disks add zero growth. ISO-only profiles use CPU and memory but add no VDI growth.
+
+For example, two disks with 3 MiB and 5 MiB of remaining growth on a volume with 6 MiB free produce a 2 MiB shortfall. Free space on other volumes cannot cover it. These estimates exclude filesystem overhead, sparse-file allocation and quotas that differ between directories on the same device.
+
+The manager rejects repeated profiles, empty boot orders, busy or mismatched VDIs and changed ISOs. Resource shortfalls appear in the report so you can compare alternatives. The manager releases all VDI locks when the check finishes. It reserves no resources and cannot start a VM. Use [guest plan comparison](#compare-selected-plans-on-the-host) for proposed imports.
+
 ### Profile firmware variables
 
 The host manager stores nonvolatile test data for each stopped machine in its private registry. Use a disposable profile and synthetic values. The example writes three bytes, lists metadata, reads the bytes and removes the entry.

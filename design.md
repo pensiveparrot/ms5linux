@@ -90,6 +90,12 @@ Open regular files through owner-authorized handles. Lock by file identity acros
 
 Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
 
+### Registered machine group checks
+
+The host manager resolves names and IDs under the registry lock, rejects duplicate IDs and verifies each selected profile on a copy. One exit stack holds every VDI lock through the final resource sample. The report derives effective boot order without consuming the saved override. ISO digests are checked at inspection time. The manager samples free space once per filesystem device identified by the open disk handle. Each disk contributes its maximum VDI length minus its verified current length to that device only.
+
+For K selections and N registered machines, selection scans O(KN) entries with bounded profile names. Media checks scan the selected VDI maps and hash each attached ISO in time linear in the bytes inspected. Grouping uses expected O(K) dictionary work and O(K) additional records. The check holds at most K disk handles and parses one block map at a time. All handles are released on success or failure.
+
 ### Execution boundary
 
 A kernel virtualization interface creates a VM handle, maps only its assigned guest pages, runs vCPUs and reports exits to a restricted worker per machine. Use separate VMX and SVM backends. Check firmware enablement, CPU support, memory headroom and disk locks before entering running state. Fail with a specific reason when unavailable.

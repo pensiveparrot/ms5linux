@@ -219,6 +219,18 @@ def run():
         if vdi.read_sector(path, sector) != bytes(512):
             raise RuntimeError("expected an unused test sector")
         before = manager("disk-space", dynamic["uuid"])
+        def group_growth():
+            checked = manager("check-group", "Guest", "Copy")
+            volume, = checked["volumes"]
+            if (volume["disks"] != [fixed["uuid"], dynamic["uuid"]]
+                    or checked["budget"]["ram_mib"]["required"] != 2048
+                    or checked["budget"]["cpus"]["required"] != 4
+                    or any(m["effective_boot_order"] != ["disk"] for m in checked["machines"])):
+                raise RuntimeError("registered group media or resources disagree")
+            return volume["growth_bytes"]["required"]
+
+        if group_growth() != before["remaining_growth_bytes"]:
+            raise RuntimeError("registered group growth before allocation")
         interrupt_write(path, 2, sector)
         action = ("recover-disk", dynamic["uuid"])
         review = manager(*action)
@@ -228,6 +240,9 @@ def run():
         if not recovered["recovered"]:
             raise RuntimeError("clone recovery failed")
         after = manager("disk-space", dynamic["uuid"])
+        if group_growth() != after["remaining_growth_bytes"]:
+            raise RuntimeError("registered group growth after recovery")
+        print("PASS registered group resource and growth checks across allocation recovery")
         if (after["file_bytes"] != before["file_bytes"] + vdi.BLOCK
                 or before["remaining_growth_bytes"] != after["remaining_growth_bytes"] + vdi.BLOCK):
             raise RuntimeError("replayed allocation did not consume one block")
