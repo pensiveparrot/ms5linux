@@ -11,14 +11,19 @@ from tempfile import TemporaryDirectory
 from build import PROGRAMS, ROOT, toolchain, user_image
 
 LOCK = ROOT/"tools/build-lock.json"
-EFI_FOLDERS = ("", "live/", "installer/", "recovery/")
+EFI_VARIANTS = {
+    "boot": ((), ()),
+    "live/boot": (("live",), ("build/live/programs.bin",)),
+    "installer/boot": (("installer",), ("build/installer/plan.bin",)),
+    "recovery/boot": (("live", "recovery"), ("build/live/programs.bin", "build/recovery/gpt.bin")),
+}
 USER_PROGRAMS = ("shell", *PROGRAMS)
 OUTPUTS = {
     "build/apps.idx", "build/live/programs.bin", "build/installer/plan.bin",
     "build/recovery/gpt.bin", "build/ms5linux-x86_64.vdi", "build/ms5linux-x86_64.iso",
     "build/ms5linux-installer-x86_64.iso", "build/ms5linux-recovery-x86_64.iso",
     *(f"build/{name}.bin" for name in USER_PROGRAMS),
-    *(f"build/{folder}boot.{ext}" for folder in EFI_FOLDERS
+    *(f"build/{stem}.{ext}" for stem in EFI_VARIANTS
       for ext in ("obj", "efi")),
 }
 
@@ -101,7 +106,7 @@ def check_symbols(link_map, obj, entry):
 def link_inventory(root, linker=None):
     """Recreate clean links from single objects and fingerprint local intermediates."""
     result = {}
-    images = [*(f"{folder}boot.efi" for folder in EFI_FOLDERS),
+    images = [*(f"{stem}.efi" for stem in EFI_VARIANTS),
               *(f"{name}.exe" for name in USER_PROGRAMS)]
     for name in images:
         image = root/"build"/name
@@ -131,6 +136,62 @@ def link_inventory(root, linker=None):
     return result
 
 
+def compiler_inputs(text, root, allowed):
+    """Read the two rustc dep-info targets for our space-free relative guest paths."""
+    dependencies = []
+    for line in text.splitlines():
+        if not line or (line.endswith(":") and " " not in line):
+            continue  # Empty dependency rules.
+        target, separator, files = line.partition(": ")
+        if not separator or not target.endswith((".obj", ".d")) or not files.strip():
+            raise ValueError("unsupported compiler dependency record")
+        names = set()
+        for item in files.split():
+            path = Path(item)
+            if path.anchor:
+                raise ValueError(f"absolute compiler input: {item}")
+            name = (root/path).resolve().relative_to(root).as_posix()
+            if name not in allowed:
+                raise ValueError(f"unlisted compiler input: {name}")
+            names.add(name)
+        dependencies.append((Path(target).suffix, names))
+    if (len(dependencies) != 2 or {ext for ext, _ in dependencies} != {".obj", ".d"}
+            or dependencies[0][1] != dependencies[1][1]):
+        raise ValueError("inconsistent compiler dependency records")
+    return dependencies[0][1]
+
+
+def trace_objects(root, inputs, links):
+    """Match an independent dependency-emitting compile to each verified link input."""
+    rustc = toolchain()[0].resolve()
+    rust_sources = {name for name in inputs if name.endswith(".rs")}
+    result = {}
+    with TemporaryDirectory(dir=root) as folder:
+        for name, link in links.items():
+            path = Path(name)
+            if path.suffix == ".efi":
+                source = "boot/main.rs"
+                cfg, embedded = EFI_VARIANTS[path.relative_to("build").with_suffix("").as_posix()]
+                generated = {"build/apps.idx", "build/shell.bin", *embedded}
+            else:
+                source, cfg, generated = f"user/{path.stem}.rs", (), set()
+            dest = Path(folder)/path.with_suffix(".obj")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            obj = dest.relative_to(root)
+            deps = obj.with_suffix(".d")
+            flags = [arg for feature in cfg for arg in ("--cfg", feature)]
+            subprocess.run([rustc, "--edition=2021", f"--emit=obj={obj},dep-info={deps}",
+                            "-Cpanic=abort", "-Copt-level=s" if path.stem == "shell" else "-Copt-level=2",
+                            "-Cno-redzone=yes", "-Coverflow-checks=yes", *flags, source], cwd=root, check=True)
+            if digest(dest) != link["object_sha256"]:
+                raise ValueError(f"recompiled object mismatch: {name}")
+            files = compiler_inputs((root/deps).read_text(encoding="utf8"), root, rust_sources | generated)
+            if source not in files or not generated <= files:
+                raise ValueError(f"missing compiler input: {name}")
+            result[name] = dict(source=source, cfg=list(cfg), files=sorted(files))
+    return result
+
+
 def reproduce(local=False):
     lock = check_tools()
     original = sources()
@@ -146,20 +207,21 @@ def reproduce(local=False):
                        env=env, stdout=sys.stderr, check=True)
         outputs = verify_tree(root, normalized, lock)
         links = link_inventory(root, toolchain()[1].resolve())
+        dependencies = trace_objects(root, normalized, links)
     if local:
         compare(outputs, verify_tree(ROOT, original, lock), "local outputs")
         compare(links, link_inventory(ROOT), "local links")
     if original != sources() or lock != check_tools():
         raise ValueError("build inputs changed during verification")
-    return dict(format=2, tools=lock, inputs={k: sha256(v).hexdigest() for k, v in normalized.items()},
-                outputs=outputs, links=links)
+    return dict(format=3, tools=lock, inputs={k: sha256(v).hexdigest() for k, v in normalized.items()},
+                outputs=outputs, links=links, dependencies=dependencies)
 
 
 def compare_reports(reference, result):
     if (not isinstance(reference, dict) or reference.keys() != result.keys()
-            or type(reference["format"]) is not int or reference["format"] != 2):
+            or type(reference["format"]) is not int or reference["format"] != 3):
         raise ValueError("unsupported reproduction report")
-    for key in ("tools", "inputs", "outputs", "links"):
+    for key in ("tools", "inputs", "outputs", "links", "dependencies"):
         compare(reference[key], result[key], key)
 
 

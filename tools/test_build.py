@@ -34,10 +34,11 @@ class Reproduction(unittest.TestCase):
     def test_reference_must_match_every_section(self):
         from copy import deepcopy
         from reproduce import compare_reports
-        report = dict(format=2, tools={"host": ["test"]}, inputs={"boot/test.rs": "a"},
-                      outputs={"build/test.iso": "b"}, links={"build/test.exe": {"entry": "test"}})
+        report = dict(format=3, tools={"host": ["test"]}, inputs={"boot/test.rs": "a"},
+                      outputs={"build/test.iso": "b"}, links={"build/test.exe": {"entry": "test"}},
+                      dependencies={"build/test.exe": {"files": ["boot/test.rs"]}})
         compare_reports(deepcopy(report), report)
-        for section in ("tools", "inputs", "outputs", "links"):
+        for section in ("tools", "inputs", "outputs", "links", "dependencies"):
             for change in ("added", "removed", "changed"):
                 reference = deepcopy(report)
                 entries = reference[section]
@@ -48,7 +49,7 @@ class Reproduction(unittest.TestCase):
                     entries["extra" if change == "added" else key] = "different"
                 with self.subTest(section=section, change=change), self.assertRaisesRegex(ValueError, section):
                     compare_reports(reference, report)
-        for invalid in (None, {}, dict(report, format=1), dict(report, format=True)):
+        for invalid in (None, {}, dict(report, format=1), dict(report, format=2), dict(report, format=True)):
             with self.assertRaises(ValueError):
                 compare_reports(invalid, report)
 
@@ -68,7 +69,7 @@ class Reproduction(unittest.TestCase):
     def test_single_object_relink(self):
         from unittest.mock import patch
         import reproduce
-        with TemporaryDirectory() as folder, patch.object(reproduce, "EFI_FOLDERS", ()), \
+        with TemporaryDirectory() as folder, patch.object(reproduce, "EFI_VARIANTS", {}), \
                 patch.object(reproduce, "USER_PROGRAMS", ("calc",)):
             root = Path(folder)
             dest = root/"build"
@@ -89,6 +90,40 @@ class Reproduction(unittest.TestCase):
                     path.write_bytes(original + b" " if ext != "map" else b"other" + original)
                     reproduce.link_inventory(root, linker)
                 path.write_bytes(original)
+
+    def test_dependency_records(self):
+        from reproduce import compiler_inputs
+        with TemporaryDirectory(prefix="dependency check ") as folder:
+            root = Path(folder).resolve()
+            allowed = {"boot/main.rs", "build/apps.idx"}
+            files = "boot/main.rs boot/../build/apps.idx"
+            records = f"test.d: {files}\n\ntest.obj: {files}\nboot/main.rs:\n"
+            self.assertEqual(compiler_inputs(records, root, allowed), allowed)
+            for bad in ("", records.replace("test.d", "test.obj"),
+                        records.replace(files, "boot/main.rs", 1),
+                        records.replace(files, "boot/../build/installer/plan.bin"),
+                        records.replace(files, "../outside.rs"),
+                        records.replace(files, (root/"boot/main.rs").as_posix()),
+                        records + "# env-dep:OTHER=value"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    compiler_inputs(bad, root, allowed)
+
+    def test_trace_shared_protocol_and_refuse_changed_object(self):
+        from reproduce import digest, trace_objects
+        files = ["protocol/ms5p/lib.rs", "user/abi.rs", "user/app.rs", "user/ms5p.rs"]
+        with TemporaryDirectory(prefix="ms5 trace ") as folder:
+            root = Path(folder).resolve()
+            for name in files:
+                (root/name).parent.mkdir(exist_ok=True, parents=True)
+                (root/name).write_bytes((OUT.parent/name).read_bytes())
+            link = {"object_sha256": digest(OUT/"ms5p.obj")}
+            links = {"build/ms5p.exe": link}
+            self.assertEqual(trace_objects(root, files, links)["build/ms5p.exe"]["files"], files)
+            with self.assertRaisesRegex(ValueError, "unlisted compiler input"):
+                trace_objects(root, files[1:], links)
+            link["object_sha256"] = "0"*64
+            with self.assertRaisesRegex(ValueError, "recompiled object mismatch"):
+                trace_objects(root, files, links)
 
     def test_verify_tree_rehashes_outputs_and_inputs(self):
         import json
