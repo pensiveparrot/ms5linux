@@ -366,6 +366,34 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
     }
 }
 
+fn wizard(document: &mut [u8; 256], name: &[u8]) {
+    if name.len() > 16 {
+        return print(b"usage: vm wizard NAME\r\n");
+    }
+    document[..16].fill(0);
+    for (out, byte) in document.iter_mut().zip(name) {
+        *out = *byte;
+    }
+    let ptr = document.as_mut_ptr() as usize;
+    let mut index = 0usize;
+    while call(32, ptr, index) == 0 {
+        loop {
+            index = match call(0, 0, 0) {
+                16 => index.wrapping_add(3) & 3,
+                14 => index.wrapping_add(1) & 3,
+                key @ 49..=52 => key.wrapping_sub(49),
+                10 | 13 => {
+                    call(32, ptr, index | 4);
+                    return;
+                }
+                7 | 27 | 256..=258 => return print(b"canceled\r\n"),
+                _ => continue,
+            };
+            break;
+        }
+    }
+}
+
 fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
@@ -377,6 +405,7 @@ fn menu() {
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
         "  menu  Shortcuts  help  Commands\r\n",
+        "  vm wizard NAME   New VM plan\r\n",
         "  new NAME  edit NAME  deleted  shutdown\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
@@ -403,6 +432,7 @@ pub extern "win64" fn shell() -> ! {
         || call(21, 0x100002000, 1) != usize::MAX
         || call(21, 0x100021000, 1) != usize::MAX
         || call(21, 0x100004000, 241) != usize::MAX
+        || call(32, 0x100004f01, 0) != usize::MAX
         || call(26, 0x100004f01, 0) != usize::MAX
         || call(27, 0x100004000, 241) != usize::MAX
         || call(99, 0, 0) != usize::MAX
@@ -705,6 +735,10 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
+            b"vm wizard" => print(b"usage: vm wizard NAME\r\n"),
+            cmd if cmd.starts_with(b"vm wizard ") => {
+                wizard(&mut document, cmd.get(10..).unwrap_or_default());
+            }
             b"files" | b"deleted" => pending = browse(&mut document, b"", command == b"deleted"),
             [b'f', b'i', b'l', b'e', b's', b' ', query @ ..] => {
                 pending = browse(&mut document, query, false);

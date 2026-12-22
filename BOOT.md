@@ -1116,6 +1116,20 @@ Read `budget` for simultaneous demand. Each resource reports `required`, `availa
 
 A zero shortfall does not guarantee that all imports will succeed. Review individual `issues` and `name_conflicts` too. The report includes blocked plans in the totals. Resource availability can change, and discovery reserves nothing.
 
+### Create a VM plan with the keyboard
+
+Run `vm wizard Lab`. Use Up and Down or press a number to preview a preset.
+
+1. Live boots from ISO with two CPUs, 2 GiB RAM and no disk.
+2. Dynamic uses two CPUs, 4 GiB RAM and a growable 64 GiB disk.
+3. Fixed uses four CPUs, 8 GiB RAM and a preallocated 64 GiB disk.
+4. Install uses two CPUs, 4 GiB RAM and a 64 GiB target, with ISO first.
+
+Press Enter to save the selected plan or Esc (Ctrl-G over serial) to cancel.
+Run `vm show Lab` to review it. Saving only creates a text record. It allocates
+no disk and starts no VM. The live ISO loses the plan at shutdown. For host
+import, use the writable guest VDI and shut it down after saving.
+
 ### Guest VM plans
 
 For a diskless session, save `vm create Demo 1 1024 live 0` on a writable guest volume. Shut down and review the import on the host.

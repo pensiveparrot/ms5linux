@@ -372,6 +372,8 @@ def package():
                 or b"DELETED     24 / 24\r\n  snap.23    " not in log
                 or b"Delete archive?\r\n  Replaces the previous snapshot." not in log
                 or log.count(b"saved in RAM only\r\nUse deleted before the next save.") != 2
+                or b"cat Trial\r\nMS5VM001 2 4096 install 65536\r\n" not in log
+                or b"vm wizard trial\r\nerror: exists" not in log
                 or b"Restore as> oldbee\r\nsaved in RAM only" not in log
                 or b"Rename to> archive\r\nsaved in RAM only" not in log
                 or b"cat archive copy\r\nitem-bee\r\nitem-bee\r\n" not in log

@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+Run `vm wizard Lab`, press Down and Esc, then check `cat Lab` reports an absent file. Repeat with Down and Enter. Expect `cat Lab` to show `MS5VM001 2 4096 dynamic 65536`. Check `vm wizard lab` refuses the conflicting name. Both live smoke boots exercise all four presets, cancellation and the full table.
+
 Run `python tools/live_smoke.py` to check the startup menu, Tab completion of `menu` and all ten numeric commands with and without a control disk. In the packaged VM press F5, Right and Enter and check for `42`. Press F5, End and Esc and verify the preview disappears without changing the display. Type `pw`, press F5, then type `d` and Enter to verify the draft survives. Use `shutdown` to exit.
 
 For bulk recovery, run `write ticket train`, `mv ticket trip` and `recover`. Expect `Restore ticket`. Run `recover confirm` and check `cat ticket trip` prints `train` twice. The previous snapshot should list only `trip` on an otherwise empty volume.

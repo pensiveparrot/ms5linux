@@ -313,6 +313,66 @@ impl Root {
         total.report(cpus, ram, disk, host);
     }
 
+    fn save_plan(&mut self, slot: Option<usize>, name: &[u8], plan: &Plan) {
+        let mut record = [0u8; 240];
+        for (out, byte) in record.iter_mut().zip(MAGIC.iter().chain(plan.data)) {
+            *out = *byte;
+        }
+        self.commit(slot, name, unpack(&record));
+    }
+
+    // The low two bits select a row. Bit 2 requests a create-only commit.
+    pub(crate) fn wizard(&mut self, record: &[u8; 256], action: usize) -> usize {
+        const PRESETS: [&[u8]; 4] = [
+            b"2 2048 live 0",
+            b"2 4096 dynamic 65536",
+            b"4 8192 fixed 65536",
+            b"2 4096 install 65536",
+        ];
+        self.review = None;
+        let name = unpack(&record[..16]);
+        if !valid_name(name) || action > 7 {
+            print(b"usage: vm wizard NAME\r\n");
+            return usize::MAX;
+        }
+        let files = &self.current.files;
+        if files.iter().any(|f| {
+            let key = unpack(&f.name);
+            key == name || (key.eq_ignore_ascii_case(name) && is_plan(unpack(&f.text)))
+        }) {
+            print(b"error: exists\r\n");
+            return usize::MAX;
+        }
+        let Some(slot) = files.iter().position(|f| f.name[0] == 0) else {
+            print(b"error: full\r\n");
+            return usize::MAX;
+        };
+        let index = action & 3;
+        let Some(plan) = settings(PRESETS[index]) else {
+            return usize::MAX;
+        };
+        if action & 4 != 0 {
+            display(name, &plan);
+            self.save_plan(Some(slot), name, &plan);
+            return 0;
+        }
+        crate::serial::clear();
+        print(b"  NEW VM PLAN    ");
+        print(name);
+        print(b"\r\n  Offline only. No guest will run.\r\n\r\n  #   vCPU RAM-MiB mode disk-MiB\r\n");
+        for (i, data) in PRESETS.iter().enumerate() {
+            print(if i == index { b"> " } else { b"  " });
+            decimal((i as u32).wrapping_add(1));
+            print(b"   ");
+            print(data);
+            print(b"\r\n");
+        }
+        print(b"\r\n  UEFI   AHCI   Boot: ");
+        print(plan.boot);
+        print(b"\r\n  Network off   Shares off\r\n\r\n  Up/Down or 1-4 to select\r\n  Enter to save   Esc to cancel\r\n");
+        0
+    }
+
     pub(super) fn profile(&mut self, line: &[u8], reviewed: Option<super::Review>) {
         print(LIMIT);
         let mut words = line.split(|&b| b == b' ').skip(1);
@@ -751,6 +811,7 @@ impl Root {
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME [ARCHIVE [previous]] | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");
+            print(b"vm wizard NAME\r\n");
             return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
@@ -813,12 +874,8 @@ impl Root {
                 if op == Some(b"plan") {
                     return self.preview_plan(name, &plan, found.is_some());
                 }
-                let mut record = [0u8; 240];
-                for (out, byte) in record.iter_mut().zip(MAGIC.iter().chain(value)) {
-                    *out = *byte;
-                }
                 let slot = found.or_else(|| files.iter().position(|f| f.name[0] == 0));
-                self.commit(slot, name, unpack(&record));
+                self.save_plan(slot, name, &plan);
             }
             _ => print(b"error: invalid VM settings. Type vm for usage.\r\n"),
         }

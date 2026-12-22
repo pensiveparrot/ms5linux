@@ -105,9 +105,14 @@ Full commands work too.
     display large
     display normal
     vm caps
+    vm wizard Lab
+    vm show Lab
     vm media create 8
     vm media inspect 1
     shutdown
+
+In vm wizard Lab, press 2 for a dynamic disk, then Enter to save.
+The plan lives in RAM until shutdown. No disk is allocated or VM started.
 
 After new note, type the next line at edit> and press Enter to create
 the file. After cat note, press F6 or type files to browse local files.
