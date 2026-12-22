@@ -150,6 +150,10 @@ def package():
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or b"cat joined >> joined\r\nsaved in RAM only" not in log
+                or b"cat joined\r\nz|a,\xc3\xa9z|a,\xc3\xa9\r\n" not in log
+                or b"previous joined\r\nz|a,\xc3\xa9\r\n" not in log
+                or b"cat joined\r\na > b\r\n" not in log
                 or b"cat b a b | sort\r\nz|a\r\n\xc3\xa9\r\n\xc3\xa9\r\n" not in log
                 or b"previous a | head -n 99\r\nz|a\r\n" not in log
                 or b"error: too many files\r\n" not in log
@@ -296,6 +300,14 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"cat alpha2 alpha1 | sort | paste -s -d , > result\r\nflushed" not in edits
+            or b"cat alpha1 >> result\r\nflushed" not in edits
+            or b"previous result > result\r\nflushed" not in edits
+            or b"previous result\r\nfirst,secondfirst\r\n" not in edits
+            or b"cat note >> backup\r\nerror: too long" not in edits
+            or b"cat note long | tail -n 1 > backup\r\nflushed" not in edits
+            or b"wc backup\r\n120 words, 240 bytes" not in restart):
+        raise ValueError("missing guest redirection evidence")
     if (b"ls | sort | head -n 3\r\nalpha\r\nalpha1\r\nalpha2\r\nms5> " not in edits
             or b"previous | sort -r\r\nalpha2\r\nalpha1\r\nms5> " not in edits
             or b"cat alpha2 alpha1 alpha2 | sort -ru\r\nsecond\r\nfirst\r\nms5> " not in edits

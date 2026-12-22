@@ -416,6 +416,7 @@ pub extern "win64" fn shell() -> ! {
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
                     "ls, previous, cat or sort NAME ... | sort [-r|-u|-ru] | head or tail [-n COUNT]\r\n",
+                    "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
                     "display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n",

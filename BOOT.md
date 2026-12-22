@@ -207,7 +207,29 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 - `head` and `tail` select the first or last ten rows. Use `-n COUNT` for an unsigned decimal count. Zero selects nothing and a count above the row count selects everything.
 - Tab completes filter names after a pipe, as in `ls | so` followed by Tab.
 
-The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes or output redirection yet. The pipe character in `write NAME TEXT` stays in the text. The separate `pair` command still schedules two independent programs.
+The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
+
+## Save pipeline output
+
+Try this in a fresh live session.
+
+```text
+write first plum
+write second apple
+cat first second | sort | paste -s -d , > fruit
+cat fruit
+cat second >> fruit
+previous fruit
+previous fruit > fruit
+cat fruit
+```
+
+The first read prints `apple,plum`. Appending produces `apple,plumapple` because `>>` inserts no separator. The previous snapshot still contains `apple,plum`. Redirecting that version back to `fruit` restores it.
+
+- End a built-in `ls`, `cat`, `sort` or `previous` pipeline with `> NAME` to create or replace a file or `>> NAME` to append or create. Tab completes existing destination names.
+- Select one row with `head -n 1` or `tail -n 1`, or combine rows with a final `paste -s`. The default separator is one space. Use `paste -s -d CHAR` for a single visible ASCII separator other than `|` or `>`. Omit the redirect to preview the joined row.
+- Saving requires one nonempty row. Joined output and saved files each have a 240-byte UTF-8 limit, including any existing bytes when appending. The screen newline is excluded. Input files can also be destinations.
+- A rejected command or identical replacement leaves both snapshots intact. A successful change replaces the previous snapshot with the state before the command. Live and recovery edits stay in RAM.
 
 ## Extract characters and fields
 

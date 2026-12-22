@@ -32,11 +32,13 @@ The shell uses eight fixed 112-byte buffers on its private user stack. Seven hol
 
 The shell computes usage from the mounted MS5FS002 file table. Each occupied slot contributes its UTF-8 payload length to the used total and its remaining bytes to append capacity. Only unused slots contribute to new-file capacity. The three counts sum to 7,680 bytes. Computing them on demand avoids persistent counters and additional disk reads. File history lookups use the exact filename, since a slot can be reused after deletion.
 
-### Read-only shell pipelines
+### Shell pipelines
 
 The filesystem dispatcher selects one mounted snapshot and borrows up to 32 rows for the duration of a command. The 512-byte reference array keeps text and slot order intact. A source contributes names of at most 16 bytes or one row per requested file of at most 240 bytes. The parser accepts filters only on listing and file sources. It emits output after all file lookups and filters succeed.
 
 Parsing costs O(B) for B command bytes, bounded by 112. For N requested records, lookup scans at most 32 slots per name. Stable insertion sort takes O(N) comparisons for ordered input and O(N²) for random or reversed input, at most 496 comparisons for 32 rows. Each comparison reads up to L bytes per row for long shared prefixes. Deduplication adds O(NL) work. Head and tail adjust slice bounds in constant time after parsing. Each stage reuses the same O(N) storage, and output costs time proportional to bytes printed.
+
+The final paste stage and file redirection share one 240-byte buffer. The renderer copies any append prefix from the current destination, then copies selected rows and separators. Rendering takes O(K) time for K bytes up to the first overflow and constant extra space. It finishes before the snapshot commit can overwrite any input. An unchanged record skips the commit. Each changed record uses the same two-snapshot publication path as a normal write. Only the current table receives output, even for a previous-snapshot source.
 
 ### Local text editing
 

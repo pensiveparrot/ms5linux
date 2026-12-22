@@ -1,5 +1,5 @@
-//! Bounded, read-only filters over one mounted file table.
-use super::{number, print, unpack, valid_name, Snapshot};
+//! Bounded filters over a mounted file table, with optional single-record output.
+use super::{number, print, unpack, valid_name, Root, TEXT_BYTES};
 
 const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\n";
 
@@ -65,7 +65,48 @@ fn filter<'a, 'b>(rows: &'a mut [&'b [u8]], stage: &[u8]) -> Option<&'a mut [&'b
     }
 }
 
-pub(super) fn run(source: &Snapshot, line: &[u8]) {
+// Materialize before committing. The input may borrow the destination itself
+// or the previous snapshot, which commit replaces.
+fn render<'a>(
+    buffer: &'a mut [u8],
+    prefix: &[u8],
+    rows: &[&[u8]],
+    separator: Option<u8>,
+) -> Option<&'a [u8]> {
+    let mut out = buffer.iter_mut();
+    for &byte in prefix {
+        *out.next()? = byte;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        if i != 0 {
+            *out.next()? = separator?;
+        }
+        for &byte in *row {
+            *out.next()? = byte;
+        }
+    }
+    let remaining = out.len();
+    buffer.get(..buffer.len().checked_sub(remaining)?)
+}
+
+pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
+    let source = if history {
+        &*root.previous
+    } else {
+        &*root.current
+    };
+    let mut parts = line.splitn(2, |&c| c == b'>');
+    let line = parts.next().unwrap_or_default();
+    let destination = if let Some(tail) = parts.next() {
+        let append = tail.starts_with(b">");
+        let name = tail.strip_prefix(b">").unwrap_or(tail).trim_ascii();
+        if !valid_name(name) {
+            return print(b"usage: > NAME or >> NAME\r\n");
+        }
+        Some((name, append))
+    } else {
+        None
+    };
     let mut stages = line.split(|&c| c == b'|').map(<[u8]>::trim_ascii);
     let mut words = stages.next().unwrap_or_default().split(|&c| c == b' ');
     let op = words.next().unwrap_or_default();
@@ -107,14 +148,66 @@ pub(super) fn run(source: &Snapshot, line: &[u8]) {
     };
     // Validate the whole pipeline before emitting even the first record.
     let initial = (op == b"sort").then_some(&b"sort"[..]);
+    let mut separator = None;
     for stage in initial.into_iter().chain(stages) {
+        if separator.is_some() {
+            return print(b"error: paste must be last\r\n");
+        }
+        if stage == b"paste -s" {
+            separator = Some(b' ');
+            continue;
+        }
+        if let Some([d]) = stage.strip_prefix(b"paste -s -d ") {
+            if d.is_ascii_graphic() {
+                separator = Some(*d);
+                continue;
+            }
+        }
         let Some(result) = filter(rows, stage) else {
             return print(USAGE);
         };
         rows = result;
     }
-    for row in rows {
-        print(row);
+    if destination.is_none() && separator.is_none() {
+        for row in rows {
+            print(row);
+            print(b"\r\n");
+        }
+        return;
+    }
+    if rows.is_empty() {
+        if destination.is_some() {
+            print(b"error: empty output\r\n");
+        }
+        return;
+    }
+    if rows.len() > 1 && separator.is_none() {
+        return print(b"error: multiple rows, use paste -s\r\n");
+    }
+    let files = &root.current.files;
+    let found =
+        destination.and_then(|(name, _)| files.iter().position(|f| unpack(&f.name) == name));
+    let old = found
+        .and_then(|i| files.get(i))
+        .map(|f| unpack(&f.text))
+        .unwrap_or_default();
+    let prefix = if matches!(destination, Some((_, true))) {
+        old
+    } else {
+        b""
+    };
+    let mut buffer = [0u8; TEXT_BYTES];
+    let Some(value) = render(&mut buffer, prefix, rows, separator) else {
+        return print(b"error: too long\r\n");
+    };
+    if let Some((name, _)) = destination {
+        if value == old {
+            return print(b"file unchanged\r\n");
+        }
+        let target = found.or_else(|| files.iter().position(|f| f.name[0] == 0));
+        root.commit(target, name, value);
+    } else {
+        print(value);
         print(b"\r\n");
     }
 }

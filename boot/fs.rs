@@ -312,9 +312,16 @@ impl Root {
         let current = self.current.files.iter().map(|f| unpack(&f.name));
         if matches!(command, b"ls" | b"cat" | b"sort" | b"previous") {
             let prefix = line.rsplit(|&b| b == b' ').next()?;
+            if let Some(dest) = line
+                .rsplit(|&b| b == b'>')
+                .next()
+                .filter(|s| s.len() < line.len())
+            {
+                return shared_next(dest.trim_ascii_start(), current);
+            }
             if line.iter().any(|&b| b == b'|') {
                 let stage = line.rsplit(|&b| b == b'|').next()?.trim_ascii_start();
-                return shared_next(stage, b"sort head tail".split(|&c| c == b' '));
+                return shared_next(stage, b"sort head tail paste".split(|&c| c == b' '));
             }
             if command == b"cat" || command == b"sort" {
                 return shared_next(prefix, current);
@@ -535,7 +542,7 @@ impl Root {
             return self.profile(line);
         }
         let command = line
-            .split(|&b| b == b' ' || b == b'|')
+            .split(|&b| matches!(b, b' ' | b'|' | b'>'))
             .next()
             .unwrap_or_default();
         let history = command == b"previous"
@@ -548,14 +555,14 @@ impl Root {
         if line == b"changes" {
             return self.changes();
         }
+        if matches!(command, b"ls" | b"previous" | b"cat" | b"sort") {
+            return lines::run(self, history, line);
+        }
         let source = if history {
             &*self.previous
         } else {
             &*self.current
         };
-        if matches!(command, b"ls" | b"previous" | b"cat" | b"sort") {
-            return lines::run(source, line);
-        }
         let mut parts = line.splitn(3, |&v| v == b' ');
         let op = parts.next().unwrap_or_default();
         let name = parts.next().unwrap_or_default();
