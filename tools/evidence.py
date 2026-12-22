@@ -61,7 +61,7 @@ def evidence_files():
         yield OUT/f"{phase}.png"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
               "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra",
-              "machine-write", "machine-restart")
+              "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media")
     for phase in (*phases, *MODES):
         yield OUT/f"{phase}.log"
     for stage in ("irq-timeout", *STAGES):
@@ -185,10 +185,24 @@ def package():
     if b"cat marker\r\nerror: absent" not in files["build/control.log"]:
         raise ValueError("missing untouched control")
 
-    for prefix in ("machine", "installed", "published"):
+    profiles = {}
+    for prefix in ("machine", "clone", "installed", "published"):
         profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files[f"build/{prefix}-write.log"])
         if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files[f"build/{prefix}-restart.log"]:
             raise ValueError(f"missing or mismatched profile marker: {prefix}")
+        profiles[prefix] = profile[1]
+    inherited = b"cat profile\r\n" + profiles["machine"] + b"\r\n"
+    if (profiles["machine"] == profiles["clone"]
+            or inherited not in files["build/clone-write.log"].split(b"write profile ", 1)[0]):
+        raise ValueError("clone did not inherit an independent profile marker")
+    media = files["build/clone-media.log"].splitlines()
+    source_hash = sha256(files["build/ms5linux-x86_64.vdi"]).hexdigest()
+    if (len(media) != 4 or media[0] != f"Unchanged source SHA256 {source_hash}".encode()
+            or not re.fullmatch(rb"Unchanged fixed SHA256 [0-9a-f]{64}", media[1])
+            or not re.fullmatch(rb"Fixed bytes [0-9]+", media[2])
+            or not re.fullmatch(rb"Dynamic bytes [0-9]+", media[3])
+            or not 0 < int(media[3].split()[-1]) < int(media[2].split()[-1])):
+        raise ValueError("missing disk conversion evidence")
 
     with TemporaryDirectory(dir=OUT) as directory:
         extension = Path(directory)/"ms5linux-echo.vdi"

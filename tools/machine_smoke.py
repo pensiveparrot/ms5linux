@@ -1,4 +1,5 @@
 """Exercise saved host profiles on disposable external VirtualBox guests."""
+from hashlib import file_digest
 import json
 from pathlib import Path
 import subprocess
@@ -25,7 +26,11 @@ def exercise(conn, log, phase, token, vm):
 
     conn.settimeout(45)
     receive(b"ms5> ", b"MS5 user-shell abi=1 bounds=ok")
-    if phase in ("machine-write", "installed-write", "published-write"):
+    if phase == "clone-write":
+        inherited, token = token
+        conn.sendall(b"cat profile\r")
+        receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
+    if phase in ("machine-write", "clone-write", "installed-write", "published-write"):
         conn.sendall(b"write profile " + token + b"\r")
         receive(b"ms5> ", b"flushed\r\n")
     conn.sendall(b"cat profile\r")
@@ -37,29 +42,58 @@ def exercise(conn, log, phase, token, vm):
 def run():
     with TemporaryDirectory(dir=smoke.OUT) as directory:
         root = Path(directory)
-        disk = root/"guest.vdi"
-        image = vdi.clone(smoke.OUT/"ms5linux-x86_64.vdi", disk)
-        token = uuid4().hex.encode()
+        source = smoke.OUT/"ms5linux-x86_64.vdi"
+
+        def digest(path):
+            with vdi.locked(path) as stream:
+                return file_digest(stream, "sha256").hexdigest()
 
         def manager(*args):
             command = [sys.executable, machine.__file__, "--root", root, *args]
             return json.loads(subprocess.check_output(command, timeout=20))
 
-        created = manager("create", "Guest", "--disk", disk, "--ram-mib", "1024")
-        for phase in ("machine-write", "machine-restart"):
-            profile = manager("check", created["id"])["machine"]
-            if (profile["disk"]["uuid"] != str(image.disk_id) or profile["boot_order"] != ["disk"]
-                    or Path(profile["disk"]["path"]) != disk):
+        def boot(name, disk, phase, token):
+            profile = manager("check", name)["machine"]
+            path = Path(disk["path"])
+            if (profile["disk"]["uuid"] != disk["uuid"] or profile["boot_order"] != ["disk"]
+                    or Path(profile["disk"]["path"]) != path):
                 raise RuntimeError("unexpected profile or media")
             try:
-                smoke.boot(disk, phase, token, exercise, ram_mib=profile["ram_mib"], cpus=profile["cpus"])
+                smoke.boot(path, phase, token, exercise, ram_mib=profile["ram_mib"], cpus=profile["cpus"])
             finally:
-                smoke.vbox("closemedium", "disk", disk, check=False)
-        manager("configure", "Guest", "--detach-disk")
-        manager("unregister", "Guest")
-        if manager("list") or vdi.inspect_disk(disk)["uuid"] != str(image.disk_id):
+                smoke.vbox("closemedium", "disk", path, check=False)
+
+        original = digest(source)
+        fixed = manager("clone-disk", "--disk", source, "--format", "fixed")
+        if manager("list") or fixed["format"] != "fixed":
+            raise RuntimeError("expected a detached fixed disk")
+        manager("create", "Guest", "--disk-id", fixed["uuid"], "--ram-mib", "1024")
+        first = uuid4().hex.encode()
+        boot("Guest", fixed, "machine-write", first)
+        saved = digest(Path(fixed["path"]))
+        dynamic = manager("clone-disk", "--disk-id", fixed["uuid"], "--format", "dynamic")
+        if (dynamic["uuid"] == fixed["uuid"] or dynamic["format"] != "dynamic"
+                or dynamic["file_bytes"] >= fixed["file_bytes"]):
+            raise RuntimeError("expected an independent compact dynamic disk")
+        manager("create", "Copy", "--disk-id", dynamic["uuid"], "--ram-mib", "1024")
+        second = uuid4().hex.encode()
+        boot("Copy", dynamic, "clone-write", (first, second))
+        boot("Copy", dynamic, "clone-restart", second)
+        if digest(Path(fixed["path"])) != saved:
+            raise RuntimeError("clone writes changed the fixed disk")
+        boot("Guest", fixed, "machine-restart", first)
+        for name in ("Guest", "Copy"):
+            manager("configure", name, "--detach-disk")
+            manager("unregister", name)
+        disks = manager("disks")
+        if (manager("list") or digest(source) != original or any(d["attached_to"] for d in disks)
+                or {d["uuid"] for d in disks} != {fixed["uuid"], dynamic["uuid"]}):
             raise RuntimeError("unexpected registry or disk after detach")
-        print("PASS profile detach and unregister")
+        (smoke.OUT/"clone-media.log").write_text(
+            f"Unchanged source SHA256 {original}\nUnchanged fixed SHA256 {saved}\n"
+            f"Fixed bytes {fixed['file_bytes']}\nDynamic bytes {dynamic['file_bytes']}\n",
+            encoding="ascii")
+        print("PASS independent fixed and dynamic guest disks, detach and unregister")
 
 
 if __name__ == "__main__":

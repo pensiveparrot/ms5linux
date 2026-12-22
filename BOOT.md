@@ -117,6 +117,32 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
+### Standalone managed disks
+
+Use create-disk and clone-disk to populate the disk inventory without creating a VM. These host commands need no guest RAM reservation, vCPU allocation or running hypervisor. Use only disposable standalone VDIs, with the source powered off and released by other editors. Keep a separate backup.
+
+~~~powershell
+python tools/machine.py create-disk --size-mib 1024 --review
+python tools/machine.py create-disk --size-mib 1024
+python tools/machine.py clone-disk --disk build/ms5linux-x86_64.vdi --format fixed --review
+python tools/machine.py clone-disk --disk build/ms5linux-x86_64.vdi --format fixed
+python tools/machine.py disks
+~~~
+
+Creation defaults to a 65536 MiB dynamic VDI. The accepted range is 1 through 262144 MiB. For clones, choose exactly one source using --disk PATH or --disk-id UUID. Omit --format to keep the source format. Review checks available space and reports a provisional path, capacity_bytes, allocated_blocks and file_bytes. It publishes nothing. Use the UUID from the saved result, since review does not reserve the disk or its name.
+
+The next example converts a fixed disk to dynamic storage and attaches the new disk to a stopped machine. Substitute the source and result UUIDs from your inventory.
+
+~~~powershell
+python tools/machine.py clone-disk --disk-id SOURCE_UUID --format dynamic --review
+python tools/machine.py clone-disk --disk-id SOURCE_UUID --format dynamic
+python tools/machine.py create Guest --disk-id RESULT_UUID
+~~~
+
+A fixed disk writes every logical block. A dynamic clone scans mapped 1 MiB blocks under the source lock and omits blocks containing only zeros. This can make review of a large fixed source slow. Free and zero blocks read as zeros. Both formats use a 2 MiB header and map. The estimate covers the VDI file itself. Allow additional space for registry updates, filesystem overhead and later growth. Publication uses the same staged verification and [interruption recovery](#interrupted-profile-changes) as profile creation.
+
+Clones have fresh VDI identifiers and no parent dependency. File contents, guest partition identifiers and any installer preparation marker are copied exactly. Use --install-ms5 to create a fresh installation target with a unique marker.
+
 ### Installation and recovery presets
 
 Run tools/build.py first and use a trusted local build. For a disposable installation, the following preset checks the installer ISO and plan against the build manifest. It stages a new dynamic 64 GiB VDI with one allocated block and a preparation marker. Initial host usage is 3 MiB. Review creates no target ID. Creation prints the actual ID in disk.target_id.
@@ -144,7 +170,7 @@ python tools/machine.py create Inspect --recover-from build/test-target.vdi
 python tools/machine.py check Inspect
 ~~~
 
-Review shows the source UUID, GPT status, generations and expected clone allocation. Creation locks the source for reading, copies every mapped block to an independent dynamic VDI and verifies the copy before publishing the profile. Only attach the new Inspect disk.path to the recovery VM. The original stays detached. Each preset selects its own read-only ISO and puts it first. Neither accepts a custom ISO, a second disk option or disk-first boot at creation. Use the ordinary create command for custom media.
+Review shows the source UUID, GPT status, generations and expected clone allocation. Creation locks the source for reading, copies all nonzero blocks to an independent dynamic VDI and verifies the copy before publishing the profile. Only attach the new Inspect disk.path to the recovery VM. The original stays detached. Each preset selects its own read-only ISO and puts it first. Neither accepts a custom ISO, a second disk option or disk-first boot at creation. Use the ordinary create command for custom media.
 
 ### Custom media
 
@@ -162,7 +188,7 @@ The manager accepts 1 through the host's logical CPU count and at least 512 MiB 
 
 A registry lock serializes updates. The tool stages and verifies new disks, records their identity in the registry, publishes the disk without overwriting an existing file and saves the new machine profile last. After an interrupted operation, [check the inventory](#interrupted-profile-changes) before retrying. Detaching, ejecting and unregistering never delete media. A missing disk can be disassociated by unregistering its profile. Registry updates rewrite the machine list. Optical verification reads the entire ISO. Physical host restart and power-loss durability remain unqualified.
 
-The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The removal drill also supports --ram-mib 1024 for a smaller test guest. Check preset.log for the tested value.
+The external profile smoke test boots disposable fixed and dynamic clones with 1024 MiB profiles. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the fixed disk marker. The dynamic disk first reads that marker in clone-write.log and retains a different value in clone-restart.log. The 128 MiB guest occupied 130 MiB fixed and 7 MiB dynamic in clone-media.log. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The removal drill also supports --ram-mib 1024 for a smaller test guest. Check preset.log for the tested value.
 
 ### Managed disk inventory and removal
 
@@ -251,7 +277,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile, two live, fifteen installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `3f68ffbe5bafe3693c83b50aabc2be253f51e5295802f58dbda38ef6ca8ad970`. The recovery ISO SHA-256 is `c0ff5bf2eb463d799a6b5f22150af5818a4a02b1290eea0a28542640594fa2e5`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, four profile, two live, fifteen installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `3f68ffbe5bafe3693c83b50aabc2be253f51e5295802f58dbda38ef6ca8ad970`. The recovery ISO SHA-256 is `c0ff5bf2eb463d799a6b5f22150af5818a4a02b1290eea0a28542640594fa2e5`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

@@ -65,6 +65,83 @@ class Profiles(unittest.TestCase):
     def call(self, *args):
         return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
 
+    def test_standalone_disks_without_vm_resources(self):
+        with patch("machine.limits", side_effect=AssertionError("unexpected VM resource probe")):
+            for kind, count in (("fixed", 4), ("dynamic", 0)):
+                args = ("create-disk", "--format", kind, "--size-mib", 4)
+                plan = self.call(*args, "--review")
+                self.assertFalse(plan["saved"])
+                self.assertEqual(plan["disk"]["file_bytes"], vdi.DATA + count*vdi.BLOCK)
+                self.assertFalse(Path(plan["disk"]["path"]).exists())
+                disk = self.call(*args)
+                self.assertEqual(disk["allocated_blocks"], count)
+                self.assertEqual(disk["capacity_bytes"], 4*vdi.BLOCK)
+                self.assertEqual(vdi.read_sector(Path(disk["path"]), 8191), bytes(512))
+                copy = self.call("clone-disk", "--disk-id", disk["uuid"])
+                self.assertEqual(copy["format"], kind)
+                self.assertNotEqual(copy["uuid"], disk["uuid"])
+        self.assertFalse(self.call("list"))
+        self.assertEqual(len(self.call("disks")), 4)
+        self.assertTrue(all(not d["attached_to"] for d in self.call("disks")))
+        profile = self.call("create", "New", "--disk-id", copy["uuid"])
+        self.assertEqual(profile["disk"], copy)
+
+    def test_clone_conversion_and_independence(self):
+        # Allocate the final logical block first, including an allocated
+        # all-zero block and a nonzero block at both ends of the image.
+        vdi.write_sector(self.disk, 6143, b"b"*512)
+        vdi.write_sector(self.disk, 2048, bytes(512))
+        vdi.write_sector(self.disk, 0, b"a"*512)
+        before = self.disk.read_bytes()
+        args = ("clone-disk", "--disk", self.disk)
+        plan = self.call(*args, "--review")
+        self.assertEqual(plan["clone_source"]["allocated_blocks"], 3)
+        self.assertEqual(plan["disk"]["allocated_blocks"], 2)
+        self.assertFalse(self.call("disks"))
+        fixed = self.call(*args, "--format", "fixed")
+        dynamic = self.call("clone-disk", "--disk-id", fixed["uuid"], "--format", "dynamic")
+        self.assertEqual(dynamic["file_bytes"], plan["disk"]["file_bytes"])
+        for disk in (fixed, dynamic):
+            with vdi.locked(self.disk) as source, vdi.locked(Path(disk["path"])) as dest:
+                original, clone = vdi.parse(source), vdi.parse(dest)
+                self.assertNotEqual(original.disk_id, clone.disk_id)
+                for index in range(3):
+                    self.assertEqual(original.read(source, index), clone.read(dest, index))
+        vdi.write_sector(Path(dynamic["path"]), 0, b"c"*512)
+        self.assertEqual(vdi.read_sector(Path(fixed["path"]), 0), b"a"*512)
+        self.assertEqual(self.disk.read_bytes(), before)
+
+    def test_disk_only_refusal(self):
+        for size in (0, vdi.MAX_BLOCKS+1):
+            with self.assertRaises(ValueError):
+                self.call("create-disk", "--size-mib", size)
+        args = ("clone-disk", "--disk", self.disk)
+        with patch("machine.disk_usage") as usage:
+            usage.return_value.free = vdi.DATA
+            with self.assertRaisesRegex(ValueError, "free at least 5 MiB"):
+                self.call(*args, "--format", "fixed")
+        with vdi.locked(self.disk), self.assertRaises(OSError):
+            self.call(*args)
+        with self.disk.open("r+b") as stream:
+            stream.seek(vdi.LOG)
+            stream.write(b"torn")
+        before = self.disk.read_bytes()
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call(*args)
+        self.assertEqual(self.disk.read_bytes(), before)
+        self.assertFalse(self.call("disks"))
+        self.assertFalse(self.call("list"))
+
+    def test_interrupted_standalone_clone(self):
+        vdi.write_sector(self.disk, 42, b"m"*512)
+        before = self.disk.read_bytes()
+        interrupt_manager(self.root, "intent", "clone-disk", "--disk", self.disk, "--format", "fixed")
+        recovered, = self.call("disks")
+        self.assertTrue(recovered["recovered_from_staging"])
+        self.assertEqual(vdi.read_sector(Path(recovered["path"]), 42), b"m"*512)
+        self.assertFalse(self.call("list"))
+        self.assertEqual(self.disk.read_bytes(), before)
+
     def test_interrupt_creation(self):
         for kind in ("--size-mib", "--fixed-mib"):
             for point in ("intent", "before-final", "committed"):

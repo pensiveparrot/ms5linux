@@ -158,7 +158,7 @@ def publish_disk(root, doc, disk, builder):
             os.link(image_path, target)
 
 
-def disk_info(stack, path, expected=None, *, inventory=None):
+def open_disk(stack, path, expected=None, *, inventory=None):
     stream = stack.enter_context(vdi.locked(path))
     image = vdi.parse(stream)
     info = dict(path=str(path.absolute()), **image.info())
@@ -179,7 +179,66 @@ def disk_info(stack, path, expected=None, *, inventory=None):
                         mbr_sha256=expected.get("mbr_sha256"))
         elif digest != expected.get("mbr_sha256"):
             raise ValueError("installer target marker changed, inspect the disk")
-    return info
+    return stream, image, info
+
+
+def disk_info(stack, path, expected=None, *, inventory=None):
+    return open_disk(stack, path, expected, inventory=inventory)[2]
+
+
+def plan_disk(root, owner, size, fixed, allocated):
+    if not 1 <= size <= vdi.MAX_BLOCKS:
+        raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
+    required = vdi.DATA + allocated*vdi.BLOCK
+    if disk_usage(root).free < required:
+        raise ValueError(f"free at least {required // vdi.BLOCK} MiB for this disk")
+    return dict(path=str(root/(managed.PREFIX + owner+".vdi")), format="fixed" if fixed else "dynamic",
+                capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated, file_bytes=required)
+
+
+def clone_builder(stream, source, fixed):
+    # Scan only mapped blocks. A dynamic clone can omit allocated zeroes,
+    # including blocks from a fixed source. Keep the source locked until save.
+    size = len(source.slots)
+    mapped = range(size) if fixed else [
+        i for i, slot in enumerate(source.slots)
+        if slot < vdi.FREE-1 and source.read(stream, i) != vdi.ZERO
+    ]
+
+    def build_clone(path, _disk):
+        result = vdi.publish(path, size, mapped, lambda i: source.read(stream, i), fixed=fixed)
+        if result.disk_id == source.disk_id:
+            raise ValueError("clone must have an independent UUID")
+        return result
+
+    return len(mapped), build_clone
+
+
+def standalone_disk(root, doc, stack, args):
+    builder = source_info = None
+    if args.action == "create-disk":
+        size = args.size_mib
+        fixed = args.format == "fixed"
+        allocated = size if fixed else 0
+    else:
+        path = args.disk
+        if args.disk_id is not None:
+            path = Path(managed.lookup(doc, args.disk_id)["path"])
+        stream, source, source_info = open_disk(stack, path, inventory=doc["managed_disks"])
+        if args.disk_id is not None and source_info["uuid"] != args.disk_id:
+            raise ValueError("clone source identity changed")
+        size = len(source.slots)
+        fixed = source.fixed if args.format is None else args.format == "fixed"
+        allocated, builder = clone_builder(stream, source, fixed)
+    disk = plan_disk(root, str(uuid4()), size, fixed, allocated)
+    if args.review:
+        return dict(saved=False, disk=disk, clone_source=source_info)
+    publish_disk(root, doc, disk, builder)
+    try:
+        save(root, doc)
+    except OSError as error:
+        raise OSError("disk published, reopen disks to recover the inventory") from error
+    return disk
 
 
 def verify_media(item, stack, *, verify_iso=True, inventory=None):
@@ -228,12 +287,8 @@ def preset_disk(args, item, stack):
     if len(source.slots) != 65536:
         raise ValueError("recovery requires a 64 GiB installed disk")
     source_report, _, _ = inspect_snapshots(stream, source)
-    mapped = [i for i, slot in enumerate(source.slots) if slot < vdi.FREE-1]
-
-    def build_clone(path, _disk):
-        return vdi.publish(path, len(source.slots), mapped, lambda i: source.read(stream, i))
-
-    return len(mapped), build_clone, source_report
+    allocated, builder = clone_builder(stream, source, False)
+    return allocated, builder, source_report
 
 
 def run(args):
@@ -246,6 +301,8 @@ def run(args):
         inventory = doc["managed_disks"]
         if action == "disks":
             return managed.inventory(doc)
+        if action in ("create-disk", "clone-disk"):
+            return standalone_disk(root, doc, stack, args)
         if action == "delete-disk":
             return managed.remove(doc, args.uuid, args.confirm, lambda state: save(root, state))
         creating = action == "create"
@@ -300,18 +357,10 @@ def run(args):
             size = args.fixed_mib if fixed else args.size_mib
             if size is None:
                 size = 65536
-            if not 1 <= size <= vdi.MAX_BLOCKS:
-                raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
-            target = root/(managed.PREFIX + item["id"]+".vdi")
             allocated = size if fixed else 0
             if args.install_ms5 or args.recover_from:
                 allocated, builder, source_report = preset_disk(args, item, stack)
-            required = vdi.DATA + allocated*vdi.BLOCK
-            if disk_usage(root).free < required:
-                raise ValueError(f"free at least {required // vdi.BLOCK} MiB for this disk")
-            item["disk"] = dict(path=str(target), format="fixed" if fixed else "dynamic",
-                                capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated,
-                                file_bytes=required)
+            item["disk"] = plan_disk(root, item["id"], size, fixed, allocated)
         order = [k for k in ("iso", "disk") if item[k]]
         first = args.boot_first or next(iter(item["boot_order"]), None)
         if args.boot_first and first not in order:
@@ -342,6 +391,16 @@ def parser():
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
+    create = actions.add_parser("create-disk", help="create a detached managed VDI without a VM")
+    create.add_argument("--size-mib", type=int, default=65536, help="virtual capacity, default 65536")
+    clone = actions.add_parser("clone-disk", help="make an independent detached copy of a stopped VDI")
+    source = clone.add_mutually_exclusive_group(required=True)
+    source.add_argument("--disk", type=Path, help="source VDI path")
+    source.add_argument("--disk-id", help="source UUID from disks")
+    for action in (create, clone):
+        action.add_argument("--format", choices=("fixed", "dynamic"),
+                            help="default dynamic for creation, source format for clones")
+        action.add_argument("--review", action="store_true", help="show allocation without saving")
     remove = actions.add_parser("delete-disk", help="review removal of an unreferenced managed VDI")
     remove.add_argument("uuid", help="disk UUID from disks")
     remove.add_argument("--confirm", help="permanently delete using the exact preview token")
