@@ -1,5 +1,5 @@
 //! Bounded filters over a mounted file table, with optional single-record output.
-use super::{number, print, unpack, valid_name, Cut, Root, TEXT_BYTES};
+use super::{number, print, unpack, valid_name, Cut, Root, Substitution, TEXT_BYTES};
 
 const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
 
@@ -189,6 +189,7 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     let mut stages = line.split(|&c| c == b'|').map(<[u8]>::trim_ascii);
     let mut words = stages.next().unwrap_or_default().split(|&c| c == b' ');
     let op = words.next().unwrap_or_default();
+    let mut free = &mut *root.pipeline;
     let mut storage: [&[u8]; 32] = [&[]; 32];
     let capacity = storage.len();
     let mut slots = storage.iter_mut();
@@ -234,6 +235,38 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     while let Some(stage) = pipeline.next() {
         if separator.is_some() {
             return print(b"error: paste must be last\r\n");
+        }
+        if let Some(expr) = stage.strip_prefix(b"sed s") {
+            let (body, global) = match expr.strip_suffix(b"g") {
+                Some(body) => (body, true),
+                None => (expr, false),
+            };
+            let Some(edit) = Substitution::parse(body, global) else {
+                return print(b"usage: sed s/old/new/[g]\r\n");
+            };
+            // Only changed rows need backing storage. Preserve earlier slices
+            // while later filters reorder or narrow them.
+            let mut buffer = [0u8; TEXT_BYTES];
+            for row in rows.iter_mut() {
+                let n = match edit.apply(row, &mut buffer) {
+                    Ok(Some(n)) => n,
+                    Ok(None) => continue,
+                    Err(message) => return print(message),
+                };
+                let Some(value) = buffer.get(..n) else { return };
+                if value == *row {
+                    continue;
+                }
+                let Some((saved, rest)) = free.split_at_mut_checked(n) else {
+                    return print(b"error: pipeline storage full\r\n");
+                };
+                for (out, &byte) in saved.iter_mut().zip(value) {
+                    *out = byte;
+                }
+                *row = saved;
+                free = rest;
+            }
+            continue;
         }
         if let Some(mode) = stage.strip_prefix(b"wc ") {
             if pipeline.next().is_some() {

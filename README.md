@@ -26,6 +26,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Shell pipelines](BOOT.md#sort-and-limit-guest-output).** Try `ls | sort | head -n 5` or combine files with `cat first second | sort -u`. Use `previous | sort` to inspect names in the prior snapshot.
 
+**[Pipeline substitution](BOOT.md#substitute-text-in-a-pipeline).** Preview a literal edit with `cat note | sed s/old/new/g`. Add `> note` to save it.
+
 **[Pipeline filters](BOOT.md#match-extract-and-count-pipeline-rows).** Use `ls | grep log | wc -l` to count matching names or `cat first second | cut -f 1 | sort -u` to list distinct first fields.
 
 **[Save pipeline output](BOOT.md#save-pipeline-output).** Try `ls | sort | paste -s -d , > names`. Use `>>` to append without adding a separator.

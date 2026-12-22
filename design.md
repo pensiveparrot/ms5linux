@@ -42,6 +42,8 @@ Literal grep compacts matching references in place, preserving order. For an M-b
 
 A final wc stage returns one decimal row. With 32 rows, 240 payload bytes each and one logical LF per row, the largest count is 7,712. Four bytes suffice for the result. Line counting takes constant time, byte counting takes O(N), and word or Unicode scalar counting takes O(NL). A blank selection remains a row for counting but cannot be saved by itself under MS5FS002.
 
+The sed filter shares literal substitution with preview and replace. For N rows of up to L bytes and a nonempty pattern of M bytes, matching takes O(NL) time for bounded prefix comparisons and O(NLM) in the worst case. Copying output takes time linear in its byte count. A 240-byte temporary buffer holds one result. The mounted root owns a separate 7,680-byte workspace outside both snapshots and the kernel stack. Each changed row consumes exactly its result length from that workspace. Unchanged rows keep their references. Earlier results stay allocated until the command finishes, even when a later stage drops or replaces them. The next command starts with the entire workspace available.
+
 The final paste stage and file redirection share one 240-byte buffer. The renderer copies any append prefix from the current destination, then copies selected rows and separators. Rendering takes O(K) time for K bytes up to the first overflow and constant extra space. It finishes before the snapshot commit can overwrite any input. An unchanged record skips the commit. Each changed record uses the same two-snapshot publication path as a normal write. Only the current table receives output, even for a previous-snapshot source.
 
 ### Local text editing

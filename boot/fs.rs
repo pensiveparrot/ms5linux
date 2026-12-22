@@ -39,43 +39,49 @@ fn unpack(field: &[u8]) -> &[u8] {
 }
 
 // Input and file contents are validated UTF-8. ASCII delimiters cannot split a scalar.
-fn substitute(mut input: &[u8], expression: &[u8], output: &mut [u8]) -> Result<(), &'static [u8]> {
-    let usage: &[u8] = b"usage: preview|replace NAME /old/new/\r\n";
-    let (&delimiter, body) = expression.split_first().ok_or(usage)?;
-    if !matches!(delimiter, b'/' | b'|' | b'#') {
-        return Err(usage);
-    }
-    let mut parts = body.split(|&b| b == delimiter);
-    let old = parts.next().filter(|s| !s.is_empty()).ok_or(usage)?;
-    let new = parts.next().ok_or(usage)?;
-    if parts.next() != Some(&b""[..]) || parts.next().is_some() {
-        return Err(usage);
-    }
-    let mut dest = output.iter_mut();
-    let mut matched = false;
-    while let Some((byte, rest)) = input.split_first() {
-        let piece = if let Some(tail) = input.strip_prefix(old) {
-            matched = true;
-            input = tail;
-            new
-        } else {
-            input = rest;
-            core::slice::from_ref(byte)
-        };
-        for &b in piece {
-            let Some(slot) = dest.next() else {
-                return Err(b"error: too long\r\n");
-            };
-            *slot = b;
+struct Substitution<'a> {
+    old: &'a [u8],
+    new: &'a [u8],
+    global: bool,
+}
+
+impl<'a> Substitution<'a> {
+    fn parse(expression: &'a [u8], global: bool) -> Option<Self> {
+        let (&delimiter, body) = expression.split_first()?;
+        if !matches!(delimiter, b'/' | b'|' | b'#') {
+            return None;
         }
+        let mut parts = body.split(|&b| b == delimiter);
+        let old = parts.next().filter(|s| !s.is_empty())?;
+        let new = parts.next()?;
+        if parts.next()? != b"" || parts.next().is_some() {
+            return None;
+        }
+        Some(Self { old, new, global })
     }
-    if !matched {
-        return Err(b"no match\r\n");
+
+    fn apply(&self, mut input: &[u8], output: &mut [u8]) -> Result<Option<usize>, &'static [u8]> {
+        let capacity = output.len();
+        let mut dest = output.iter_mut();
+        let mut matched = false;
+        while let Some((byte, rest)) = input.split_first() {
+            let piece = if (!matched || self.global) && input.starts_with(self.old) {
+                matched = true;
+                input = input.get(self.old.len()..).unwrap_or_default();
+                self.new
+            } else {
+                input = rest;
+                core::slice::from_ref(byte)
+            };
+            for &b in piece {
+                let Some(slot) = dest.next() else {
+                    return Err(b"error: too long\r\n");
+                };
+                *slot = b;
+            }
+        }
+        Ok(matched.then_some(capacity.saturating_sub(dest.len())))
     }
-    if unpack(output).is_empty() {
-        return Err(b"error: empty file\r\n");
-    }
-    Ok(())
 }
 
 const CUT_USAGE: &[u8] = b"usage: cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n";
@@ -197,6 +203,9 @@ const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<I
 // Static mount buffers keep both images off the kernel stack.
 static mut FIRST: Image = [[0; 512]; 17];
 static mut SECOND: Image = [[0; 512]; 17];
+// The single mounted root owns this workspace alongside the two snapshots.
+// It is never included in an on-disk image.
+static mut PIPELINE: [u8; 32 * TEXT_BYTES] = [0; 32 * TEXT_BYTES];
 
 impl Snapshot {
     fn bytes(&self) -> &Image {
@@ -293,6 +302,7 @@ pub struct Root {
     pub(crate) disk: Disk,
     current: &'static mut Snapshot,
     previous: &'static mut Snapshot,
+    pipeline: &'static mut [u8],
     has_previous: bool,
     revert_review: Option<usize>,
     #[cfg(not(live))]
@@ -344,7 +354,7 @@ impl Root {
                 let stage = line.rsplit(|&b| b == b'|').next()?.trim_ascii_start();
                 return shared_next(
                     stage,
-                    b"sort head tail paste grep cut wc".split(|&c| c == b' '),
+                    b"sort head tail paste grep cut wc sed".split(|&c| c == b' '),
                 );
             }
             if command == b"cat" || command == b"sort" {
@@ -420,6 +430,7 @@ impl Root {
             previous,
             has_previous: false,
             revert_review: None,
+            pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
         })
     }
 
@@ -451,6 +462,7 @@ impl Root {
             disk,
             has_previous: valid == (true, true) && current.version() != previous.version(),
             revert_review: None,
+            pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
             current,
             previous,
             second,
@@ -646,10 +658,15 @@ impl Root {
                     return print(b"error: absent\r\n");
                 };
                 let original = unpack(&file.text);
-                if let Err(message) = substitute(original, expression, &mut buffer) {
-                    return print(message);
-                }
-                let result = unpack(&buffer);
+                let Some(edit) = Substitution::parse(expression, true) else {
+                    return print(b"usage: preview|replace NAME /old/new/\r\n");
+                };
+                let result = match edit.apply(original, &mut buffer) {
+                    Err(message) => return print(message),
+                    Ok(None) => return print(b"no match\r\n"),
+                    Ok(Some(0)) => return print(b"error: empty file\r\n"),
+                    Ok(Some(n)) => buffer.get(..n).unwrap_or_default(),
+                };
                 if op == b"preview" {
                     print(result);
                     return print(b"\r\n");

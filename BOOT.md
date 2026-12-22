@@ -209,6 +209,25 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 
 The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
 
+## Substitute text in a pipeline
+
+Try this in a fresh live session.
+
+```text
+write fruit red apple red pear
+cat fruit | sed s/red/green/
+cat fruit | sed s/red/green/g > fruit
+previous fruit
+cat fruit
+```
+
+The preview prints `green apple red pear`. The redirected command saves `green apple green pear` and keeps `red apple red pear` in the previous snapshot.
+
+- Use `sed s/old/new/` for the first match in each row. Add `g` for all non-overlapping matches. Matching is literal and case-sensitive. Unmatched rows pass through unchanged.
+- Use `#` instead of `/` to include slashes, as in `sed s#one/two#three#`. Spaces inside either string are significant. The shell reserves `|` and `>` for pipelines and redirection. Regular expressions, backreferences and escaping are unsupported.
+- An empty replacement deletes matching text. A blank result is still one row for `wc -l`. Saving a blank row is rejected.
+- Each output row must fit in 240 UTF-8 bytes. All substitution stages together can produce 7,680 bytes of changed rows per command. Exceeding either limit stops the pipeline before it prints any rows or saves a file.
+
 ## Match, extract and count pipeline rows
 
 Try these commands in a live session.

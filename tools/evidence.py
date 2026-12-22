@@ -153,6 +153,10 @@ def package():
                 or b"cat draft | grep \xf0\x9f\x8c\x8d | wc -c\r\n10\r\n" not in log
                 or b"cat draft | wc -m\r\n7\r\n" not in log
                 or b"cat draft | cut -f 3 -d , >> draft\r\nerror: empty output" not in log
+                or b"cat globe | sed s/\xf0\x9f\x8c\x8d/terre/ > globe\r\nsaved in RAM only" not in log
+                or b"previous globe\r\n\xf0\x9f\x8c\x8d\r\n" not in log
+                or b"cat globe | sed s/r/rr/g\r\nterrrre\r\n" not in log
+                or b"cat globe | sed s/terre// >> globe\r\nerror: empty output" not in log
                 or b"cat globe\r\n\xf0\x9f\x8c\x8d\r\n" not in log
                 or b"cat joined >> joined\r\nsaved in RAM only" not in log
                 or b"cat joined\r\nz|a,\xc3\xa9z|a,\xc3\xa9\r\n" not in log
@@ -304,6 +308,13 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"cat menu | sed s/caf\xc3\xa9/tea room/\r\ntea room / caf\xc3\xa9\r\n" not in edits
+            or b"previous menu | sed s/caf\xc3\xa9/tea/g > index\r\nflushed" not in edits
+            or b"cat note long | sed s/a/aa/g > backup\r\nerror: too long" not in edits
+            or b"|sed s/a/x/|sed s/x/y/|wc -c\r\n3856\r\n" not in restart
+            or b"|sed s/a/x/|sed s/x/y/\r\nerror: pipeline storage full" not in restart
+            or b"cat long | sed s/a/x/g | cut -c 1-3\r\nx x\r\n" not in restart):
+        raise ValueError("missing pipeline substitution evidence")
     if (b"ls | grep -v alpha2 | cut -c 1-5 | sort -u | wc -l\r\n1\r\n" not in edits
             or b"previous | grep alpha | sort -r | cut -c 6 | paste -s\r\n2 1\r\n" not in edits
             or b"cat tally\r\n2\r\n" not in edits
