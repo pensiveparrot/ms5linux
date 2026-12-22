@@ -5,6 +5,7 @@
 use core::arch::asm;
 
 mod abi;
+mod korean;
 #[path = "../boot/memory.rs"]
 mod memory;
 use abi::{call, print};
@@ -279,11 +280,12 @@ pub extern "win64" fn shell() -> ! {
         let mut cursor = head;
         let mut line = [0u8; 112];
         let mut n = 0;
-        let mut pos = 0;
+        let mut pos = 0usize;
         let mut unsupported = false;
         let mut overflow = false;
         let mut invalid = false;
         let mut completing = false;
+        let mut active = 0u16;
         loop {
             let c = if completing {
                 let byte = call(22, line.as_ptr() as usize, n);
@@ -295,7 +297,51 @@ pub extern "win64" fn shell() -> ! {
             } else {
                 call(0, 0, 0)
             };
+            if c == usize::MAX {
+                core::hint::spin_loop();
+                continue;
+            }
+            let old = core::mem::take(&mut active);
             match c {
+                259 => continue,
+                512..=639 => {
+                    let Some((fixed, next)) = korean::step(old, (c - 512) as u8) else {
+                        invalid = true;
+                        continue;
+                    };
+                    // Every modern jamo and syllable is exactly three UTF-8 bytes.
+                    let end = pos;
+                    let start = if old == 0 { end } else { end.saturating_sub(3) };
+                    let mut bytes = [0; 6];
+                    let Some(value) = korean::encode(fixed, next, &mut bytes) else {
+                        invalid = true;
+                        continue;
+                    };
+                    let target = start.saturating_add(value.len());
+                    if target.saturating_add(n.saturating_sub(end)) > line.len() {
+                        overflow = true;
+                        continue;
+                    }
+                    if end == n {
+                        // Only the active cell needs repainting at the end of a line.
+                        if let Some(dest) = line.get_mut(start..target) {
+                            if old != 0 {
+                                print(b"\x08");
+                            }
+                            for (out, &byte) in dest.iter_mut().zip(value) {
+                                *out = byte;
+                            }
+                            print(value);
+                            n = target;
+                            pos = target;
+                        }
+                    } else {
+                        edit(&mut line, &mut n, &mut pos, start, end, value);
+                    }
+                    if pos == target && previous(&line, pos) == pos.saturating_sub(3) {
+                        active = next;
+                    }
+                }
                 9 if n != 0 && pos == n && !invalid && !overflow => completing = true,
                 13 | 10 => {
                     forward(&line, pos, n);
@@ -423,7 +469,7 @@ pub extern "win64" fn shell() -> ! {
                     "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
-                    "display layout [us|uk|dvorak|greek] F1=us F2=Unicode F3=Greek irqs mem ticks probe probe-restart halt shutdown\r\n",
+                    "display layout [us|uk|dvorak|greek|korean] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }
             }
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),

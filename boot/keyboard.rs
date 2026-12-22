@@ -11,6 +11,7 @@ enum Layout {
     Uk,
     Dvorak,
     Greek,
+    Korean,
 }
 
 static mut LAYOUT: Layout = Layout::Us;
@@ -94,7 +95,7 @@ impl Layout {
                 }
                 (key, *UPPER.get(i)?)
             }
-            Self::Us => (*KEYS.get(i)?, *UPPER.get(i)?),
+            Self::Us | Self::Korean => (*KEYS.get(i)?, *UPPER.get(i)?),
         };
         let byte = if shift ^ (caps && plain.is_ascii_lowercase()) {
             upper
@@ -111,16 +112,18 @@ pub unsafe fn layout(command: &[u8]) {
         b"layout" => LAYOUT,
         b"layout us" => Layout::Us,
         b"layout uk" => Layout::Uk,
+        b"layout korean" => Layout::Korean,
         b"layout greek" => Layout::Greek,
         b"layout dvorak" => Layout::Dvorak,
         _ => {
-            crate::serial::print(b"usage: layout us|uk|dvorak|greek\r\n");
+            crate::serial::print(b"usage: layout us|uk|dvorak|greek|korean\r\n");
             return;
         }
     };
     crate::serial::print(match LAYOUT {
         Layout::Us => b"layout: us\r\n",
         Layout::Uk => b"layout: uk\r\n",
+        Layout::Korean => b"layout: korean\r\n",
         Layout::Greek => b"layout: greek\r\n",
         Layout::Dvorak => b"layout: dvorak\r\n",
     });
@@ -136,7 +139,13 @@ pub fn enable_irq() -> bool {
     false
 }
 
-pub fn receive() -> Option<char> {
+pub enum Key {
+    Text(char),
+    Korean(u8),
+    Commit,
+}
+
+pub fn receive() -> Option<Key> {
     for _ in 0..32 {
         let status = read(0x64);
         if status == 0xff || status & 1 == 0 {
@@ -156,14 +165,14 @@ pub fn receive() -> Option<char> {
                 EXT = false;
                 if compose.is_none() {
                     match scan {
-                        0x1c => return Some('\r'),
-                        0x47 => return Some('\x01'), // Home
-                        0x4b => return Some('\x02'), // Left
-                        0x53 => return Some('\x04'), // Delete
-                        0x4f => return Some('\x05'), // End
-                        0x4d => return Some('\x06'), // Right
-                        0x48 => return Some('\x10'), // Up, like serial Ctrl-P
-                        0x50 => return Some('\x0e'), // Down, like serial Ctrl-N
+                        0x1c => return Some(Key::Text('\r')),
+                        0x47 => return Some(Key::Text('\x01')), // Home
+                        0x4b => return Some(Key::Text('\x02')), // Left
+                        0x53 => return Some(Key::Text('\x04')), // Delete
+                        0x4f => return Some(Key::Text('\x05')), // End
+                        0x4d => return Some(Key::Text('\x06')), // Right
+                        0x48 => return Some(Key::Text('\x10')), // Up, like serial Ctrl-P
+                        0x50 => return Some(Key::Text('\x0e')), // Down, like serial Ctrl-N
                         _ => {}
                     }
                 }
@@ -179,16 +188,22 @@ pub fn receive() -> Option<char> {
                     CAPS = !CAPS;
                 }
                 0xba => CAPS_DOWN = false,
-                0x3b | 0x3d => {
+                0x3b | 0x3d | 0x3e => {
+                    let finish = matches!(LAYOUT, Layout::Korean);
                     COMPOSE = None;
                     LAYOUT = if scan == 0x3b {
                         Layout::Us
+                    } else if scan == 0x3e {
+                        Layout::Korean
                     } else {
                         Layout::Greek
                     };
                     CAPS = false;
                     CAPS_DOWN = false;
                     SHIFT = 0;
+                    if finish {
+                        return Some(Key::Commit);
+                    }
                 }
                 0x3c => COMPOSE = Some((0, 0)),
                 _ if scan & 0x80 != 0 => {}
@@ -202,7 +217,7 @@ pub fn receive() -> Option<char> {
                                 if let Some(ch) =
                                     char::from_u32(value).filter(|&c| crate::text::printable(c))
                                 {
-                                    return Some(ch);
+                                    return Some(Key::Text(ch));
                                 }
                                 continue;
                             }
@@ -216,8 +231,12 @@ pub fn receive() -> Option<char> {
                     }
                 }
                 _ => {
-                    if let Some(ch) = LAYOUT.key(scan, SHIFT != 0, CAPS) {
-                        return Some(ch);
+                    let korean = matches!(LAYOUT, Layout::Korean);
+                    if let Some(ch) = LAYOUT.key(scan, SHIFT != 0, CAPS && !korean) {
+                        if korean && ch.is_ascii_alphabetic() {
+                            return Some(Key::Korean(ch as u8));
+                        }
+                        return Some(Key::Text(ch));
                     }
                 }
             }

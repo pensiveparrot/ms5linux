@@ -4,6 +4,8 @@
 #![no_main]
 #[path = "../boot/font.rs"]
 mod font;
+#[path = "../user/korean.rs"]
+mod korean;
 #[path = "../boot/text.rs"]
 mod text;
 #[panic_handler]
@@ -140,6 +142,33 @@ pub extern "win64" fn check() -> u32 {
         }
         if id != expected || !state.starts('가') {
             return 21;
+        }
+    }
+    for (index, keys) in include_bytes!(env!("MS5_KEYS")).chunks_exact(5).enumerate() {
+        let mut active = 0;
+        for &key in keys {
+            if key == 0 {
+                break;
+            }
+            let Some((0, next)) = korean::step(active, key) else {
+                return 24;
+            };
+            active = next;
+        }
+        let mut bytes = [0; 6];
+        if active != 0xac00 + index as u16 || korean::encode(0, active, &mut bytes).is_none() {
+            return 25;
+        }
+    }
+    for (old, key, fixed, next) in [
+        ('간', b'k', '가', '나'),
+        ('값', b'k', '갑', '사'),
+        ('읽', b'j', '일', '거'),
+        ('한', b'r', '한', 'ᄀ'),
+        ('가', b'E', '가', 'ᄄ'),
+    ] {
+        if korean::step(old as u16, key) != Some((fixed as u16, next as u16)) {
+            return 26;
         }
     }
     // Compare every initial/vowel combination in both layouts. Closed

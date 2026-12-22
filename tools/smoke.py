@@ -209,7 +209,7 @@ def exercise(conn, log, phase, token, vm):
         type_keys("3c bc 20 a0 06 86 06 86 2e ae 1c 9c "
                   "3c bc 1e 9e 12 92 0b 8b 0b 8b 1c 9c", "한글".encode())
         command(b"layout dvorak", b"layout: dvorak")
-        command(b"layout bad", b"usage: layout us|uk|dvorak|greek")
+        command(b"layout bad", b"usage: layout us|uk|dvorak|greek|korean")
         command(b"layout", b"layout: dvorak")
         type_keys("10 90 11 91 12 92 13 93 14 94 15 95 3a ba 1f 9f 2a 1f 9f aa", b"',.pyfOo")
         type_keys("3b bb 10 90 11 91 12 92 13 93 14 94 15 95", b"qwerty")
@@ -221,6 +221,15 @@ def exercise(conn, log, phase, token, vm):
         command(b"layout", b"layout: us")
         type_keys("3d bd 17 97 2a 27 a7 aa 27 a7 0e 8e 15 95 2a 27 a7 aa 27 a7 3b bb",
                   "υ\u0308\u0301".encode())
+        command(b"layout ko\t", b"layout: korean")
+        # gksrmf (한글), with Caps Lock ignored, then F1.
+        type_keys("3a ba 22 a2 25 a5 1f 9f 13 93 32 b2 21 a1 3b bb", "한글".encode())
+        command(b"layout", b"layout: us")
+        # F4, rkqt + k splits 값 into 갑사. Shift-R and hk make 꽈.
+        type_keys("3e be 13 93 25 a5 10 90 14 94 25 a5 39 b9 "
+                  "2a 13 93 aa 23 a3 25 a5 3b bb", "갑사 꽈".encode())
+        # Insert rksk before a suffix, then delete the second syllable.
+        type_keys("2d ad e0 4b e0 cb 3e be 13 93 25 a5 1f 9f 25 a5 0e 8e 3b bb", "가x".encode())
         command(b"layout us", b"layout: us")
         capture("layout")
         # Render identical text from two encodings, including a mark at the wrap boundary.

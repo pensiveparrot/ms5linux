@@ -373,6 +373,13 @@ class Unicode(unittest.TestCase):
                     records.extend((chr(code) + parts).encode("utf-16le").ljust(8, b"\0"))
             self.assertEqual(len(records), 69*8)
             greek.write_bytes(records)
+            keys = Path(directory)/"keys.bin"
+            leads = "rRseEfaqQtTdwWczxvg"
+            vowels = "k o i O j p u P h hk ho hl y n nj np nl b m ml l".split()
+            tails = [""] + "r R rt s sw sg e f fr fa fq ft fx fv fg a q qt t T d w c z x v g".split()
+            keys.write_bytes(b"".join((l + v + t).encode().ljust(5, b"\0")
+                                      for l in leads for v in vowels for t in tails))
+            self.assertEqual(keys.stat().st_size, 11172*5)
             hangul = Path(directory)/"hangul.bin"
             hangul.write_bytes(b"".join(normalize("NFD", chr(code)).encode("utf-16le").ljust(6, b"\0")
                                         for code in range(0xac00, 0xd7a4)))
@@ -381,7 +388,7 @@ class Unicode(unittest.TestCase):
             subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                             "-O", source, "-o", obj], check=True,
                            env=dict(os.environ, MS5_ACCENTS=str(pairs), MS5_GREEK=str(greek),
-                                    MS5_HANGUL=str(hangul)))
+                                    MS5_HANGUL=str(hangul), MS5_KEYS=str(keys)))
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
             subprocess.run([exe], check=True, timeout=15)

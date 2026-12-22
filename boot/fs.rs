@@ -366,7 +366,7 @@ impl Root {
         }
         match (command, first, second) {
             (b"run" | b"pair", prefix, None) => shared_next(prefix, self.disk.apps()),
-            (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak greek".split(|&c| c == b' ')),
+            (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak greek korean".split(|&c| c == b' ')),
             (b"vm", prefix, None) => shared_next(
                 prefix,
                 b"list space show plan create update budget".split(|&c| c == b' '),

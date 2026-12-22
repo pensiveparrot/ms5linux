@@ -173,10 +173,15 @@ pub unsafe fn interrupt(irq: usize) {
     if irq == 1 {
         q.keyboard = q.keyboard.saturating_add(1);
         for _ in 0..64 {
-            let Some(byte) = keyboard::receive() else {
+            let Some(key) = keyboard::receive() else {
                 break;
             };
-            q.character(byte);
+            // These tags cannot be packed UTF-8 (second byte is never 1 or 2).
+            match key {
+                keyboard::Key::Text(ch) => q.character(ch),
+                keyboard::Key::Commit => q.push(259),
+                keyboard::Key::Korean(key) => q.push(512 + u32::from(key)),
+            }
         }
     } else {
         q.uart = q.uart.saturating_add(1);

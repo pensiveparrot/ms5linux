@@ -118,7 +118,7 @@ def package():
 
     for mode in MODES:
         log = files[f"build/{mode}.log"]
-        for sample in ("한글", "Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
+        for sample in ("한글", "갑사 꽈", "가x", "Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
             if b"cat keys\r\n" + sample.encode() + b"\r\n" not in log:
                 raise ValueError(f"missing Unicode keyboard read-back: {mode}")
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:

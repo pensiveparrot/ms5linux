@@ -41,6 +41,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Render Latin-1 and its 53 canonical accent pairs. Keep combining marks, paired regional indicators and common emoji sequences together on Backspace. Compare screenshots across line wrapping and editing.
 - [x] Render the modern Greek alphabet with monotonic accents and final sigma. Exercise PS/2 input, grouped deletion and composed versus decomposed screenshots at both test resolutions.
 - [x] Render all 11,172 modern Hangul syllables. Compare decompositions with Unicode data, exercise F2 input and grouped Backspace and match screenshots at both display sizes.
+- [x] Compose modern Hangul with a Korean two-set PS/2 layout. Test all 11,172 syllables, shifted input, compound finals, vowel transitions and mid-line editing.
 - [ ] Implement full Unicode grapheme segmentation, wider script coverage and live display mode switching.
 - [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
