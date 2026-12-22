@@ -110,6 +110,10 @@ Open regular files through owner-authorized handles. Lock by file identity acros
 
 Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
 
+### Guest plan audit
+
+The guest checks the active snapshot for the same record prefix as host discovery. It decodes each candidate once and retains up to 32 borrowed ASCII filenames. Malformed records are reported separately. A second pass groups valid names in file slot order with ASCII case-insensitive comparisons. Removing each name from the temporary list after its first match keeps a three-way conflict in one group. No file contents or handle state change. Host discovery remains responsible for registry and resource checks.
+
 ### Machine identity and display names
 
 The registry keys a stopped machine and its firmware variables by machine UUID. A display name can change in the same registry commit as other settings. Creation, cloning, import and rename share name validation under the registry lock. A new name cannot shadow a registered machine UUID or match another name after case folding. Disk references follow the machine's current name in inventory reports. The manager never renames a media file or rewrites a guest plan when changing a display name.

@@ -132,6 +132,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Preview and update an existing guest VM plan in place. Test invalid records, full file tables, restart persistence and installation from the edited plan.
 - [x] Save persistent and one-time boot choices together on creation and guest plan import. Bind new disk UUIDs after publication, check changed confirmations and exercise an ISO-first installer handoff with persistent disk priority.
 - [x] Persist a one-time boot medium per stopped host profile. Verify attachment identity, isolate choices across VMs and test interrupted consumption and an external installer boot.
+- [x] Audit saved VM plans in the guest before import. Report malformed records and case-insensitive name groups. Verify a full RAM volume and agreement with host discovery after cold boot.
 - [x] Rename a stopped host profile in place. Verify stable IDs, disk references, firmware, pending boot priority, interrupted edits and cold boot under the new name.
 - [x] Clone stopped host profiles with independent fixed or dynamic disks. Preserve persistent boot settings, isolate firmware and one-time overrides, and test interrupted publication and cold restart.
 - [x] Store bounded firmware test variables per stopped profile on the host. Check namespace isolation, clone independence and interrupted updates.

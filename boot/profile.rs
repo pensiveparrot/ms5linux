@@ -166,6 +166,58 @@ fn display(name: &[u8], plan: &Plan) {
 }
 
 impl Root {
+    fn audit_plans(&self) {
+        // Only decoded plans participate in host import name conflicts.
+        let mut names = [None; 32];
+        let mut valid = 0u32;
+        let mut rejected = 0u32;
+        for (slot, file) in names.iter_mut().zip(&self.current.files) {
+            let text = unpack(&file.text);
+            if !text.starts_with(MAGIC) {
+                continue;
+            }
+            let name = unpack(&file.name);
+            if is_plan(text) {
+                *slot = Some(name);
+                valid = valid.saturating_add(1);
+            } else {
+                print(b"Invalid VM plan: ");
+                print(name);
+                print(b"\r\n");
+                rejected = rejected.saturating_add(1);
+            }
+        }
+        let mut groups = 0u32;
+        while let Some(first) = names.iter_mut().find_map(Option::take) {
+            let mut conflict = false;
+            for slot in &mut names {
+                if let Some(name) = *slot {
+                    if name.eq_ignore_ascii_case(first) {
+                        if !conflict {
+                            groups = groups.saturating_add(1);
+                            print(b"Host name conflict: ");
+                            print(first);
+                            conflict = true;
+                        }
+                        print(b" ");
+                        print(name);
+                        *slot = None;
+                    }
+                }
+            }
+            if conflict {
+                print(b"\r\n");
+            }
+        }
+        print(b"VM audit valid=");
+        decimal(valid);
+        print(b" invalid=");
+        decimal(rejected);
+        print(b" name-conflict groups=");
+        decimal(groups);
+        print(b"\r\n");
+    }
+
     fn totals(&self, list: bool) -> Resources {
         let mut total = Resources::default();
         for file in &self.current.files {
@@ -222,6 +274,12 @@ impl Root {
         print(LIMIT);
         let mut words = line.split(|&b| b == b' ').skip(1);
         let command = words.next();
+        if command == Some(b"audit") {
+            if words.next().is_some() {
+                return print(b"usage: vm audit\r\n");
+            }
+            return self.audit_plans();
+        }
         if command == Some(b"protect") {
             const USAGE: &[u8] = b"usage: vm protect ID FIRST_PAGE COUNT ro|rw\r\n";
             let id = words.next().and_then(|s| number(s, 1, u32::MAX));
@@ -409,7 +467,7 @@ impl Root {
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");
-            return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
+            return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
             (Some(b"show" | b"open"), None) => {

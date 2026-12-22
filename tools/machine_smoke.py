@@ -88,6 +88,8 @@ def exercise(conn, log, phase, token, vm):
             conn.sendall(command+b"\r")
             receive(b"ms5> ", expected)
     if phase == "machine-restart":
+        conn.sendall(b"vm audit\r")
+        receive(b"ms5> ", b"VM audit valid=1 invalid=0 name-conflict groups=0")
         conn.sendall(b"vm budget 2 1024 65538\r")
         receive(b"ms5> ", b"Valid plans=1\r\nvCPU required=2 remaining=0\r\n"
                 b"RAM MiB required=1024 remaining=0\r\nInitial VDI MiB required=3 remaining=65535\r\n"
@@ -334,7 +336,8 @@ def run():
         from install_smoke import exercise as install, verify_disk
         catalog = manager("guest-plans", fixed["path"])
         plan, = catalog["plans"]
-        if (catalog["source_uuid"] != fixed["uuid"] or catalog["rejected"] or plan["issues"]
+        if (catalog["source_uuid"] != fixed["uuid"] or catalog["rejected"]
+                or catalog["name_conflicts"] or plan["issues"]
                 or plan["name"] != "Lab" or plan["mode"] != "install"
                 or catalog["totals"] != dict(capacity_bytes=65536*vdi.BLOCK,
                                              initial_bytes=3*vdi.BLOCK, maximum_bytes=65538*vdi.BLOCK,

@@ -149,6 +149,9 @@ def exercise(conn, log, phase, token, vm):
         receive(prompt, expected)
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
     for line, expected in [
+        (b"vm a\t", b"vm audit\r\nOffline profile only. Native VM execution unavailable.\r\n"
+         b"VM audit valid=0 invalid=0 name-conflict groups=0"),
+        (b"vm audit Lab", b"usage: vm audit"),
         (b"vm update session 2 1024 dynamic 4", b"error: invalid VM profile"),
         (b"vm create Lab 1 512 live 1", b"error: invalid VM settings"),
         (b"vm create Lab 1 512 dynamic 0", b"error: invalid VM settings"),
@@ -237,6 +240,15 @@ def exercise(conn, log, phase, token, vm):
         (b"vm serial 1 60 14", b"error: VM instruction limit"),
         (b"vm protect 1 0 1 rw", b"VM page permissions updated"),
         (b"rm Label", b"saved in RAM only"),
+        (b"vm create lab 1 512 live 0", b"saved in RAM only"),
+        (b"vm create LAB 1 512 fixed 1", b"saved in RAM only"),
+        (b"write LaB MS5VM001 0 512 fixed 1", b"saved in RAM only"),
+        (b"vm create Pair 1 512 install 65536", b"saved in RAM only"),
+        (b"vm create pair 1 512 live 0", b"saved in RAM only"),
+        (b"vm audit", b"Invalid VM plan: LaB\r\nHost name conflict: Lab lab LAB\r\n"
+         b"Host name conflict: Pair pair\r\nVM audit valid=5 invalid=1 name-conflict groups=2"),
+        (b"previous", b"\r\nPair\r\n"),
+        *((b"rm "+name, b"saved in RAM only") for name in (b"lab", b"LAB", b"LaB", b"Pair", b"pair")),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
         (b"vm budget 1 512 4 slot0", b"error: invalid VM profile"),
         (b"vm budget 1 512 4 session", b"error: invalid VM profile"),
@@ -331,6 +343,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm close 6", b"VM handle closed"),
         (b"vm space", b"Valid saved plans=30 (host free space unknown)\r\n"
          b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244"),
+        (b"vm audit", b"Invalid VM plan: slot0\r\nVM audit valid=30 invalid=1 name-conflict groups=0"),
         (b"vm fit 31 20735 7602244", b"Memory MiB guest=15872 video=3840 host=1024\r\n"
          b"Budget comparison only. Valid plans=30\r\nvCPU required=31 remaining=0\r\n"
          b"Total RAM MiB required=20736 shortfall=1"),

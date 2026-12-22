@@ -805,6 +805,20 @@ These estimates assume one new VDI per plan. They exclude ISO files, registry da
 
 Names use 1 to 16 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. After the name supply 1 to 256 virtual CPUs, 512 to 1048576 MiB RAM, a mode and 1 to 262144 MiB disk capacity. Use decimal integers without leading zeros and single spaces. Modes `fixed` and `dynamic` request a new blank boot disk. Mode `install` requires 65536 MiB and uses the installation preset below. Host limits still apply.
 
+### Audit saved VM plans
+
+Run `vm audit` before shutting down. It checks the current file table without changing either snapshot or any open handle. Ordinary files are ignored. A file that starts with `MS5VM001 ` but fails the plan decoder appears under `Invalid VM plan`. Use `cat NAME` to inspect it.
+
+The guest accepts distinct filenames such as `Lab` and `lab`. The host registry compares display names without regard to case. With those two valid plans and a malformed plan named `Broken`, expect the following lines.
+
+~~~text
+Invalid VM plan: Broken
+Host name conflict: Lab lab
+VM audit valid=2 invalid=1 name-conflict groups=1
+~~~
+
+The valid count includes every member of a conflicting group. The final count measures groups, so adding `LAB` to this example still yields one group. Use a different host name on import to keep both plans. The audit cannot check existing host registrations, media or available resources.
+
 Once the guest is powered off and the disk released, discover its plans on the host.
 
 ```text

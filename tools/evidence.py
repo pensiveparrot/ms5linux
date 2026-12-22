@@ -112,6 +112,17 @@ def verify_sector_cuts(files):
             raise ValueError(f"wrong installer checkpoint: {phase}")
 
 
+def verify_plan_audit(files):
+    for phase in ("live", "live-control"):
+        log = files[f"build/{phase}.log"]
+        if (b"Invalid VM plan: LaB\r\nHost name conflict: Lab lab LAB\r\n"
+                b"Host name conflict: Pair pair\r\nVM audit valid=5 invalid=1 name-conflict groups=2\r\n" not in log
+                or b"Invalid VM plan: slot0\r\nVM audit valid=30 invalid=1 name-conflict groups=0\r\n" not in log):
+            raise ValueError(f"missing guest VM plan audit: {phase}")
+    if b"VM audit valid=1 invalid=0 name-conflict groups=0\r\n" not in files["build/machine-restart.log"]:
+        raise ValueError("missing persistent VM plan audit")
+
+
 def verify_relay_preview(log, phase):
     for args, result in (
         (b"1001 1024", b"Relay preview hops=7 ttl=86398s datagram=43 serial=47 bytes\r\n"
@@ -596,6 +607,7 @@ def package():
             or b"Initial VDI MiB required=3 remaining=65535\r\nMaximum VDI MiB required=65538 remaining=0"
                not in files["build/machine-restart.log"]):
         raise ValueError("missing VM resource budget evidence")
+    verify_plan_audit(files)
     if (b"Valid saved plans=3 (host free space unknown)\r\n"
             b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552" not in edits
             or b"Valid saved plans=1 (host free space unknown)\r\n"
