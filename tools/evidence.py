@@ -176,16 +176,22 @@ def package():
     if not (0 < packed.find(b"error: RAM disk full (64 nonzero sectors)")
             < packed.find(b"Different bytes=24") < packed.find(b"RAM sector updated (volatile)")
             < packed.find(b"Different bytes=0") < packed.find(b"packed MiB=8 nonzero=64 files=14")
-            < packed.find(b"Different sectors=0") < packed.find(b"MS5 halted")
+            < packed.find(b"Expected zero extension MiB=8\r\nDifferent sectors=0")
+            < packed.find(b"Volatile disk MiB=16 frame bytes=32768")
+            < packed.rfind(b"Different sectors=0") < packed.find(b"vm media save 5 grown compact")
+            < packed.find(b"MS5 halted")
             and 0 < imported.find(b"vm media restore roundtrip")
             < imported.find(b"vm media verify 2 0 8 Small") < imported.find(b"Different bytes=0")
             < imported.find(b"Different sectors=0") < imported.find(b"Changed bytes=32")
-            < imported.find(b"Different sectors=1") < imported.rfind(b"Different bytes=0")
+            < imported.find(b"Different sectors=1") < imported.find(b"Different bytes=0", imported.find(b"Different sectors=1"))
             < imported.find(b"vm sector 1 read 63 0")
             < imported.find(b"vm verify 1 480 Small") < imported.find(b"Verified bytes=24")
             < imported.find(b"vm media save 3 blank compact")
             < imported.find(b"roundtrip MiB=8 nonzero=64 files=14")
-            < imported.find(b"Archives valid=3 invalid=0") < imported.find(b"MS5 halted")):
+            < imported.find(b"Archives valid=4 invalid=0")
+            < imported.find(b"vm media restore grown") < imported.find(b"Volatile disk MiB=16 frame bytes=4096")
+            < imported.rfind(b"Different bytes=0") < imported.find(b"vm media verify 4 32767 0 Small")
+            < imported.rfind(b"Different bytes=24") < imported.find(b"MS5 halted")):
         raise ValueError("missing compact RAM archive round trip")
     maximum = files["build/vm-max.log"]
     restored = files["build/vm-max-reopen.log"]
@@ -360,6 +366,12 @@ def package():
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
                 or log.count(b"error: unknown VM handle") != 8
                 or b"error: RAM disk capacity mismatch" not in log
+                or not (0 < log.find(b"vm media clone 21 262144")
+                        < log.find(b"error: clone cannot shrink RAM disk")
+                        < log.find(b"Expected zero extension MiB=262143\r\nDifferent sectors=0")
+                        < log.find(b"Expected zero extension MiB=262143\r\nDifferent sectors=1")
+                        < log.rfind(b"Different bytes=0")
+                        < log.find(b"Volatile disk MiB=1 frame bytes=4096\r\nNonzero sectors: 2047"))
                 or log.count(b"error: detached disk table full") != 3
                 or not (0 < log.find(b"vm media patch 9 536870911 481 session")
                         < log.find(b"error: preview this sector edit first")

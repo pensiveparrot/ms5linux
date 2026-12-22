@@ -115,6 +115,12 @@ impl Scratch {
         if self.sectors != other.sectors {
             return Err(b"error: RAM disk capacity mismatch\r\n");
         }
+        self.padded_differences(other)
+    }
+
+    // Treat addresses past the source capacity as zero. Any nonzero
+    // extension sector will appear only in the destination key list.
+    fn padded_differences(&self, other: &Self) -> Result<u32, &'static [u8]> {
         // Only nonzero sectors have keys. Count shared addresses once,
         // comparing their logical contents regardless of allocation order.
         let mut count = 0u32;
@@ -533,15 +539,32 @@ impl Table {
         Ok(id)
     }
 
-    pub fn create_disk(&mut self, mib: u32) -> Result<u32, &'static [u8]> {
+    fn capacity(mib: u32) -> Result<u32, &'static [u8]> {
         if !(1..=262144).contains(&mib) {
             return Err(b"error: disk capacity must be 1..262144 MiB\r\n");
         }
-        self.store_disk(|_| Ok(Scratch::blank(mib * 2048)))
+        Ok(mib * 2048)
     }
 
-    pub fn clone_disk(&mut self, id: u32) -> Result<u32, &'static [u8]> {
-        self.store_disk(|table| table.detached(id)?.duplicate(|| unsafe { Frame::take() }))
+    pub fn create_disk(&mut self, mib: u32) -> Result<u32, &'static [u8]> {
+        let sectors = Self::capacity(mib)?;
+        self.store_disk(|_| Ok(Scratch::blank(sectors)))
+    }
+
+    pub fn clone_disk(&mut self, id: u32, mib: Option<u32>) -> Result<u32, &'static [u8]> {
+        self.store_disk(|table| {
+            let source = table.detached(id)?;
+            let sectors = match mib {
+                Some(size) => Self::capacity(size)?,
+                None => source.sectors,
+            };
+            if sectors < source.sectors {
+                return Err(b"error: clone cannot shrink RAM disk\r\n");
+            }
+            let mut copy = source.duplicate(|| unsafe { Frame::take() })?;
+            copy.sectors = sectors;
+            Ok(copy)
+        })
     }
 
     pub fn inspect_disk(&self, id: u32) -> Status {
@@ -563,11 +586,24 @@ impl Table {
         Ok(())
     }
 
-    pub fn compare_disks(&self, left: u32, right: u32) -> Status {
+    pub fn compare_disks(&self, left: u32, right: u32, extended: bool) -> Status {
         if left == right {
             return Err(b"error: choose two different disks\r\n");
         }
-        let count = self.detached(left)?.differences(self.detached(right)?)?;
+        let source = self.detached(left)?;
+        let target = self.detached(right)?;
+        let count = if extended {
+            if target.sectors <= source.sectors {
+                return Err(b"error: expected a larger second disk\r\n");
+            }
+            let count = source.padded_differences(target)?;
+            print(b"Expected zero extension MiB=");
+            decimal((target.sectors - source.sectors) / 2048);
+            print(b"\r\n");
+            count
+        } else {
+            source.differences(target)?
+        };
         print(b"Different sectors=");
         decimal(count);
         print(b"\r\n");
@@ -1002,7 +1038,7 @@ pub unsafe fn probe() -> Option<()> {
     if failed != Err(OOM) || table.last_disk != detached || frames::free() != full {
         return None;
     }
-    let cloned = table.clone_disk(detached).ok()?;
+    let cloned = table.clone_disk(detached, None).ok()?;
     let source = table.detached(detached).ok()?;
     if table.detached(cloned).ok()?.differences(source).ok()? != 0 {
         return None;

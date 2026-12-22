@@ -625,7 +625,7 @@ vm media
 
 Expect two independent blank disks of 8 MiB each and zero different sectors. Creation accepts whole MiB from 1 through 262144. A blank disk reserves no data frame. Inspection shows the planned capacity, bytes allocated for sector data and the nonzero sector numbers in slot order. The first nonzero write allocates a 4096-byte frame. Each frame holds eight sectors. A disk can use up to eight frames (32 KiB). Writing zeros to the last occupied sector of a frame releases that frame.
 
-Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. To transfer a sector to or from guest memory, attach the disk to a stopped handle. For direct edits, leave it detached.
+Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. By default, compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. To transfer a sector to or from guest memory, attach the disk to a stopped handle. For direct edits, leave it detached.
 
 The following example copies a shell file into disk 1, checks the result, then clears the entire sector. Review the changed byte count before each confirmation.
 
@@ -643,6 +643,18 @@ vm media compare 1 2
 Sector numbers and byte offsets start at zero. The whole file must fit from the offset through byte 511. Patch preserves all other bytes. Verify reports the number of differing bytes in that range. Expect zero differences for the file and one differing sector between disks until you clear it.
 
 Enter the printed confirmation as the next filesystem command. An unchanged sector needs no confirmation. At the 64-sector limit you can still edit an occupied sector or clear it to free a slot. Saved archives stay unchanged until you explicitly save or update them.
+
+To grow the 8 MiB disk while keeping the original, run the following commands. Substitute the new disk ID printed by the clone command for 3.
+
+~~~text
+vm media clone 1 16
+vm media compare 1 3 extended
+vm media inspect 3
+~~~
+
+The optional size is the total capacity in MiB, up to 262144. Shrinking is refused. The clone starts with the same data and zero-filled extra space. The 64 nonzero sector limit still applies. Growth leaves any partition layout and filesystem sizes unchanged.
+
+Use `extended` only when the second disk is larger. Expect `Different sectors=0` for a fresh clone. The count includes changes within the original capacity and every nonzero sector beyond it.
 
 **RAM disks disappear on shell restart or shutdown.** Save an archive first to keep a copy on a persistent root. Use the [offline disk editor](#offline-disk-editor) on the development host for VDI files.
 
