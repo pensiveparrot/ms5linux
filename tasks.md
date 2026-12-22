@@ -33,7 +33,9 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Route PS/2 and COM1 receive interrupts through the VirtualBox I/O APIC. Test queue wraparound and overflow, live counters and a keyboard-only boot.
 - [x] Complete AHCI reads, writes and flushes through interrupts on the VirtualBox ICH8 profile. Count completions per mutation and test lost flush notification with cold recovery.
 - [x] Select US, UK and Dvorak PS/2 layouts, restore US with F1 and verify ASCII input at 800 by 600 and 1280 by 1024 alongside the default 1024 by 768 console.
-- [ ] Implement verified EFI boot and broader device routing. Add Unicode keyboard input and live display mode switching.
+- [x] Support UTF-8 over COM1 and F2 hexadecimal PS/2 entry, scalar Backspace and persistent UTF-8 text with ASCII filenames.
+- [ ] Expand glyph coverage, implement grapheme editing and add live display mode switching.
+- [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.

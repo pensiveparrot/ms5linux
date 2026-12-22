@@ -115,8 +115,10 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     return crate::schedule::print(data);
                 }
                 serial::print(data);
-            } else if data.iter().all(|c| (32..=126).contains(c)) {
+            } else if crate::text::valid(data) {
                 match (op, data) {
+                    (2, b"ticks") => report(ticks() as usize),
+                    (2, b"mem") => report(crate::frames::free()),
                     (2, b"irqs") => crate::input::report(),
                     (2, b"display") => crate::console::report(),
                     (2, b"layout") => crate::keyboard::layout(data),
@@ -143,6 +145,15 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         }
         _ => usize::MAX,
     }
+}
+
+fn report(value: usize) {
+    let mut digits = [0u8; 16];
+    for (i, d) in digits.iter_mut().rev().enumerate() {
+        *d = b"0123456789abcdef"[(value >> (i * 4)) & 15];
+    }
+    serial::print(&digits);
+    serial::print(b"\r\n");
 }
 
 // VirtualBox xAPIC profile only. No claim of a calibrated time source.

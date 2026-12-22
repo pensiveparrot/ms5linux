@@ -17,6 +17,7 @@ mod process;
 mod schedule;
 mod serial;
 mod task;
+mod text;
 mod traps;
 
 use core::{arch::asm, panic::PanicInfo};

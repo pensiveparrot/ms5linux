@@ -199,7 +199,13 @@ impl Screen {
 
     fn output(&mut self, bytes: &[u8]) {
         self.cursor(BG);
-        for &ch in bytes {
+        let mut decoder = crate::text::Decoder::EMPTY;
+        for &byte in bytes {
+            let ch = match decoder.feed(byte) {
+                Ok(Some(c)) => crate::font::glyph_id(c),
+                Ok(None) => continue,
+                Err(()) => 255,
+            };
             match ch {
                 13 => self.x = 0,
                 10 => self.newline(),
@@ -210,7 +216,7 @@ impl Screen {
                     }
                     self.x = self.x.saturating_sub(1);
                 }
-                32..=126 => {
+                32..=126 | 128..=255 => {
                     // Delay wrapping until another printable character arrives.
                     if self.x == self.cols {
                         self.newline();

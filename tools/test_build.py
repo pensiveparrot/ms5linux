@@ -1,5 +1,6 @@
 """Check the layout assumptions used to install bootstrap page permissions."""
 from struct import pack_into, unpack_from
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,21 @@ from migrate import migrate, root_offset
 from build import Disk, ESP, LENGTH, SNAPSHOT, snapshot_v2
 from zlib import crc32
 
-from build import OUT, PROGRAMS, audit, user_image
+from build import OUT, PROGRAMS, audit, toolchain, user_image
+
+
+class Unicode(unittest.TestCase):
+    def test_decoder(self):
+        rustc, linker = toolchain()
+        source = Path(__file__).with_name("check_unicode.rs")
+        with TemporaryDirectory(dir=OUT) as directory:
+            obj = Path(directory)/"check.obj"
+            exe = Path(directory)/"check.exe"
+            subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                            "-O", source, "-o", obj], check=True)
+            subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
+                            "/nodefaultlib", f"/out:{exe}", obj], check=True)
+            subprocess.run([exe], check=True, timeout=15)
 
 
 class Extensions(unittest.TestCase):

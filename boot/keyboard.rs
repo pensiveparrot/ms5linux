@@ -14,6 +14,8 @@ enum Layout {
 
 static mut LAYOUT: Layout = Layout::Us;
 static mut EXT: bool = false;
+// F2 starts a physical-key hexadecimal sequence independent of the layout.
+static mut COMPOSE: Option<(u32, u8)> = None;
 
 fn read(port: u16) -> u8 {
     let value;
@@ -65,9 +67,9 @@ impl Layout {
             Self::Dvorak => (*DVORAK.get(i)?, *DVORAK_SHIFT.get(i)?),
             Self::Uk => match scan {
                 0x03 => (b'2', b'"'),
-                0x04 => (b'3', 0), // Pound sign is outside the ASCII console.
+                0x04 => (b'3', 0xa3),
                 0x28 => (b'\'', b'@'),
-                0x29 => (b'\x60', 0),
+                0x29 => (b'\x60', 0xac),
                 0x2b => (b'#', b'~'),
                 0x56 => (b'\\', b'|'),
                 _ => (*KEYS.get(i)?, *UPPER.get(i)?),
@@ -112,7 +114,7 @@ pub fn enable_irq() -> bool {
     false
 }
 
-pub fn receive() -> Option<u8> {
+pub fn receive() -> Option<char> {
     for _ in 0..32 {
         let status = read(0x64);
         if status == 0xff || status & 1 == 0 {
@@ -123,6 +125,7 @@ pub fn receive() -> Option<u8> {
             continue;
         }
         unsafe {
+            let compose = COMPOSE;
             if scan == 0xe0 {
                 EXT = true;
                 continue;
@@ -130,7 +133,9 @@ pub fn receive() -> Option<u8> {
             if EXT {
                 EXT = false;
                 if scan == 0x1c {
-                    return Some(13);
+                    if compose.is_none() {
+                        return Some(13 as char);
+                    }
                 }
                 continue;
             }
@@ -145,14 +150,40 @@ pub fn receive() -> Option<u8> {
                 }
                 0xba => CAPS_DOWN = false,
                 0x3b => {
+                    COMPOSE = None;
                     LAYOUT = Layout::Us;
                     CAPS = false;
                     CAPS_DOWN = false;
                     SHIFT = 0;
                 }
+                0x3c => COMPOSE = Some((0, 0)),
+                _ if scan & 0x80 != 0 => {}
+                _ if compose.is_some() => {
+                    if let Some((value, digits)) = COMPOSE {
+                        COMPOSE = match scan {
+                            0x01 => None,
+                            0x0e => Some((value >> 4, digits.saturating_sub(1))),
+                            0x1c => {
+                                COMPOSE = None;
+                                if let Some(ch) =
+                                    char::from_u32(value).filter(|&c| crate::text::printable(c))
+                                {
+                                    return Some(ch);
+                                }
+                                continue;
+                            }
+                            _ => KEYS
+                                .get(scan as usize)
+                                .and_then(|&c| (c as char).to_digit(16))
+                                .filter(|_| digits < 6)
+                                .map(|digit| ((value << 4) | digit, digits.saturating_add(1)))
+                                .or(compose),
+                        }
+                    }
+                }
                 _ => {
                     if let Some(byte) = LAYOUT.key(scan, SHIFT != 0, CAPS) {
-                        return Some(byte);
+                        return Some(byte as char);
                     }
                 }
             }

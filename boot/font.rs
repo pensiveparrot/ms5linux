@@ -1,8 +1,26 @@
 //! Original 5-column bitmap alphabet. Each byte is one row, high row first.
 //! The eighth row accommodates descenders. Entries follow printable ASCII order.
+pub fn glyph_id(ch: char) -> u8 {
+    match ch as u32 {
+        0..=127 | 0xa3 | 0xac | 0xe9 => ch as u8,
+        0x20ac => 128,
+        0x3a9 => 129,
+        _ => 255,
+    }
+}
+
 pub fn rows(byte: u8) -> [u8; 8] {
     let index = byte.saturating_sub(32) as usize;
-    GLYPHS.get(index).copied().unwrap_or_default().to_be_bytes()
+    match byte {
+        0xa3 => 0x0609081e08081f00,
+        0xac => 0x0000001f01010000,
+        0xe9 => 0x02040e111f100e00,
+        128 => 0x07081e081e080700,
+        129 => 0x0e111111110a1b00,
+        255 => 0x1f11151115111f00,
+        _ => GLYPHS.get(index).copied().unwrap_or_default(),
+    }
+    .to_be_bytes()
 }
 
 const GLYPHS: [u64; 95] = [

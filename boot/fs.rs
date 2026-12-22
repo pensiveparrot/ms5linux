@@ -85,7 +85,7 @@ impl Snapshot {
             let value = unpack(&file.text);
             if file.name.iter().skip(name.len()).any(|&c| c != 0)
                 || file.text.iter().skip(value.len()).any(|&c| c != 0)
-                || !value.iter().all(|v| (32..=126).contains(v))
+                || !crate::text::valid(value)
             {
                 return false;
             }

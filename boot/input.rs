@@ -4,7 +4,8 @@ use crate::{keyboard, serial};
 use core::ptr::addr_of_mut;
 
 struct Queue {
-    bytes: [u16; 512],
+    events: [u32; 512],
+    decoder: crate::text::Decoder,
     head: u16,
     tail: u16,
     keyboard: u32,
@@ -13,7 +14,8 @@ struct Queue {
 }
 
 const EMPTY: Queue = Queue {
-    bytes: [0; 512],
+    events: [0; 512],
+    decoder: crate::text::Decoder::EMPTY,
     head: 0,
     tail: 0,
     keyboard: 0,
@@ -24,16 +26,40 @@ const EMPTY: Queue = Queue {
 static mut INPUT: Queue = EMPTY;
 
 impl Queue {
-    fn push(&mut self, byte: u8) {
+    fn character(&mut self, ch: char) {
+        if !ch.is_ascii() && !crate::text::printable(ch) {
+            self.push(257);
+            return;
+        }
+        let mut bytes = [0; 4];
+        ch.encode_utf8(&mut bytes);
+        self.push(u32::from_le_bytes(bytes));
+    }
+
+    fn serial_byte(&mut self, byte: u8) {
+        match self.decoder.feed(byte) {
+            Ok(Some(ch)) => self.character(ch),
+            Ok(None) => {}
+            Err(()) => {
+                self.push(257);
+                // Preserve the line delimiter after a truncated sequence.
+                if matches!(byte, 10 | 13) {
+                    self.push(byte as u32);
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, event: u32) {
         let tail = self.tail.wrapping_add(1) & 511;
         if tail == self.head {
             // Reject the partial command through its next newline.
             self.head = self.tail;
-            self.bytes[usize::from(self.tail & 511)] = 256;
+            self.events[usize::from(self.tail & 511)] = 256;
             self.tail = tail;
             self.lost = self.lost.saturating_add(1);
         }
-        self.bytes[usize::from(self.tail & 511)] = byte as u16;
+        self.events[usize::from(self.tail & 511)] = event;
         self.tail = self.tail.wrapping_add(1) & 511;
     }
 
@@ -42,7 +68,7 @@ impl Queue {
         if q.head == q.tail {
             return None;
         }
-        let event = q.bytes[usize::from(q.head & 511)];
+        let event = q.events[usize::from(q.head & 511)];
         q.head = q.head.wrapping_add(1) & 511;
         Some(event as usize)
     }
@@ -52,7 +78,7 @@ impl Queue {
 fn check_queue() -> bool {
     let mut q = EMPTY;
     for i in 0..511 {
-        q.push(i as u8);
+        q.push(i as u8 as u32);
     }
     for i in 0..511 {
         if q.pop() != Some(i & 255) {
@@ -60,7 +86,7 @@ fn check_queue() -> bool {
         }
     }
     for _ in 0..511 {
-        q.push(b'x');
+        q.push(b'x' as u32);
     }
     q.push(13);
     q.lost == 1 && q.pop() == Some(256) && q.pop() == Some(13) && q.pop().is_none()
@@ -109,7 +135,7 @@ pub unsafe fn interrupt(irq: usize) {
             let Some(byte) = keyboard::receive() else {
                 break;
             };
-            q.push(byte);
+            q.character(byte);
         }
     } else {
         q.uart = q.uart.saturating_add(1);
@@ -117,7 +143,7 @@ pub unsafe fn interrupt(irq: usize) {
             let Some(byte) = serial::receive() else {
                 break;
             };
-            q.push(byte);
+            q.serial_byte(byte);
             if i == 511 {
                 // Reassert an edge if the FIFO is still nonempty at the limit.
                 serial::enable_irq();

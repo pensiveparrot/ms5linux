@@ -113,6 +113,9 @@ def exercise(conn, log, phase, token, vm):
         command(b"layout", b"layout: us")
         command(b"layout uk", b"layout: uk")
         type_keys("2a 03 83 28 a8 2b ab 56 d6 aa 2b ab 56 d6", b'"@~|#\\')
+        # UK shifted keys, F2 E9 and F2 20AC.
+        type_keys("2a 04 84 29 a9 aa 3c bc 12 92 0a 8a 1c 9c "
+                  "3c bc 03 83 0b 8b 1e 9e 2e ae 1c 9c", "\u00a3\u00ac\u00e9\u20ac".encode())
         command(b"layout dvorak", b"layout: dvorak")
         command(b"layout bad", b"usage: layout us|uk|dvorak")
         command(b"layout", b"layout: dvorak")
@@ -234,6 +237,8 @@ def exercise(conn, log, phase, token, vm):
     marker = (b"cat marker", b"\r\n" + token + b"\r\n")
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
+    unicode_text = "caf\u00e9 \u20ac \U0001f680".encode()
+    unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
         "extended": [absent, (b"write note private", b"flushed"),
                      (b"run echo note", b"\r\nnote\r\n"),
@@ -280,7 +285,13 @@ def exercise(conn, log, phase, token, vm):
             (b"run grep three text here", b"\r\nold text here\r\n"),
             (b"grep three TEXT", b"no match"),
             (b"cat note", b"\r\nold text\r\n"),
-            (b"write four 4", b"flushed"),
+            (b"write four " + unicode_text + b"\xf0\x9f\x9a\x80\x08", b"flushed"),
+            (b"wc four", b"3 words, 14 bytes"),
+            (b"grep four \xe2\x82\xac", unicode_file[1]),
+            (b"write four " + b"a" * 100 + b"\xc3\xa9", b"error: line too long"),
+            *[(b"write four " + bad, b"error: invalid UTF-8") for bad in
+              (b"\xc0\xaf", b"\xe2", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xc2\x85")],
+            unicode_file,
             (b"write five 5", b"flushed"),
             (b"write long " + b"a "*40, b"flushed"),
             (b"append long " + b"b "*40, b"flushed"),
@@ -298,12 +309,12 @@ def exercise(conn, log, phase, token, vm):
             (b"cp long backup", b"flushed"),
             (b"write note new text", b"flushed"), marker,
         ],
-        "restart": [marker, missing, (b"wc backup", b"120 words, 240 bytes"),
+        "restart": [marker, unicode_file, missing, (b"wc backup", b"120 words, 240 bytes"),
                     (b"cat f32", b"value32"), (b"wc three", b"3 words, 13 bytes"), (b"cat note", b"\r\nnew text\r\n")],
         "recover": [marker, missing, (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
         "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
-        "reboot": [marker, (b"cat note", b"\r\n" + token + b"\r\n")],
+        "reboot": [marker, unicode_file, (b"cat note", b"\r\n" + token + b"\r\n")],
         "control": [absent],
         "migrated": [(b"cat legacy", b"\r\nsaved from v1\r\n"),
                      (b"append legacy  ok", b"flushed"),

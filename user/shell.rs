@@ -208,24 +208,43 @@ pub extern "win64" fn shell() -> ! {
         let mut line = [0u8; 112];
         let mut n = 0;
         let mut overflow = false;
+        let mut invalid = false;
         loop {
             let c = call(0, 0, 0);
             match c {
                 13 | 10 => break,
                 8 | 127 if n > 0 => {
-                    n -= 1;
+                    loop {
+                        n -= 1;
+                        if n == 0 || line.get(n).copied().unwrap_or(0) & 0xc0 != 0x80 {
+                            break;
+                        }
+                    }
                     print(b"\x08 \x08");
                 }
-                32..=126 if n < line.len() => {
-                    line[n] = c as u8;
-                    n += 1;
-                    print(&[c as u8]);
+                256 => overflow = true,
+                257 => invalid = true,
+                32..=126 | 258..=0xffff_ffff => {
+                    let bytes = (c as u32).to_le_bytes();
+                    let len = 4 - (c as u32).leading_zeros() as usize / 8;
+                    if let Some(dest) = line.get_mut(n..n.saturating_add(len)) {
+                        for (out, byte) in dest.iter_mut().zip(bytes) {
+                            *out = byte;
+                        }
+                        print(dest);
+                        n = n.saturating_add(len);
+                    } else {
+                        overflow = true;
+                    }
                 }
-                32..=126 | 256 => overflow = true,
                 _ => core::hint::spin_loop(),
             }
         }
         print(b"\r\n");
+        if invalid {
+            print(b"error: invalid UTF-8\r\n");
+            continue;
+        }
         if overflow {
             print(b"error: line too long\r\n");
             continue;
@@ -234,7 +253,7 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"help" => {
                 print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS pair APP | APP ");
-                print(b"display layout [us|uk|dvorak] F1=us irqs mem ticks probe probe-restart halt shutdown\r\n")
+                print(b"display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
@@ -254,20 +273,6 @@ pub extern "win64" fn shell() -> ! {
                 call(14, 0, 0);
                 asm!("ud2", options(noreturn));
             },
-            name @ (b"ticks" | b"mem") => {
-                let value = call(if name == b"mem" { 18 } else { 3 }, 0, 0);
-                let mut digits = [0u8; 16];
-                for (i, d) in digits.iter_mut().rev().enumerate() {
-                    let digit = ((value >> (i * 4)) & 15) as u8;
-                    *d = if digit < 10 {
-                        b'0' + digit
-                    } else {
-                        b'a' + digit - 10
-                    };
-                }
-                print(&digits);
-                print(b"\r\n");
-            }
             b"shutdown" => {
                 call(13, 0, 0);
             }

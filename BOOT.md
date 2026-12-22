@@ -23,7 +23,7 @@ The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmw
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `4b3ab148f3c5fc723add75e8ce550a77c24d20eb1a2126bcc7d49ee4f6ee7ef1`. Thirteen base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `999c1256d9987abc2207a3a4a1361a2664fc23ff21da40ed72fc85f13688b5c2`. Thirteen base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -57,13 +57,17 @@ The handoff loads CR3 and switches RSP to the aligned stack top before calling k
 
 boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The default mode on this host was 1024 by 768. Earlier boot faults still require serial diagnostics.
 
-boot/font.rs defines original glyphs for printable ASCII. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
+boot/font.rs defines original glyphs for printable ASCII, £, ¬, é, € and Ω. Other printable scalars occupy one placeholder cell each. COM1 retains the original bytes. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
 ### Keyboard layouts and display checks
 
 Run `display` to see the firmware framebuffer size in pixels and the console grid in cells. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
 
-Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk` or `layout dvorak`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. COM1 bytes pass through unchanged. The console accepts ASCII, so UK Shift+3 and Shift+grave produce no character. AltGr and Unicode are unsupported.
+Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk` or `layout dvorak`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
+
+Press **F2**, type up to six hexadecimal digits using the physical US keys and press Enter to insert one Unicode scalar. For example, F2 then 20AC then Enter inserts €. Backspace removes a digit during entry and Esc cancels. Non-hex and excess digits are ignored. Enter discards invalid scalars and control codes. Outside entry, Backspace erases one scalar. Combining sequences take multiple steps.
+
+COM1 accepts UTF-8. A malformed sequence or C1 control invalidates the line through Enter. The shell rejects a line exceeding 112 bytes even if the last character would only partially fit.
 
 boot/keyboard.rs decodes translated PS/2 scan codes. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards and hotplug remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
 
@@ -71,7 +75,7 @@ boot/keyboard.rs decodes translated PS/2 scan codes. It supports Shift, Caps Loc
 
 On this VirtualBox profile the kernel routes active-high edge-triggered IRQ1 and IRQ4 through the I/O APIC at 0xfec00000 to vectors 65 and 66 on the boot CPU. It enables keyboard interrupts after receiving the PS/2 scanning acknowledgement and enables receive interrupts on COM1 when present. The interrupt handlers save volatile registers and x87/SSE state on IST1, drain a bounded amount of input, acknowledge the local APIC and return to the interrupted context. Only the shell consumes queued input.
 
-Run `irqs` for hexadecimal counts of PS/2 and COM1 interrupt deliveries, software queue overflows and successful SATA commands. A single interrupt can carry several bytes. The queue holds 511 events. On overflow it discards pending input and inserts event 256 before the newest byte. The shell rejects the affected line through the next newline. The boot check exercises queue wraparound, ordering and overflow before enabling interrupts.
+Run `irqs` for hexadecimal counts of PS/2 and COM1 interrupt deliveries, software queue overflows and successful SATA commands. A single interrupt can carry several bytes. The queue holds 511 events. On overflow it discards pending input and inserts event 256 before the newest event. The shell rejects the affected line through the next newline. The boot check exercises queue wraparound, ordering and overflow before enabling interrupts.
 
 The shell no longer polls input ports. COM1 transmission and AHCI readiness checks still use polling. The separate power-test image reads its serial acknowledgement directly while interrupts are masked inside a storage command. Routing is specific to this VM. Hardware FIFO overruns during long kernel calls and physical device routing remain unqualified.
 
@@ -81,10 +85,10 @@ tools/build.py optimizes the shell for size to keep its code within one page. It
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
-- **0** consumes the next keyboard or serial event. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
+- **0** consumes the next keyboard or serial event. UTF-8 bytes occupy the low one to four bytes, first byte least significant, with zero padding. Event 256 signals overflow and 257 signals invalid text. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
-- **2** submits a printable filesystem command, `layout`, `display` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
-- **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
+- **2** submits a printable filesystem command, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
+- **3** reads the count of delivered local APIC ticks. The ticks command displays it in hexadecimal through call 2. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.
 - **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only when all children are idle.
@@ -186,9 +190,11 @@ The `sata` field in `irqs` counts successfully completed commands, including rea
 
 boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
 
-boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 name bytes and 240 printable ASCII text bytes, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
+boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 ASCII name bytes and 240 UTF-8 text bytes excluding C0, DEL and C1 controls, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
 
 Each mutation writes all 16 data sectors of the inactive copy, flushes, writes its header and flushes again. A failed write or flush halts the monitor. This costs 17 sector writes per change. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector.
+
+Older ASCII-only kernels can reject a snapshot containing non-ASCII text and roll back to an earlier generation or fail to mount. Keep a backup before upgrading and avoid downgrading a modified volume.
 
 The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
 
