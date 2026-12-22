@@ -4,7 +4,7 @@ use super::{number, print, unpack, valid_name, Cut, Root, Snapshot, Substitution
 #[path = "awk.rs"]
 mod awk;
 
-const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
+const USAGE: &[u8] = b"usage: ls | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
 
 fn grep(rows: &mut [&[u8]], args: &[u8]) -> Option<usize> {
     let mut words = args.splitn(2, |&b| b == b' ');
@@ -78,13 +78,80 @@ fn decimal(mut n: usize, digits: &mut [u8]) -> Option<&[u8]> {
     }
 }
 
-// Move only references. Equal lines keep their original relative order.
-fn sort(rows: &mut [&[u8]], reverse: bool, unique: bool) -> Option<usize> {
+// Compare signed decimal prefixes without floating point or a machine-word limit.
+fn numeric(row: &[u8]) -> (bool, &[u8], &[u8]) {
+    let row = row.trim_ascii_start();
+    let negative = row.starts_with(b"-");
+    let row = row
+        .strip_prefix(b"-")
+        .or_else(|| row.strip_prefix(b"+"))
+        .unwrap_or(row);
+    let digits = row.iter().take_while(|c| c.is_ascii_digit()).count();
+    let (mut whole, rest) = row.split_at_checked(digits).unwrap_or_default();
+    while let Some(tail) = whole.strip_prefix(b"0") {
+        whole = tail;
+    }
+    let rest = rest.strip_prefix(b".").unwrap_or_default();
+    let mut fraction = rest
+        .split(|c| !c.is_ascii_digit())
+        .next()
+        .unwrap_or_default();
+    while let Some(head) = fraction.strip_suffix(b"0") {
+        fraction = head;
+    }
+    (
+        negative && !(whole.is_empty() && fraction.is_empty()),
+        whole,
+        fraction,
+    )
+}
+
+fn compare(a: &[u8], b: &[u8], numbers: bool) -> core::cmp::Ordering {
+    if !numbers {
+        return a.cmp(b);
+    }
+    let (neg, x, xf) = numeric(a);
+    let (other, y, yf) = numeric(b);
+    if neg != other {
+        return other.cmp(&neg);
+    }
+    let order = (x.len(), x, xf).cmp(&(y.len(), y, yf));
+    if neg {
+        order.reverse()
+    } else {
+        order
+    }
+}
+
+// Move only references. Equal keys keep their original relative order.
+fn sort(rows: &mut [&[u8]], args: Option<&[u8]>) -> Option<usize> {
+    let mut reverse = false;
+    let mut unique = false;
+    let mut numbers = false;
+    if let Some(args) = args {
+        let flags = args.strip_prefix(b"-")?;
+        if flags.is_empty() {
+            return None;
+        }
+        for flag in flags {
+            match flag {
+                b'r' if !reverse => reverse = true,
+                b'u' if !unique => unique = true,
+                b'n' if !numbers => numbers = true,
+                _ => return None,
+            }
+        }
+    }
     for i in 1..rows.len() {
         let mut end = i.checked_add(1)?;
         while end > 1 {
             let [a, b] = rows.get_mut(..end)?.last_chunk_mut::<2>()?;
-            let ordered = if reverse { *a >= *b } else { *a <= *b };
+            let order = compare(a, b, numbers);
+            let ordered = if reverse {
+                !order.is_lt()
+            } else {
+                !order.is_gt()
+            };
             if ordered {
                 break;
             }
@@ -99,7 +166,7 @@ fn sort(rows: &mut [&[u8]], reverse: bool, unique: bool) -> Option<usize> {
     let mut last = None;
     for i in 0..rows.len() {
         let row = *rows.get(i)?;
-        if last != Some(row) {
+        if last.is_none_or(|prev| !compare(prev, row, numbers).is_eq()) {
             *rows.get_mut(count)? = row;
             count = count.checked_add(1)?;
             last = Some(row);
@@ -126,14 +193,7 @@ fn filter<'a, 'b>(rows: &'a mut [&'b [u8]], stage: &[u8]) -> Option<&'a mut [&'b
             Some(rows)
         }
         b"sort" => {
-            let (reverse, unique) = match args {
-                None => (false, false),
-                Some(b"-r") => (true, false),
-                Some(b"-u") => (false, true),
-                Some(b"-ru" | b"-ur") => (true, true),
-                _ => return None,
-            };
-            let n = sort(rows, reverse, unique)?;
+            let n = sort(rows, args)?;
             rows.get_mut(..n)
         }
         b"head" | b"tail" => {
@@ -194,6 +254,43 @@ fn save_row<'a>(free: &mut &'a mut [u8], value: &[u8]) -> Result<&'a [u8], &'sta
     }
     *free = rest;
     Ok(saved)
+}
+
+// Compact adjacent runs in place. Counted rows share the pipeline scratch budget.
+fn uniq<'a>(
+    rows: &mut [&'a [u8]],
+    stage: &[u8],
+    free: &mut &'a mut [u8],
+) -> Result<usize, &'static [u8]> {
+    if !matches!(stage, b"uniq" | b"uniq -d" | b"uniq -u" | b"uniq -c") {
+        return Err(USAGE);
+    }
+    let mut kept = 0;
+    let mut start = 0usize;
+    while let Some(&row) = rows.get(start) {
+        let rest = rows.get(start..).ok_or(USAGE)?;
+        let n = rest.iter().take_while(|&&value| value == row).count();
+        start = start.checked_add(n).ok_or(USAGE)?;
+        if (stage == b"uniq -d" && n == 1) || (stage == b"uniq -u" && n != 1) {
+            continue;
+        }
+        let value = if stage == b"uniq -c" {
+            let mut digits = [0; 2];
+            let count = decimal(n, &mut digits).ok_or(USAGE)?;
+            let mut buffer = [0; TEXT_BYTES];
+            let mut bytes = buffer.iter_mut();
+            for &byte in count.iter().chain(b" ").chain(row) {
+                *bytes.next().ok_or(&b"error: too long\r\n"[..])? = byte;
+            }
+            let len = TEXT_BYTES.saturating_sub(bytes.len());
+            save_row(free, buffer.get(..len).ok_or(USAGE)?)?
+        } else {
+            row
+        };
+        *rows.get_mut(kept).ok_or(USAGE)? = value;
+        kept += 1;
+    }
+    Ok(kept)
 }
 
 // File names are data. Never dispatch the expanded text as a shell command.
@@ -297,6 +394,17 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
         if separator.is_some() {
             return print(b"error: paste must be last\r\n");
         }
+        if stage == b"uniq" || stage.starts_with(b"uniq ") {
+            let n = match uniq(rows, stage, &mut free) {
+                Ok(n) => n,
+                Err(message) => return print(message),
+            };
+            let Some(result) = rows.get_mut(..n) else {
+                return;
+            };
+            rows = result;
+            continue;
+        }
         if let Some(args) = stage.strip_prefix(b"awk ") {
             match awk::apply(args, rows, &mut free) {
                 Ok(Some(value)) => {
@@ -320,7 +428,7 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
                 return;
             };
             rows = result;
-            if stage == b"xargs sort" && sort(rows, false, false).is_none() {
+            if stage == b"xargs sort" && sort(rows, None).is_none() {
                 return print(USAGE);
             }
             continue;

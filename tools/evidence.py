@@ -156,6 +156,8 @@ def package():
                 or b"cat draft | awk -F, '{print NF,$2,$3,$NF}'\r\n4 \xf0\x9f\x8c\x8d  z\r\n" not in log
                 or b"cat draft | awk -F, '{print $3}' >> draft\r\nerror: empty output" not in log
                 or b"cat draft | awk -F, '{print $2,$2}' | wc -m\r\n4\r\n" not in log
+                or b"cat names | xargs cat | uniq -c\r\n32 \xc3\xa9\r\n" not in log
+                or b"cat x z y | sort -urn\r\n-.04\r\n-02.50 first\r\n" not in log
                 or b"ls | sort | xargs du\r\n3 a\r\n2 b\r\n" not in log
                 or b"cat names | xargs cat | wc -c\r\n96\r\n" not in log
                 or b"cat names | xargs cat > b\r\nerror: too many files" not in log
@@ -320,6 +322,10 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (edits.count(b"cat tally\r\n2 second\r\n") != 2
+            or b"ls | xargs du | sort -nr | head -n 2 | sort\r\n240 backup\r\n240 long\r\n" not in restart
+            or b"cat long backup | uniq -c > note\r\nerror: too long" not in restart):
+        raise ValueError("missing numeric ranking and adjacent count evidence")
     if (b"awk '{print NR,$2,$1}'\r\n1 alpha2 6\r\n2 alpha1 5\r\n" not in edits
             or b"cat max total | awk '{sum += $1} END {print sum}' > total\r\nerror: sum overflow" not in edits
             or edits.count(b"cat total\r\n17\r\n") != 2

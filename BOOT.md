@@ -203,7 +203,9 @@ The first pipeline prints `first` and `second`. The standalone sort prints `appl
 
 Start with `ls` for current names or `previous` for previous names. Use `cat NAME ...` for current contents in argument order, `previous NAME ...` for older contents or `sort NAME ...` for sorted current contents. Each single-line file contributes one row. Add filters from left to right.
 
-- `sort` compares raw UTF-8 bytes. Use `-r` for descending order, `-u` for distinct rows or `-ru` for both.
+- `sort` compares raw UTF-8 bytes. Combine `n` (numeric), `r` (descending) and `u` (first row per distinct key) in one flag, each letter once. For example, `ls | xargs du | sort -nr | head -n 3` lists the three largest files.
+- `sort -n` reads a signed decimal prefix after leading whitespace. It stops at the first character outside that number. Missing numbers count as zero. Exponents are unsupported. Equal numbers keep input order even in reverse. For example, `-02.50 first` and `-2.5 tie` have equal keys.
+- `uniq` collapses adjacent identical rows. Use `-d` for repeated runs, `-u` for singletons or `-c` to prefix each row with its count and a space. Counted rows must fit 240 bytes. Try `cat first second third | sort | uniq -c | sort -nr` to see `2 plum` followed by `1 apple`.
 - `head` and `tail` select the first or last ten rows. Use `-n COUNT` for an unsigned decimal count. Zero selects nothing and a count above the row count selects everything.
 - Tab completes filter names after a pipe, as in `ls | so` followed by Tab.
 

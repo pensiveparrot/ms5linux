@@ -415,7 +415,7 @@ pub extern "win64" fn shell() -> ! {
                     "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
-                    "ls, previous, cat or sort NAME ... | sort [-r|-u|-ru] | head or tail [-n COUNT]\r\n",
+                    "ls, previous, cat or sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head or tail [-n COUNT]\r\n",
                     "Filters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], final wc -l|-w|-c|-m\r\n",
                     "Use sed s/old/new/ for the first literal match per row or append g for all.\r\n",
                     "Use xargs cat, xargs sort or xargs du with up to 32 file names.\r\n",

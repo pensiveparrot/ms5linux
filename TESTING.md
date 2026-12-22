@@ -128,6 +128,8 @@ For [pipeline filters](BOOT.md#match-extract-and-count-pipeline-rows), inspect `
 
 For [output redirection](BOOT.md#save-pipeline-output), check `write.log` for sorted joins, append, unchanged writes and previous-snapshot restoration. Verify that invalid stages, multiple rows, zero rows and malformed destinations preserve both versions. On a full disk, reject an extra file, reject overflow, overwrite an existing file and check all 240 bytes after restart. Check the live logs for UTF-8 self-append, literal operators and RAM-only saves.
 
+Check `live.log` for a 32-row Unicode count and stable ordering of negative decimal ties. In `write.log`, verify that the ranked count in tally survives a rejected filter. In `restart.log`, check both largest files and confirm that an oversized counted row leaves note unchanged.
+
 For [shell pipelines](BOOT.md#sort-and-limit-guest-output), check `write.log` for an empty listing, prefix ordering, prior names, reverse deduplication and the default ten rows. A missing second file or disallowed filter must produce an error before any data and leave the source intact. Check `restart.log` for the sorted last three names on a full volume and one copy of two identical 240-byte rows. In both live boots check byte ordering, literal pipes in text, previous contents and rejection of 33 inputs.
 
 For [text extraction](BOOT.md#extract-characters-and-fields), check `write.log` for Tab completion, accented text, open ranges and malformed bounds. In `restart.log` check that fields 40 and 41 span the original write and append and that positions 239 through 999 return the final two bytes. In both live boots check four-byte UTF-8 selection, adjacent delimiters, an empty field and unchanged current and previous contents.
