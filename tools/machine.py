@@ -209,14 +209,36 @@ def plan_disk(root, owner, size, fixed, allocated):
                 capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated, file_bytes=required)
 
 
+def nonzero_blocks(stream, source):
+    """Use the same logical block selection for space estimates and dynamic clones."""
+    for i, slot in enumerate(source.slots):
+        if slot < vdi.FREE-1 and source.read(stream, i) != vdi.ZERO:
+            yield i
+
+
+def disk_space(doc, stack, key, scan):
+    record = managed.lookup(doc, key)
+    path = Path(record["path"])
+    stream, source, info = open_disk(stack, path, inventory=doc["managed_disks"])
+    if info["uuid"] != key:
+        raise ValueError("disk identity changed")
+    growth = vdi.DATA + info["capacity_bytes"] - info["file_bytes"]
+    if scan:
+        count = sum(1 for _ in nonzero_blocks(stream, source))
+        info["mapped_zero_blocks"] = info["allocated_blocks"] - count
+        info["dynamic_clone_bytes"] = vdi.DATA + count * vdi.BLOCK
+    free = disk_usage(path.parent).free
+    info.update(host_allocated_bytes=managed.host_allocation(stream), host_free_bytes=free,
+                remaining_growth_bytes=growth, growth_shortfall_bytes=max(0, growth-free))
+    if scan:
+        info["clone_shortfall_bytes"] = max(0, info["dynamic_clone_bytes"]-free)
+    return info
+
+
 def clone_builder(stream, source, fixed, *, marker=None):
-    # Scan only mapped blocks. A dynamic clone can omit allocated zeroes,
-    # including blocks from a fixed source. Keep the source locked until save.
+    # Keep the source locked until save.
     size = len(source.slots)
-    mapped = range(size) if fixed else [
-        i for i, slot in enumerate(source.slots)
-        if slot < vdi.FREE-1 and source.read(stream, i) != vdi.ZERO
-    ]
+    mapped = range(size) if fixed else list(nonzero_blocks(stream, source))
 
     def read(index):
         block = source.read(stream, index)
@@ -396,6 +418,8 @@ def run(args):
         inventory = doc["managed_disks"]
         if action == "disks":
             return managed.inventory(doc)
+        if action == "disk-space":
+            return disk_space(doc, stack, args.uuid, args.scan)
         if action == "staging":
             return managed.staging(root, doc)
         if action in ("create-disk", "clone-disk", "salvage-disk"):
@@ -534,6 +558,9 @@ def parser():
     incoming.add_argument("name", help="guest profile filename")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
+    space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")
+    space.add_argument("uuid", help="disk UUID from disks")
+    space.add_argument("--scan", action="store_true", help="read mapped blocks to size a dynamic clone")
     actions.add_parser("staging", help="list unregistered staging folders without opening VDI contents")
     salvage = actions.add_parser("salvage-disk", help="review a staged VDI for an independent detached copy")
     salvage.add_argument("folder", help="folder name from staging")

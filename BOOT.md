@@ -335,6 +335,22 @@ Use `configure NAME --disk-id DISK_UUID` to attach a disk to an existing stopped
 
 Each pass holds the registry lock and opens the VDI exclusively. It rejects references, hard links, an occupied journal and unexpected file identity, format, UUID or capacity. It hashes the entire host file and binds the preview to its contents, path, identity and modification time. This takes time proportional to the file size. The token is a confirmation aid for the current user. The Windows implementation marks the checked file handle for deletion before closing it. There is no fallback that unlinks by filename. Other platforms refuse deletion. Independent review, external hypervisor integration and power-loss qualification remain open.
 
+### Managed disk space
+
+Use a UUID from `disks` to inspect a stopped managed disk. The default report reads the disk metadata and checks the registered identity. Installer targets also require a sector-zero check. Add `--scan` to estimate a new dynamic clone while keeping the source.
+
+~~~powershell
+python tools/machine.py disks
+python tools/machine.py disk-space DISK_UUID
+python tools/machine.py disk-space DISK_UUID --scan
+~~~
+
+- `capacity_bytes` is guest capacity. `file_bytes` is the current VDI length, including the 2 MiB header and map. `host_allocated_bytes` reports space allocated to the locked file using [FileStandardInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_standard_info) on Windows or 512-byte allocation units from st_blocks where available. Unknown allocation appears as null. Shared or compressed storage can affect how much space deletion frees.
+- `remaining_growth_bytes` is the additional VDI length if all unmapped blocks become allocated. Fixed images have zero remaining growth. `growth_shortfall_bytes` reports how much that increase exceeds `host_free_bytes` at inspection time.
+- A scan reads each mapped block and counts all-zero blocks in `mapped_zero_blocks`. `dynamic_clone_bytes` includes metadata and one MiB per nonzero block. `clone_shortfall_bytes` compares that full copy size with free space on the registry volume. No source blocks are released.
+
+A scan can hold the registry and file locks for a long time on a large fixed disk. Both shortfalls are estimates based on file lengths. Leave room for filesystem overhead, other writes and registry updates. Inspection reserves no space. Resolve pending writes before scanning.
+
 ### Recover an interrupted managed disk write
 
 Run `python tools/machine.py disks` with external VMs stopped. A valid pending write from the [offline disk editor](#offline-disk-editor) appears as `recovery_required` with its sector number. The allocated block count describes the last committed map and the file length includes any partial allocation. Normal profile checks and cloning remain blocked. An invalid journal or unexpected disk identity reports `unavailable`. Preserve that disk for inspection.

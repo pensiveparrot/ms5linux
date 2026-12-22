@@ -117,8 +117,10 @@ def run():
         manager("firmware", "Guest", *variable, "--set", first.decode())
         boot("Guest", fixed, "machine-write", first)
         saved = digest(Path(fixed["path"]))
+        estimate = manager("disk-space", fixed["uuid"], "--scan")
         dynamic = manager("clone-disk", "--disk-id", fixed["uuid"], "--format", "dynamic")
         if (dynamic["uuid"] == fixed["uuid"] or dynamic["format"] != "dynamic"
+                or estimate["dynamic_clone_bytes"] != dynamic["file_bytes"]
                 or dynamic["file_bytes"] >= fixed["file_bytes"]):
             raise RuntimeError("expected an independent compact dynamic disk")
         manager("create", "Copy", "--disk-id", dynamic["uuid"], "--ram-mib", "1024")
@@ -132,6 +134,7 @@ def run():
         path = Path(dynamic["path"])
         if vdi.read_sector(path, sector) != bytes(512):
             raise RuntimeError("expected an unused test sector")
+        before = manager("disk-space", dynamic["uuid"])
         interrupt_write(path, 2, sector)
         action = ("recover-disk", dynamic["uuid"])
         review = manager(*action)
@@ -140,6 +143,11 @@ def run():
         recovered = manager(*action, "--confirm", review["confirmation"])
         if not recovered["recovered"]:
             raise RuntimeError("clone recovery failed")
+        after = manager("disk-space", dynamic["uuid"])
+        if (after["file_bytes"] != before["file_bytes"] + vdi.BLOCK
+                or before["remaining_growth_bytes"] != after["remaining_growth_bytes"] + vdi.BLOCK):
+            raise RuntimeError("replayed allocation did not consume one block")
+        print("PASS dynamic clone estimate and managed VDI growth")
         boot("Copy", dynamic, "clone-restart", second)
         if vdi.read_sector(path, sector) != b"M"*512:
             raise RuntimeError("replayed sector did not survive cold boot")

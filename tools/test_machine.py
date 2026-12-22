@@ -169,6 +169,62 @@ class Profiles(unittest.TestCase):
         profile = self.call("create", "New", "--disk-id", copy["uuid"])
         self.assertEqual(profile["disk"], copy)
 
+    def test_disk_space_growth_and_clone_estimate(self):
+        for kind in ("fixed", "dynamic"):
+            with self.subTest(kind=kind):
+                disk = self.call("create-disk", "--size-mib", 4, "--format", kind)
+                path = Path(disk["path"])
+                action = ("disk-space", disk["uuid"])
+                # Map the last logical block first and leave a mapped zero block.
+                vdi.write_sector(path, 8191, b"z"*512)
+                vdi.write_sector(path, 2048, bytes(512))
+                before = path.read_bytes()
+                with patch("vdi.Image.read", side_effect=AssertionError("unexpected block scan")):
+                    summary = self.call(*action)
+                self.assertNotIn("dynamic_clone_bytes", summary)
+                self.assertEqual(summary["file_bytes"], len(before))
+                self.assertEqual(summary["capacity_bytes"], 4*vdi.BLOCK)
+                self.assertEqual(summary["remaining_growth_bytes"], 0 if kind == "fixed" else 2*vdi.BLOCK)
+                self.assertEqual(summary["host_allocated_bytes"], self.call("disks")[-1]["host_allocated_bytes"])
+                if os.name == "nt" or hasattr(path.stat(), "st_blocks"):
+                    self.assertGreater(summary["host_allocated_bytes"], 0)
+                scan = self.call(*action, "--scan")
+                self.assertEqual(scan["mapped_zero_blocks"], 3 if kind == "fixed" else 1)
+                self.assertEqual(scan["dynamic_clone_bytes"], vdi.DATA + vdi.BLOCK)
+                copy = self.call("clone-disk", "--disk-id", disk["uuid"], "--format", "dynamic")
+                self.assertEqual(Path(copy["path"]).stat().st_size, scan["dynamic_clone_bytes"])
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_disk_space_shortfalls(self):
+        disk = self.call("create-disk", "--size-mib", 65536)
+        action = ("disk-space", disk["uuid"], "--scan")
+        with patch("machine.disk_usage") as usage, patch("managed.host_allocation", return_value=None):
+            usage.return_value.free = vdi.DATA - 1
+            info = self.call(*action)
+            self.assertIsNone(info["host_allocated_bytes"])
+            self.assertEqual(info["growth_shortfall_bytes"], disk["capacity_bytes"] - vdi.DATA + 1)
+            self.assertEqual(info["clone_shortfall_bytes"], 1)
+            usage.return_value.free = disk["capacity_bytes"]
+            info = self.call(*action)
+            self.assertEqual(info["growth_shortfall_bytes"], 0)
+            self.assertEqual(info["clone_shortfall_bytes"], 0)
+
+    def test_disk_space_rejects_unsafe_sources(self):
+        disk = self.call("create-disk", "--size-mib", 3)
+        path = Path(disk["path"])
+        action = ("disk-space", disk["uuid"], "--scan")
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*action)
+        interrupt_write(path, 1)
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call(*action)
+        self.assertEqual(path.read_bytes(), before)
+        path.rename(self.base/"other.vdi")
+        vdi.create(path, 3)
+        with self.assertRaises(ValueError):
+            self.call(*action)
+
     def test_clone_conversion_and_independence(self):
         # Allocate the final logical block first, including an allocated
         # all-zero block and a nonzero block at both ends of the image.
