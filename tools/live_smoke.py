@@ -121,6 +121,9 @@ def exercise(conn, log, phase, token, vm):
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
     for line, expected in [
         (b"vm update session 2 1024 dynamic 4", b"error: invalid VM profile"),
+        (b"vm create Lab 1 512 live 1", b"error: invalid VM settings"),
+        (b"vm create Lab 1 512 dynamic 0", b"error: invalid VM settings"),
+        (b"vm create Lab 1 512 fixed 0", b"error: invalid VM settings"),
         (b"vm create Lab 1 512 dynamic 4", b"saved in RAM only"),
         (b"write Label ordinary", b"saved in RAM only"),
         (b"vm sh\t L\t", b"vm show Lab\r\n"),

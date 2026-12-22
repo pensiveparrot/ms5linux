@@ -103,7 +103,16 @@ def exercise(conn, log, phase, token, vm):
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
         conn.sendall(b"vm create Copy 1 1024 fixed 128\r")
         receive(b"ms5> ", b"flushed")
+        conn.sendall(b"vm create Demo 1 1024 live 0\r")
+        receive(b"ms5> ", b"flushed")
     if phase == "clone-restart":
+        conn.sendall(b"vm show Demo\r")
+        receive(b"ms5> ", b"1 1024 live 0 boot=iso UEFI AHCI network=off shares=off\r\n"
+                b"VDI estimate (MiB) virtual=0 initial=0 maximum=0")
+        conn.sendall(b"vm budget 1 1024 0 Demo\r")
+        receive(b"ms5> ", b"Valid plans=1\r\nvCPU required=1 remaining=0\r\n"
+                b"RAM MiB required=1024 remaining=0\r\nInitial VDI MiB required=0 remaining=0\r\n"
+                b"Maximum VDI MiB required=0 remaining=0")
         conn.sendall(b"vm budget 3 2048 133 Copy Lab\r")
         receive(b"ms5> ", b"Valid plans=2\r\nvCPU required=3 remaining=0\r\n"
                 b"RAM MiB required=2048 remaining=0\r\nInitial VDI MiB required=133 remaining=0\r\n"
@@ -352,6 +361,23 @@ def run():
         source_disk = Path(dynamic["path"])
         source_hash = digest(source_disk)
         optical = smoke.OUT/"ms5linux-x86_64.iso"
+        disks = manager("disks")
+        request = ("import-profile", source_disk, "Demo", "--iso", optical)
+        review = manager(*request)
+        imported = manager(*request, "--confirm", review["confirmation"])
+        profile = manager("check", "Demo")["machine"]
+        if (profile != imported or profile["disk"] is not None or profile["boot_order"] != ["iso"]
+                or profile["iso"] != review["machine"]["iso"] or not profile["iso"]["read_only"]
+                or manager("disks") != disks):
+            raise RuntimeError("unexpected diskless import")
+        try:
+            smoke.boot(None, "import-diskless", uuid4().hex.encode(), live, optical=optical,
+                       ram_mib=profile["ram_mib"], cpus=profile["cpus"])
+        finally:
+            smoke.vbox("closemedium", "dvd", optical, check=False)
+        if manager("check", "Demo")["machine"] != profile or digest(source_disk) != source_hash:
+            raise RuntimeError("diskless boot changed the profile or source")
+        print("PASS imported diskless ISO boot")
         request = ("import-profile", source_disk, "Copy", "--host-name", "Live",
                    "--iso", optical, "--boot-first", "iso")
         review = manager(*request)

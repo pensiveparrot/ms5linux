@@ -558,6 +558,17 @@ A zero shortfall does not guarantee that all imports will succeed. Review indivi
 
 ### Guest VM plans
 
+For a diskless session, save `vm create Demo 1 1024 live 0` on a writable guest volume. Shut down and review the import on the host.
+
+~~~powershell
+python tools/machine.py import-profile build/working.vdi Demo --iso build/ms5linux-x86_64.iso
+~~~
+
+Repeat with `--confirm TOKEN` using the reviewed token. To create the equivalent profile directly, use `python tools/machine.py create Demo --cpus 1 --ram-mib 1024 --diskless --iso build/ms5linux-x86_64.iso`. Choose one route per name.
+
+The zero is required. CPU and RAM count toward budgets, while all three VDI estimates are zero. The host supplies the ISO and checks its digest. No disk is created or attached. The ms5linux live ISO discards RAM files on shutdown. An external hypervisor is still required.
+
+
 Boot a disposable writable copy of the developer VDI, here called build/working.vdi. At the ms5linux prompt try the following commands.
 
 ```text

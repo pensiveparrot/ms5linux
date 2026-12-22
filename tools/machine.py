@@ -391,11 +391,12 @@ def preset_disk(args, item, stack, inventory):
 
 def decode_plan(raw):
     match = re.fullmatch(rb"MS5VM001 ([1-9][0-9]{0,2}) ([1-9][0-9]{0,6}) "
-                         rb"(dynamic|fixed|install) ([1-9][0-9]{0,5})", raw)
+                         rb"(dynamic|fixed|install|live) (0|[1-9][0-9]{0,5})", raw)
     if not match:
         raise ValueError("invalid MS5VM001 profile")
     cpu, ram, mode, size = int(match[1]), int(match[2]), match[3], int(match[4])
     if (cpu > 256 or not 512 <= ram <= 1048576 or size > vdi.MAX_BLOCKS
+            or (mode == b"live") != (size == 0)
             or mode == b"install" and size != 65536):
         raise ValueError("invalid guest VM settings")
     return cpu, ram, mode, size
@@ -490,12 +491,15 @@ def guest_plans(root, machines, report, files, selection=()):
         if mode == b"install":
             issues.extend(installer_errors)
         allocated = size if mode == b"fixed" else int(mode == b"install")
-        initial = vdi.DATA + allocated*vdi.BLOCK
+        header = 0 if mode == b"live" else vdi.DATA
+        initial = header + allocated*vdi.BLOCK
+        if mode == b"live":
+            issues.append("select a read-only ISO with --iso before importing")
         if initial > free:
             issues.append(f"free at least {initial // vdi.BLOCK} MiB for this disk")
         plans.append(dict(name=name, cpus=cpu, ram_mib=ram, mode=mode.decode("ascii"),
                           capacity_bytes=size*vdi.BLOCK, initial_bytes=initial,
-                          maximum_bytes=vdi.DATA + size*vdi.BLOCK, issues=issues))
+                          maximum_bytes=header + size*vdi.BLOCK, issues=issues))
     missing = selected.difference(p["name"] for p in plans)
     if missing:
         raise ValueError(f"absent VM plan: {min(missing)}")
@@ -527,6 +531,8 @@ def guest_profile(args, report, files):
         raise ValueError("installer plans select the built installer ISO and boot it first")
     create.iso, create.boot_first = args.iso, args.boot_first
     create.boot_next = args.boot_next
+    if mode == b"live" and args.disk_id is not None:
+        raise ValueError("live plans cannot attach a disk")
     if args.disk_id is not None:
         if mode == b"install":
             raise ValueError("installer plans require a fresh target")
@@ -535,6 +541,8 @@ def guest_profile(args, report, files):
         create.disk_id = args.disk_id
     if mode == b"install":
         create.install_ms5 = True
+    elif mode == b"live":
+        create.diskless = True
     elif mode == b"fixed":
         create.fixed_mib = size
     else:
@@ -641,7 +649,9 @@ def run(args):
                     raise ValueError("cannot reuse a prepared installer target")
                 stream.seek(0)
                 reuse = dict(disk=disk, sha256=file_digest(stream, "sha256").hexdigest())
-        new_disk = creating and not attachment
+        if creating and args.diskless and not item["iso"]:
+            raise ValueError("diskless profiles require --iso")
+        new_disk = creating and not attachment and not args.diskless
         builder = None
         source_report = None
         if new_disk:
@@ -720,7 +730,7 @@ def parser():
     incoming.add_argument("name", help="guest profile filename")
     incoming.add_argument("--host-name", help="choose a different name for the new host profile")
     incoming.add_argument("--disk-id", help="reuse a matching detached fixed or dynamic VDI by UUID")
-    incoming.add_argument("--iso", type=Path, help="attach a host-selected read-only ISO to a fixed or dynamic plan")
+    incoming.add_argument("--iso", type=Path, help="select a read-only ISO for a live, fixed or dynamic plan")
     incoming.add_argument("--boot-first", choices=("disk", "iso"), help="prefer this attached medium")
     incoming.add_argument("--boot-next", choices=("disk", "iso"), help="prefer this medium for one handoff")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
@@ -748,7 +758,7 @@ def parser():
     recover = actions.add_parser("recover-disk", help="review a managed disk's interrupted sector write")
     recover.add_argument("uuid", help="disk UUID from disks")
     recover.add_argument("--confirm", help="replay the write using the exact preview token")
-    descriptions = dict(create="prepare a stopped machine with a new or existing disk",
+    descriptions = dict(create="prepare a stopped machine with a disk or ISO only",
                         configure="change resources, attachments and boot order",
                         show="show saved settings without accessing the media",
                         check="verify available RAM and current media",
@@ -770,6 +780,7 @@ def parser():
         optical.add_argument("--iso", type=Path, help="attach read-only ISO 9660 media")
         if action == "create":
             sub.add_argument("--boot-next", choices=("disk", "iso"), help="prefer this medium for one handoff")
+            disk.add_argument("--diskless", action="store_true", help="boot only from --iso without a VDI")
             disk.add_argument("--install-ms5", action="store_true",
                               help="prepare a 64 GiB target and attach the built installer ISO")
             disk.add_argument("--resume-from", nargs=2, metavar=("VDI", "TARGET_ID"),

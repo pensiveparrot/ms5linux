@@ -177,6 +177,50 @@ class Profiles(unittest.TestCase):
         self.assertEqual(result["totals"]["initial_shortfall_bytes"], 10*vdi.BLOCK)
         self.assertEqual((self.root/"machines.json").read_bytes(), before)
 
+    def test_diskless_creation(self):
+        args = ("create", "Demo", "--diskless")
+        with self.assertRaisesRegex(ValueError, "require --iso"):
+            self.call(*args)
+        with self.assertRaisesRegex(ValueError, "attach"):
+            self.call(*args, "--iso", self.iso, "--boot-first", "disk")
+        profile = self.call(*args, "--iso", self.iso, "--boot-next", "iso")
+        self.assertIsNone(profile["disk"])
+        self.assertEqual(profile["boot_order"], ["iso"])
+        self.assertEqual(self.call("check-group", "Demo")["volumes"], [])
+        self.assertFalse(list(self.root.rglob("*.vdi")))
+        self.assertIsNotNone(self.call("configure", "Demo", "--disk", self.disk)["disk"])
+
+    def test_live_import(self):
+        source = self.guest(b"MS5VM001 1 1024 live 0", (b"Other", b"MS5VM001 1 512 fixed 3"))
+        plans = self.call("guest-plans", source)
+        self.assertEqual(plans["totals"]["initial_bytes"], 5*vdi.BLOCK)
+        self.assertEqual(plans["totals"]["maximum_bytes"], 5*vdi.BLOCK)
+        plan, = self.call("guest-plans", source, "--select", "Lab")["plans"]
+        self.assertEqual(plan["capacity_bytes"], 0)
+        self.assertIn("--iso", plan["issues"][0])
+        args = ("import-profile", source, "Lab")
+        with self.assertRaisesRegex(ValueError, "require --iso"):
+            self.call(*args)
+        args += ("--iso", self.iso)
+        with self.assertRaisesRegex(ValueError, "cannot attach"):
+            self.call(*args, "--disk-id", "unused")
+        with self.assertRaisesRegex(ValueError, "attach"):
+            self.call(*args, "--boot-next", "disk")
+        review = self.call(*args)
+        self.iso.write_bytes(b"x" + self.iso.read_bytes()[1:])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call(*args, "--confirm", review["confirmation"])
+        self.assertFalse(self.call("list"))
+        profile = self.call(*args, "--confirm", self.call(*args)["confirmation"])
+        self.assertIsNone(profile["disk"])
+        self.assertTrue(profile["iso"]["read_only"])
+        self.assertFalse(list(self.root.rglob("*.vdi")))
+
+    def test_live_size(self):
+        for value in (b"live 1", b"live 00", b"fixed 0", b"dynamic 0", b"install 0"):
+            with self.assertRaises(ValueError):
+                machine.decode_plan(b"MS5VM001 1 512 " + value)
+
     def test_guest_blank_disks(self):
         for mode in ("fixed", "dynamic"):
             source = self.guest(f"MS5VM001 3 1024 {mode} 4".encode())

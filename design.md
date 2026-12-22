@@ -70,6 +70,8 @@ Live and recovery shells start with history disabled, even if the recovery loade
 
 ### Offline VM resource comparison
 
+A diskless plan uses the exact mode and size pair `live 0` in MS5VM001. The guest stores no media path. Import requires a host-selected read-only ISO and binds its identity to confirmation. Creation skips VDI publication. A later explicit configuration can attach a disk.
+
 The guest planner decodes each saved plan once per aggregate query. The same accumulator supplies VDI estimates for individual plans, `vm space` and `vm budget`. Each plan adds its requested CPU and RAM plus the initial and maximum file lengths for a new VDI. The limits are independent and supplied by the user. No values are persisted or reserved.
 
 For N slots and at most L bytes per record, aggregate decoding takes O(NL) time and constant auxiliary space. For K selected names the guest scans up to N filenames of at most 16 bytes per name and decodes K records in O(K(N + L)) time. A 32-entry slot map rejects duplicates before reporting totals. With 32 slots the upper bounds are 8,192 vCPUs, 33,554,432 MiB RAM and 8,388,672 MiB of VDI files including headers and maps. All totals fit in unsigned 32-bit counters. The comparison subtracts the smaller value from the larger so a shortfall cannot wrap around.

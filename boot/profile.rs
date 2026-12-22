@@ -25,7 +25,7 @@ struct Plan<'a> {
     ram: u32,
     capacity: u32,
     allocated: u32,
-    installer: bool,
+    boot: &'static [u8],
 }
 
 fn settings(data: &[u8]) -> Option<Plan<'_>> {
@@ -33,13 +33,14 @@ fn settings(data: &[u8]) -> Option<Plan<'_>> {
     let cpus = number(words.next()?, 1, 256)?;
     let ram = number(words.next()?, 512, 1048576)?;
     let kind = words.next()?;
-    let size = number(words.next()?, 1, 262144)?;
+    let size = number(words.next()?, 0, 262144)?;
     if words.next().is_some() {
         return None;
     }
     let allocated = match kind {
-        b"dynamic" => 0,
-        b"fixed" => size,
+        b"live" if size == 0 => 0,
+        b"dynamic" if size > 0 => 0,
+        b"fixed" if size > 0 => size,
         b"install" if size == 65536 => 1, // Preparation marker in block zero.
         _ => return None,
     };
@@ -49,7 +50,11 @@ fn settings(data: &[u8]) -> Option<Plan<'_>> {
         ram,
         capacity: size,
         allocated,
-        installer: kind == b"install",
+        boot: match kind {
+            b"live" => b"iso",
+            b"install" => b"iso,disk",
+            _ => b"disk",
+        },
     })
 }
 
@@ -77,6 +82,9 @@ impl Resources {
         self.count = self.count.saturating_add(1);
         self.cpus = self.cpus.saturating_add(plan.cpus);
         self.ram = self.ram.saturating_add(plan.ram);
+        if plan.capacity == 0 {
+            return; // A live ISO needs no VDI header or map.
+        }
         self.capacity = self.capacity.saturating_add(plan.capacity);
         self.initial = self
             .initial
@@ -124,11 +132,8 @@ fn display(name: &[u8], plan: &Plan) {
     print(name);
     print(b" [vCPU RAM-MiB mode disk-MiB] ");
     print(plan.data);
-    print(if plan.installer {
-        b" boot=iso,disk"
-    } else {
-        b" boot=disk"
-    });
+    print(b" boot=");
+    print(plan.boot);
     print(b" UEFI AHCI network=off shares=off\r\n");
     let mut resources = Resources::default();
     resources.add(plan);
@@ -208,7 +213,7 @@ impl Root {
         let data = parts.next();
         if !valid_name(name) {
             print(BUDGET_USAGE);
-            return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
+            return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
             (Some(b"show"), None) => {
