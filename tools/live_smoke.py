@@ -37,6 +37,8 @@ def exercise(conn, log, phase, token, vm):
     receive(prompt, b"usage: vm caps")
     conn.sendall(b"df\r")
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
+    conn.sendall(b"recover\r")
+    receive(prompt, b"error: no previous snapshot")
     conn.sendall(b"deleted\r")
     receive(prompt, b"No previous snapshot.")
     conn.sendall(b"files\r")
@@ -215,6 +217,17 @@ def exercise(conn, log, phase, token, vm):
         (b"rm memoir", b"saved in RAM only"),
         (b"write scratch temporary", b"saved in RAM only"),
         (b"deleted", b"No missing files in the previous snapshot."),
+        (b"mv scratch renamed", b"saved in RAM only"),
+        (b"recover confirm", b"error: preview with recover first"),
+        (b"rec\t", b"Restore scratch\r\nMissing files=1"),
+        (b"ls", b"\r\nrenamed\r\n"),
+        (b"recover confirm", b"error: preview with recover first"),
+        (b"recover", b"Restore scratch"),
+        (b"recover confirm", b"saved in RAM only"),
+        (b"cat renamed scratch", b"temporary\r\ntemporary\r\n"),
+        (b"previous", b"\r\nrenamed\r\n"),
+        (b"recover", b"No missing files in the previous snapshot."),
+        (b"rm renamed", b"saved in RAM only"),
         (b"rm scratch", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),
@@ -757,6 +770,9 @@ def exercise(conn, log, phase, token, vm):
         (b"df", b"slots used=32 free=0"),
         (b"cat keepfile", b"\r\nuntouched\r\n"),
         (b"mv keepfile snap.24", b"saved in RAM only"),
+        (b"recover", b"error: not enough free slots to recover all files"),
+        (b"recover confirm", b"error: preview with recover first"),
+        (b"previous keepfile", b"\r\nuntouched\r\n"),
         (b"vm media archives", b"snap MiB=8 nonzero=8 files=24\r\nArchives valid=1 invalid=0"),
         (b"vm media archives previous extra", b"usage: vm media"),
         (b"vm media remove snap confirm", b"error: preview removal of this archive first"),
@@ -773,6 +789,14 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media archives previous", b"snap MiB=8 nonzero=8 files=24"),
         (b"cat snap.24", b"\r\nuntouched\r\n"),
         (b"vm media compare 17 18", b"Different sectors=0"),
+        (b"recover", b"Restore snap.23\r\nMissing files=24"),
+        (b"recover confirm", b"saved in RAM only"),
+        (b"df", b"slots used=32 free=0"),
+        (b"cat snap.24", b"\r\nuntouched\r\n"),
+        (b"vm media archives", b"snap MiB=8 nonzero=8 files=24\r\nArchives valid=1 invalid=0"),
+        (b"vm media archives previous", b"Archives valid=0 invalid=0"),
+        (b"vm media remove snap", b"Remove archive files=24"),
+        (b"vm media remove snap confirm", b"saved in RAM only"),
         (b"vm media save 17 snap", b"saved in RAM only"),
         (b"rm snap.24", b"saved in RAM only"),
         (b"vm media discard 19 confirm", b"Detached RAM disk discarded"),

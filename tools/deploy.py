@@ -127,6 +127,10 @@ Press Enter to open a draft and Enter again to save. Esc cancels.
 Only the previous snapshot is available. Another filesystem change
 replaces it, so recover before making further changes.
 
+For bulk recovery, run recover to preview missing names, then run
+recover confirm as the next filesystem command. Existing files keep
+their current text. Use this before restoring any individual file.
+
 Expect 42 from calc. The VM tools manage offline plans and RAM disks.
 They cannot start a nested OS yet.
 

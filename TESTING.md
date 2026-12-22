@@ -6,6 +6,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 Run `python tools/live_smoke.py` to check the startup menu, Tab completion of `menu` and all ten numeric commands with and without a control disk. In the packaged VM press F5, Right and Enter and check for `42`. Press F5, End and Esc and verify the preview disappears without changing the display. Type `pw`, press F5, then type `d` and Enter to verify the draft survives. Use `shutdown` to exit.
 
+For bulk recovery, run `write ticket train`, `mv ticket trip` and `recover`. Expect `Restore ticket`. Run `recover confirm` and check `cat ticket trip` prints `train` twice. The previous snapshot should list only `trip` on an otherwise empty volume.
+
 For recovery, run `write draft hello`, `rm draft` and `deleted`. Press Enter, change the draft and press Esc. Verify `cat draft` reports an absent file. Run `deleted` again and press Enter twice. Verify `cat draft` prints `hello` and `deleted` shows no missing files.
 
 For the local browser, create `write zebra last` and `write apple first` in an empty live VM. Press F6. Verify that `apple` appears first, press Down to preview `zebra`, then Enter to edit it. Save a change and check `previous zebra` returns `last`. Reopen the browser and press Esc to return to the prompt.

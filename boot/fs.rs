@@ -339,6 +339,7 @@ enum Review {
     CompactArchive([u8; 16]),
     SectorEdit(u32, u32, usize, [u8; 16]),
     Rollback,
+    Recover,
     #[cfg(not(live))]
     Repair,
 }
@@ -384,7 +385,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu files deleted clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu files deleted recover clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -679,6 +680,64 @@ impl Root {
         }
     }
 
+    // Merge missing names into the current table in one snapshot commit.
+    fn recover(&mut self, line: &[u8], reviewed: Option<Review>) {
+        if !self.has_previous {
+            return print(b"error: no previous snapshot\r\n");
+        }
+        let confirm = match line {
+            b"recover" => false,
+            b"recover confirm" if reviewed == Some(Review::Recover) => true,
+            b"recover confirm" => return print(b"error: preview with recover first\r\n"),
+            _ => return print(b"usage: recover [confirm]\r\n"),
+        };
+        let mut missing = 0usize;
+        for file in &self.previous.files {
+            let name = unpack(&file.name);
+            if !name.is_empty() && self.read(name).is_none() {
+                missing = missing.saturating_add(1);
+                if !confirm {
+                    print(b"Restore ");
+                    print(name);
+                    print(b"\r\n");
+                }
+            }
+        }
+        if missing == 0 {
+            return print(b"No missing files in the previous snapshot.\r\n");
+        }
+        // Plan the overlay before touching either snapshot. Reserve a distinct
+        // empty slot for every current-only name, even after a rename.
+        let mut overlay = [None; 32];
+        for file in self.current.files.iter().filter(|f| f.name[0] != 0) {
+            let old = &self.previous.files;
+            let slot = old.iter().position(|f| f.name == file.name).or_else(|| {
+                old.iter().zip(&overlay).position(|(f, entry)| f.name[0] == 0 && entry.is_none())
+            });
+            let Some(dest) = slot.and_then(|i| overlay.get_mut(i)) else {
+                return print(b"error: not enough free slots to recover all files\r\n");
+            };
+            *dest = Some(file);
+        }
+        if !confirm {
+            print(b"Missing files=");
+            decimal(missing as u32);
+            print(b". Keep current files and restore all missing names with recover confirm\r\n");
+            self.review = Some(Review::Recover);
+            return;
+        }
+
+        // Unassigned entries already contain the missing files.
+        for (dest, source) in self.previous.files.iter_mut().zip(overlay.iter()) {
+            if let Some(file) = source {
+                dest.name.copy_from_slice(&file.name);
+                dest.text.copy_from_slice(&file.text);
+            }
+        }
+        core::mem::swap(&mut self.current, &mut self.previous);
+        self.publish();
+    }
+
     fn rollback(&mut self, line: &[u8], reviewed: Option<Review>) {
         if !self.has_previous {
             return print(b"error: no previous snapshot\r\n");
@@ -955,6 +1014,9 @@ impl Root {
             return print(b"error: repair requires a persistent disk\r\n");
             #[cfg(not(live))]
             return self.repair(line, reviewed);
+        }
+        if line == b"recover" || line.starts_with(b"recover ") {
+            return self.recover(line, reviewed);
         }
         if line == b"rollback" || line.starts_with(b"rollback ") {
             return self.rollback(line, reviewed);

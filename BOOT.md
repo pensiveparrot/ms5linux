@@ -364,7 +364,7 @@ Press Space on a selection to read up to 240 bytes without opening the editor. U
 
 Run `deleted` to see names that existed in the previous filesystem snapshot and are absent now. This includes the original name after a rename. Use Up and Down to browse, Home and End to jump, and Esc to leave. Enter copies the selected text to an editable draft. Press Enter again to save under its original name or Esc to cancel. Saving checks for a free slot and refuses to overwrite a current file.
 
-Each filesystem commit replaces the previous snapshot. If multiple names are missing, recovering one replaces the snapshot that contained the others. Use the existing `rollback` preview before deciding whether to revert an entire change. Live history disappears at shutdown.
+Each filesystem commit replaces the previous snapshot. If multiple names are missing, recovering one replaces the snapshot that contained the others. To keep current files and restore every missing name, run `recover`. Review the names and use `recover confirm` as the next filesystem command. This saves the combined table in one generation and keeps the pre-recovery table as the previous snapshot. If the combined table exceeds 32 slots, nothing is saved. A renamed file can appear under both names after recovery. Use `rollback` to preview replacing the entire table instead. Live history disappears at shutdown.
 
 ## Edit a note
 

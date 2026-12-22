@@ -650,7 +650,7 @@ pub extern "win64" fn shell() -> ! {
             }
             b"help" => {
                 for chunk in concat!(
-                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted\r\n",
+                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
                     "Arrows Home End Del Ctrl-U clear\r\n",
                     "Tab complete. Up/Down history\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",

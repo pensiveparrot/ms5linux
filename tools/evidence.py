@@ -367,6 +367,8 @@ def package():
                 or b"LOCAL FILES     6 / 6\r\n\r\n> fox" not in log
                 or b"cat bee\r\nitem-bee!\r\n" not in log
                 or b"DELETED     1 / 1\r\n  memoir    240 bytes" not in log
+                or b"Restore snap.23\r\nMissing files=24" not in log
+                or b"error: not enough free slots to recover all files" not in log
                 or b"DELETED     24 / 24\r\n  snap.23    " not in log
                 or b"CURRENT     bee\r\n\r\n9 bytes\r\n\r\nitem-bee!" not in log
                 or b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n" not in log
