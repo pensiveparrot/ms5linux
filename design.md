@@ -34,6 +34,8 @@ The shell computes usage from the mounted MS5FS002 file table. Each occupied slo
 
 ### Local text editing
 
+The `cut` command reads the current record without allocating a new buffer or committing a snapshot. It checks decimal bounds before scanning the validated UTF-8 payload once. Character positions advance on leading bytes. Field positions advance on ASCII separators. Both modes return a contiguous slice of the original text, including separators between selected fields.
+
 The guest shell searches the current file table directly. With at most 32 names and 240 bytes of text per file, a scan avoids a persistent index and its recovery rules. Preview and replacement use the same bounded substitution routine. It scans validated UTF-8 for an exact byte sequence, copies untouched bytes verbatim and builds the result in the command's existing 240-byte buffer. Only a complete, changed replacement reaches the snapshot commit path.
 
 ### Experimental file history

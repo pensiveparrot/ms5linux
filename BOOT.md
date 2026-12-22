@@ -185,6 +185,23 @@ stat draft
 
 For example, a file containing only `café` with a precomposed é uses five bytes and has 235 bytes left. Use `vm space` for the virtual disks described by saved plans. Their plan records count as ordinary text files here.
 
+## Extract characters and fields
+
+Use `cut NAME -c RANGE` to select Unicode code points or `cut NAME -f RANGE` to select fields in a guest text file. Tab completes the filename. For example, try these commands in a live session.
+
+```text
+write fruit pear,café,,lime
+cut fruit -c 6-9
+cut fruit -f 2-4 -d ,
+cat fruit
+```
+
+The first selection prints `café`. The second prints `café,,lime`, preserving the empty third field. The file stays intact.
+
+Positions start at 1. Use a single position, an inclusive range like `2-5`, a prefix like `-5` or a suffix like `2-`. A selection past the end prints a blank line. Zero, reversed ranges and values above the unsigned 64-bit limit give a usage message.
+
+Each space separates fields by default. Use `-d` with one visible ASCII character to change the separator. Quotes have no special meaning. Character mode counts combining marks separately. This prototype reads one flat file and accepts one range per command.
+
 ## Find and replace text in the shell
 
 Use `find TEXT` to list current files whose name or contents contain the exact text. Each matching name appears once. Matching is case-sensitive and preserves the original UTF-8 encoding. Use `grep NAME TEXT` to display a matching file.

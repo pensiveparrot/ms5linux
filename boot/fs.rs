@@ -76,6 +76,67 @@ fn substitute(mut input: &[u8], expression: &[u8], output: &mut [u8]) -> Result<
     Ok(())
 }
 
+const CUT_USAGE: &[u8] = b"usage: cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n";
+
+fn position(digits: &[u8]) -> Option<usize> {
+    let mut n = 0usize;
+    for &digit in digits {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(usize::from(digit - b'0'))?;
+    }
+    (n > 0).then_some(n)
+}
+
+// Both the input and the returned slice end on UTF-8 scalar boundaries.
+fn cut<'a>(input: &'a [u8], args: &[u8]) -> Option<&'a [u8]> {
+    let (mode, rest) = args.split_first_chunk::<3>()?;
+    let mut parts = rest.splitn(2, |&b| b == b' ');
+    let mut range = parts.next()?.splitn(2, |&b| b == b'-');
+    let first = range.next()?;
+    let last = range.next();
+    let start = match (first, last) {
+        (b"", Some(end)) if !end.is_empty() => 1,
+        _ => position(first)?,
+    };
+    let end = match last {
+        None => start,
+        Some(b"") => usize::MAX,
+        Some(digits) => position(digits)?,
+    };
+    if end < start {
+        return None;
+    }
+    let delimiter = match (mode, parts.next()) {
+        (b"-c ", None) => None,
+        (b"-f ", None) => Some(b' '),
+        (b"-f ", Some([b'-', b'd', b' ', d])) if d.is_ascii_graphic() => Some(*d),
+        _ => return None,
+    };
+    let mut index = 1usize;
+    let mut from = if start == 1 { 0 } else { input.len() };
+    for i in 0..input.len() {
+        let byte = *input.get(i)?;
+        let boundary = match delimiter {
+            Some(d) => byte == d,
+            None => i != 0 && byte & 0xc0 != 0x80,
+        };
+        if !boundary {
+            continue;
+        }
+        if index == end {
+            return input.get(from..i);
+        }
+        index = index.checked_add(1)?;
+        if index == start {
+            // Skip a field separator, but retain the next scalar's first byte.
+            from = i.checked_add(usize::from(delimiter.is_some()))?;
+        }
+    }
+    input.get(from..)
+}
+
 fn valid_name(name: &[u8]) -> bool {
     (1..=16).contains(&name.len())
         && name != b"."
@@ -238,7 +299,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help clear pwd ls df du stat write cat rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help clear pwd ls df du stat write cat cut rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -267,7 +328,7 @@ impl Root {
                 shared_next(prefix, current)
             }
             (
-                b"cat" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
+                b"cat" | b"cut" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
                 | b"replace" | b"revert" | b"wc" | b"grep",
                 prefix,
                 None,
@@ -487,6 +548,9 @@ impl Root {
         let op = parts.next().unwrap_or_default();
         let name = parts.next().unwrap_or_default();
         let text = parts.next();
+        if op == b"cut" && text.is_none() {
+            return print(CUT_USAGE);
+        }
         if !valid_name(name) {
             return print(b"error: invalid name\r\n");
         }
@@ -494,6 +558,16 @@ impl Root {
         let found = source.files.iter().position(|f| unpack(&f.name) == name);
         let mut buffer = [0u8; TEXT_BYTES];
         let (target, key, value) = match (op, text) {
+            (b"cut", Some(args)) => {
+                let Some(file) = found.and_then(|i| files.get(i)) else {
+                    return print(b"error: absent\r\n");
+                };
+                let Some(selected) = cut(unpack(&file.text), args) else {
+                    return print(CUT_USAGE);
+                };
+                print(selected);
+                return print(b"\r\n");
+            }
             (b"stat" | b"du", None) => {
                 let Some(file) = found.and_then(|i| files.get(i)) else {
                     return print(b"error: absent\r\n");

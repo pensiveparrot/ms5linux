@@ -150,6 +150,10 @@ def package():
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or b"cut draft -c 3\r\n\xf0\x9f\x8c\x8d\r\n" not in log
+                or b"cut draft -f 2-4 -d ,\r\n\xf0\x9f\x8c\x8d,,z\r\n" not in log
+                or b"cut draft -f 3 -d ,\r\n\r\n" not in log
+                or b"previous draft\r\noriginal\r\n" not in log
                 or log.count(b"cat draft\r\nab\r\n") != 2
                 or b"cat draft\r\na\xc3\xa9c\r\n" not in log
                 or b"cat draft\r\naaaaaaa\r\n" not in log
@@ -289,6 +293,11 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"cut menu -c 4\r\n\xc3\xa9\r\n" not in edits
+            or b"cut menu -c 4-2\r\nusage: cut NAME" not in edits
+            or b"cut long -c 239-999\r\nc \r\n" not in restart
+            or b"cut long -f 40-41\r\na b\r\n" not in restart):
+        raise ValueError("missing guest text extraction evidence")
     if (b"find menu\r\nmenu\r\nindex\r\n" not in edits
             or b"preview menu |caf\xc3\xa9|tea room|\r\ntea room / tea room\r\n" not in edits
             or b"previous menu\r\ntea room / tea room\r\n" not in edits
