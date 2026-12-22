@@ -10,6 +10,12 @@ Proposed architecture, draft 0.3. See [requirements](requirements.md) for machin
 4. **Desktop.** The compositor and shell provide accessible input, windows, launch menu and settings. Bundled applications share first-party graphics, text, storage and media services. Network services expose local connectivity separately from Internet reachability.
 5. **Application loading.** Inspect executable headers and route ELF, PE and Mach-O programs to the appropriate runtime. Keep translation in restricted processes. A VM instead boots a complete guest kernel with its own memory and devices.
 
+### Experimental file history
+
+The persistent shell selects the newest valid MS5FS002 snapshot and exposes the other file table only when both generations validate and differ. Before each accepted edit, copy the current 32 records into the spare mount buffer. This costs 8 KiB of memory copying per edit and preserves the existing 17-sector write and two-flush protocol. Listing or reading history requires no disk I/O. Restore copies one record into a free slot through the normal commit path. A failed write halts the guest and the next mount validates both disk copies again.
+
+Live and recovery shells start with history disabled, even if the recovery loader used both mount buffers. The first RAM edit replaces every spare file record with the selected session contents. This prevents an unselected disk snapshot from appearing in shell history.
+
 ## Virtual Machine Manager
 
 ### Create and run

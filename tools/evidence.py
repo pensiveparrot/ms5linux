@@ -141,6 +141,9 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or b"previous\r\nerror: no previous snapshot" not in log
+                or b"restore draft draft\r\nsaved in RAM only" not in log
+                or b"cat draft\r\ntext\r\n" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
                 or b"vm update Lab 2 1024 fixed 8" not in log
@@ -232,6 +235,9 @@ def package():
         log = files[f"build/recovery-{phase}.log"]
         if ((b"Using backup GPT" in log) != (phase != "primary")
                 or b"cat profile\r\n" + token + b"\r\n" not in log
+                or b"previous profile\r\nerror: no previous snapshot" not in log
+                or b"previous profile\r\n" + token + b"\r\n" not in log
+                or b"cat saved\r\n" + token + b"\r\n" not in log
                 or b"calc 6 * 7\r\n42\r\n" not in log
                 or b"cat profile\r\ntemporary\r\n" not in log
                 or b"sata=00000000" not in log
@@ -245,7 +251,17 @@ def package():
         if expected not in log or b"Snapshot copied to RAM" in log:
             raise ValueError(f"missing recovery refusal: {phase}")
 
-    marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
+    edits = files["build/write.log"]
+    if (b"restore draft draft\r\nerror: exists" not in edits
+            or b"cat earlier\r\ncaf\xc3\xa9\r\n" not in edits
+            or b"restore draft draft\r\nflushed" not in edits
+            or b"restore four four\r\nflushed" not in edits
+            or "cat four\r\ncaf\u00e9 \u20ac \U0001f680\r\n".encode() not in files["build/restart.log"]
+            or b"restore note earlier\r\nerror: full" not in files["build/restart.log"]
+            or b"previous note\r\nold text\r\n" not in files["build/restart.log"]
+            or b"previous note\r\nerror: no previous snapshot" not in files["build/recover.log"]):
+        raise ValueError("missing previous snapshot or file restore evidence")
+    marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", edits)
     if not marker:
         raise ValueError("missing write marker")
     for phase in ("restart", "recover", "repaired", "reboot"):

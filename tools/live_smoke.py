@@ -26,9 +26,17 @@ def exercise(conn, log, phase, token, vm):
 
     prompt = b"ms5> "
     receive(prompt, b"MS5 LIVE root=ram")
+    conn.sendall(b"previous\r")
+    receive(prompt, b"error: no previous snapshot")
     inspect_ms5p(conn, receive, live=True)
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
+        (b"previous", b"\r\ncapture\r\n"),
+        (b"write draft text", b"saved in RAM only"),
+        (b"rm draft", b"saved in RAM only"),
+        (b"restore draft draft", b"saved in RAM only"),
+        (b"cat draft", b"\r\ntext\r\n"),
+        (b"rm draft", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),
         (b"cat session", b"\r\n" + token + b"\r\n"),

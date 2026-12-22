@@ -251,7 +251,7 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append vm apps run APP ARGS pair APP | APP ");
+                print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append previous [NAME] restore NAME DEST vm apps run APP ARGS pair APP | APP ");
                 print(b"display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n")
             }
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),

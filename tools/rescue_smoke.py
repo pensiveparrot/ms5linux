@@ -91,8 +91,12 @@ def recovery(conn, log, phase, token, vm):
     prompt = b"ms5> "
     receive(prompt, b"Snapshot copied to RAM", b"MS5 LIVE root=ram")
     for command, expected in ((b"cat profile", b"\r\n"+token+b"\r\n"),
+                              (b"previous profile", b"error: no previous snapshot"),
                               (b"calc 6 * 7", b"\r\n42\r\n"),
                               (b"write profile temporary", b"saved in RAM only"),
+                              (b"previous profile", b"\r\n"+token+b"\r\n"),
+                              (b"restore profile saved", b"saved in RAM only"),
+                              (b"cat saved", b"\r\n"+token+b"\r\n"),
                               (b"cat profile", b"\r\ntemporary\r\n"),
                               (b"irqs", b"sata=00000000")):
         conn.sendall(command+b"\r")

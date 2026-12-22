@@ -41,6 +41,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Implement full Unicode grapheme segmentation, wider script coverage and live display mode switching.
 - [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
+- [x] List, inspect and restore one file from the previous guest snapshot. Exercise UTF-8, overwrite and deletion, full storage, cold restart, damaged snapshots and RAM-only recovery isolation.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [x] Package local experimental VDIs, revision, manifests, serial logs, display captures and file hashes.

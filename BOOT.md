@@ -144,6 +144,26 @@ The verifier locks the VDI for read-only inspection and checks its layout agains
 
 A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
+## Recover a file in the shell
+
+**Stop editing as soon as you notice a mistake.** The filesystem keeps one previous snapshot for the entire volume. Every successful file change, including a VM plan edit or a restore, replaces it. A read or rejected edit preserves it. Use offline recovery on a copy of the disk if you need several older files or have no free slot.
+
+Use `previous` to list the earlier filenames and `previous NAME` to read a file. To keep both versions of an overwritten file, supply an unused destination name.
+
+~~~text
+write draft first
+write draft revised
+previous
+previous draft
+restore draft earlier
+cat earlier
+cat draft
+~~~
+
+Expect `first` in earlier and `revised` in draft. Immediately after deleting a file with `rm draft`, use `restore draft draft` to recover it under its original name. Restore requires a free slot and never replaces a current file. If all 32 slots are occupied, **do not delete a file to make room**. That would replace the snapshot you need.
+
+On a persistent disk, history survives a restart when both snapshots validate and have different generation numbers. Equal initial copies or a single valid copy give `error: no previous snapshot`. Live and recovery sessions start without history. Their first edit saves the initial RAM file list for that session only. Recovery never offers the unselected disk generation through this command. Shutdown discards all RAM edits.
+
 ## Offline file recovery
 
 Use a trusted local build to recover text files from a powered-off standalone 128 MiB developer VDI or a 64 GiB installed VDI. Keep the original and a separate backup. Close VirtualBox and other editors. Inspect first. Substitute your own paths and choose an unused output name.

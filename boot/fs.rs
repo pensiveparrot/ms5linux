@@ -18,6 +18,7 @@ pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
 const MAGIC: &[u8; 8] = b"MS5FS002";
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct File {
     name: [u8; 16],
     text: [u8; 240],
@@ -59,7 +60,6 @@ const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<I
 
 // Static mount buffers keep both images off the kernel stack.
 static mut FIRST: Image = [[0; 512]; 17];
-#[cfg(any(not(live), recovery))]
 static mut SECOND: Image = [[0; 512]; 17];
 
 impl Snapshot {
@@ -156,6 +156,8 @@ pub unsafe fn recover(
 pub struct Root {
     pub(crate) disk: Disk,
     current: &'static mut Snapshot,
+    previous: &'static mut Snapshot,
+    has_previous: bool,
     #[cfg(not(live))]
     second: bool,
 }
@@ -189,7 +191,14 @@ impl Root {
         let current = &mut *core::ptr::addr_of_mut!(FIRST).cast::<Snapshot>();
         current.magic = *MAGIC;
         current.checksum = current.crc();
-        Some(Self { disk, current })
+        // A recovery boot must never expose the unselected disk snapshot.
+        let previous = &mut *core::ptr::addr_of_mut!(SECOND).cast::<Snapshot>();
+        Some(Self {
+            disk,
+            current,
+            previous,
+            has_previous: false,
+        })
     }
 
     #[cfg(not(live))]
@@ -201,7 +210,8 @@ impl Root {
         }
         let a = &mut *left.cast::<Snapshot>();
         let b = &mut *right.cast::<Snapshot>();
-        let second = match (a.valid(), b.valid()) {
+        let valid = (a.valid(), b.valid());
+        let second = match valid {
             (false, false) => return None,
             (true, true) => {
                 if a.version() == b.version() && a.bytes() != b.bytes() {
@@ -214,9 +224,12 @@ impl Root {
                 good_b
             }
         };
+        let (current, previous) = if second { (b, a) } else { (a, b) };
         Some(Self {
             disk,
-            current: if second { b } else { a },
+            has_previous: valid == (true, true) && current.version() != previous.version(),
+            current,
+            previous,
             second,
         })
     }
@@ -225,8 +238,18 @@ impl Root {
         if line == b"vm" || line.starts_with(b"vm ") {
             return self.profile(line);
         }
-        if line == b"ls" {
-            for file in &self.current.files {
+        let history =
+            line == b"previous" || line.starts_with(b"previous ") || line.starts_with(b"restore ");
+        if history && !self.has_previous {
+            return print(b"error: no previous snapshot\r\n");
+        }
+        let source = if history {
+            &*self.previous
+        } else {
+            &*self.current
+        };
+        if line == b"ls" || line == b"previous" {
+            for file in &source.files {
                 let name = unpack(&file.name);
                 if !name.is_empty() {
                     print(name);
@@ -242,22 +265,22 @@ impl Root {
         if !valid_name(name) {
             return print(b"error: invalid name\r\n");
         }
-        let files = &mut self.current.files;
-        let found = files.iter().position(|f| unpack(&f.name) == name);
+        let files = &self.current.files;
+        let found = source.files.iter().position(|f| unpack(&f.name) == name);
         let mut buffer = [0u8; 240];
         let (target, key, value) = match (op, text) {
-            (b"cat", None) => {
-                if let Some(file) = found.and_then(|i| files.get(i)) {
+            (b"cat" | b"previous", None) => {
+                if let Some(file) = found.and_then(|i| source.files.get(i)) {
                     print(unpack(&file.text));
                     return print(b"\r\n");
                 }
                 return print(b"error: absent\r\n");
             }
-            (b"cp" | b"mv", Some(dest)) => {
+            (b"cp" | b"mv" | b"restore", Some(dest)) => {
                 if !valid_name(dest) {
                     return print(b"error: invalid name\r\n");
                 }
-                let Some(source) = found.and_then(|i| files.get(i)) else {
+                let Some(source) = found.and_then(|i| source.files.get(i)) else {
                     return print(b"error: absent\r\n");
                 };
                 if files.iter().any(|f| unpack(&f.name) == dest) {
@@ -297,8 +320,14 @@ impl Root {
     }
 
     fn commit(&mut self, target: Option<usize>, key: &[u8], value: &[u8]) {
-        let Some(file) = target.and_then(|i| self.current.files.get_mut(i)) else {
+        let Some(index) = target else {
             return print(b"error: full\r\n");
+        };
+        // Preserve the last committed state only after all edit checks passed.
+        self.previous.files.copy_from_slice(&self.current.files);
+        self.has_previous = true;
+        let Some(file) = self.current.files.get_mut(index) else {
+            return;
         };
         store(&mut file.name, key);
         store(&mut file.text, value);
