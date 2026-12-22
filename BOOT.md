@@ -43,7 +43,31 @@ The builder, migration tool, extension writer and editor share tools/vdi.py usin
 
 On Windows the editor opens an existing regular file without sharing and verifies its identity. POSIX locks are advisory. Use a stopped image on a trusted host. The editor stages output on the destination filesystem, flushes it, validates the map and compares each mapped block against the source before publishing with a no-overwrite hard link. Only the build command may replace its own generated image. Work scales with map size and allocated bytes, with one block at a time per stream. Fixed creation writes and verifies the entire capacity. Allow space for the full file.
 
-An interrupted command can leave a private .ms5-vdi- staging directory. Preserve the source and validate any published output before use. The tool has no live block writer, journal, automatic crash cleanup or guest UI. Host power-loss durability of directory changes remains unqualified.
+An interrupted command can leave a private .ms5-vdi- staging directory. Preserve the source and validate any published output before use. The tool has no automatic cleanup after process termination or guest UI. Host power-loss durability of directory changes remains unqualified.
+
+### Journaled sector writes
+
+Use a stopped, disposable image on a trusted local filesystem. Sector numbers start at zero. Each command replaces one 512-byte sector in place. Picking the wrong sector can destroy a filesystem. Keep the pristine build separate. This PowerShell example uses the empty dynamic disk created above.
+
+~~~powershell
+$payload = '4d5335' + ('00' * 509)
+python tools/vdi.py write-sector build/blank.vdi 2048 $payload
+python tools/vdi.py read-sector build/blank.vdi 2048
+python tools/vdi.py inspect build/blank.vdi
+~~~
+
+Read returns hexadecimal bytes. The first write above allocates one MiB, taking the file from two to three MiB. Other sectors in the new block read as zeros. Overwriting an allocated sector preserves its block mapping and file length. Each operation holds the exclusive file lock, scans the map and transfers at most one MiB of guest data per pass. Four host flushes per write favor recovery over throughput. This path is for offline edits. There is no running VM backend yet.
+
+The ms5linux profile reserves 1024 bytes at offset 4096 inside the unused header padding. A write flushes a checksummed MS5REDO1 record containing the sector, new bytes, prior allocation state, modification IDs and a digest of the prior metadata. It then flushes data before publishing and flushing the mapping, allocation count and modification ID. After read-back verification it clears and flushes the record. Disk identity remains stable. The checksum detects accidental damage and does not authenticate untrusted images.
+
+After an interruption, keep the disk detached from VirtualBox and other editors. Run inspect first. A valid pending record reports recovery_required and pending_sector with the pre-write allocation figures. Preserve a complete copy before recovery. Free host space first if necessary. To complete the recorded write, run the following commands.
+
+~~~powershell
+python tools/vdi.py recover build/blank.vdi
+python tools/vdi.py validate build/blank.vdi
+~~~
+
+Recovery is explicit and repeatable. A complete record can replay even if the original command never reported success. Normal reads, writes and clones reject an occupied journal. A torn record, mismatched metadata or inconsistent length can require restoration from a known-good backup. Never clear the record manually. A clean disk passes recovery without changes. Host process exit tests do not establish physical power-loss durability.
 
 ## Evidence on one Windows host
 

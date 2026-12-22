@@ -1,13 +1,18 @@
 """Host-side VDI editor regression tests. All files live in disposable folders."""
+import errno
 from hashlib import sha256
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from struct import pack_into
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from vdi import BLOCK, DATA, FREE, MAX_BLOCKS, ZERO, clone, create, locked, parse, publish
+from vdi import (BLOCK, DATA, FREE, LOG, MAX_BLOCKS, ZERO, clone, create, inspect_disk,
+                 locked, parse, publish, read_sector, recover, store, write_sector)
 
 
 class Disks(unittest.TestCase):
@@ -123,6 +128,168 @@ class Disks(unittest.TestCase):
             publish(self.target, 1, [0], competing_writer)
         self.assertEqual(self.target.read_bytes(), b"existing data")
         self.assertEqual(list(self.root.iterdir()), [self.target])
+
+    def test_sector_io(self):
+        for path, fixed in ((self.source, False), (self.target, True)):
+            image = create(path, 2, fixed)
+            for sector in (4095, 2047, 2048, 0):
+                payload = sector.to_bytes(2, "little")*256
+                self.assertEqual(read_sector(path, sector), bytes(512))
+                updated = write_sector(path, sector, payload)
+                self.assertEqual(updated.disk_id, image.disk_id)
+                self.assertEqual(read_sector(path, sector), payload)
+            self.assertEqual(path.stat().st_size, DATA + 2*BLOCK)
+            self.assertEqual(read_sector(path, 4094), bytes(512))
+            self.assertEqual(read_sector(path, 2047), bytes.fromhex("ff07")*256)
+            write_sector(path, 2048, b"W"*512)
+            self.assertEqual(path.stat().st_size, DATA + 2*BLOCK)
+            self.assertEqual(read_sector(path, 2048), b"W"*512)
+
+    def test_sector_cli(self):
+        def command(action, *args, expected=0):
+            cli = Path(__file__).with_name("vdi.py")
+            result = subprocess.run([sys.executable, cli, action, self.source, *args],
+                                    text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            return result.stdout.strip()
+
+        command("create", "2")
+        command("write-sector", "5", "ab", expected=2)
+        command("write-sector", "5", "ab"*512)
+        self.assertEqual(command("read-sector", "5"), "ab"*512)
+        self.crash(self.source, 2)
+        self.assertEqual(json.loads(command("inspect"))["pending_sector"], 2050)
+        command("validate", expected=2)
+        command("recover")
+        command("validate")
+        self.assertEqual(command("read-sector", "2050"), "4d"*512)
+        self.assertEqual(command("read-sector", "5"), "ab"*512)
+
+    def test_invalid_sector_requests(self):
+        create(self.source, 1)
+        before = self.source.read_bytes()
+        for sector, count in ((-1, 512), (2048, 512), (3, 511), (1, 513)):
+            with self.assertRaises(ValueError):
+                write_sector(self.source, sector, bytes(count))
+        os.link(self.source, self.target)
+        with locked(self.source):
+            with self.assertRaises(OSError):
+                write_sector(self.target, 0, bytes(512))
+        self.assertEqual(before, self.source.read_bytes())
+
+    def crash(self, path, stage):
+        # Terminate without closing the writer or running Python cleanup.
+        script = """
+import os, sys, vdi
+from pathlib import Path
+remaining = int(sys.argv[2])
+sync = vdi.flush
+def crash(stream):
+    global remaining
+    sync(stream)
+    remaining -= 1
+    if not remaining:
+        os._exit(31)
+vdi.flush = crash
+vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
+"""
+        result = subprocess.run([sys.executable, "-c", script, path, str(stage)],
+                                cwd=Path(__file__).parent, timeout=20)
+        self.assertEqual(result.returncode, 31)
+
+    def test_process_exit_at_each_flush(self):
+        for fixed in (False, True):
+            for stage in range(1, 5):
+                with self.subTest(fixed=fixed, stage=stage):
+                    path = self.root/f"cut-{fixed}-{stage}.vdi"
+                    create(path, 2, fixed)
+                    write_sector(path, 1, b"A"*512)
+                    self.crash(path, stage)
+                    if stage < 4:
+                        self.assertEqual(inspect_disk(path)["pending_sector"], 2050)
+                        with self.assertRaises(ValueError):
+                            clone(path, self.target)
+                        with self.assertRaises(ValueError):
+                            write_sector(path, 2, b"X"*512)
+                    else:
+                        self.assertNotIn("pending_sector", inspect_disk(path))
+                    recover(path)
+                    self.assertEqual(read_sector(path, 2050), b"M"*512)
+                    self.assertEqual(read_sector(path, 1), b"A"*512)
+                    before = path.read_bytes()
+                    recover(path)
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_short_allocation_and_second_interruption(self):
+        create(self.source, 2)
+        self.crash(self.source, 1)
+        with self.source.open("ab") as stream:
+            stream.write(b"!"*8192)
+        with patch("vdi.os.fsync", side_effect=OSError("storage full")):
+            with self.assertRaises(OSError):
+                recover(self.source)
+        self.assertTrue(inspect_disk(self.source)["recovery_required"])
+        recover(self.source)
+        self.assertEqual(read_sector(self.source, 2048), bytes(512))
+        self.assertEqual(read_sector(self.source, 2050), b"M"*512)
+
+    def test_storage_full_during_allocation(self):
+        create(self.source, 2)
+        write_sector(self.source, 0, b"A"*512)
+
+        def short_write(stream, offset, data):
+            if offset == DATA + BLOCK:
+                store(stream, offset, data[:1024])
+                raise OSError(errno.ENOSPC, "storage full")
+            store(stream, offset, data)
+
+        with patch("vdi.store", side_effect=short_write):
+            with self.assertRaises(OSError) as failed:
+                write_sector(self.source, 4095, b"B"*512)
+        self.assertEqual(failed.exception.errno, errno.ENOSPC)
+        info = inspect_disk(self.source)
+        self.assertEqual(info["allocated_blocks"], 1)
+        self.assertEqual(info["pending_sector"], 4095)
+        with self.source.open("rb") as raw:
+            raw.seek(BLOCK + 4)
+            self.assertEqual(raw.read(4), b"\xff"*4)
+        recover(self.source)
+        self.assertEqual(read_sector(self.source, 0), b"A"*512)
+        self.assertEqual(read_sector(self.source, 4095), b"B"*512)
+
+    def test_explicit_zero_and_reordered_blocks(self):
+        publish(self.source, 3, [0, 1], lambda i: bytes([i+1])*BLOCK)
+        with self.source.open("r+b") as raw:
+            raw.seek(BLOCK)
+            raw.write(bytes.fromhex("01000000 00000000 feffffff"))
+        write_sector(self.source, 4096, b"C"*512)
+        write_sector(self.source, 0, b"D"*512)
+        self.assertEqual(read_sector(self.source, 0), b"D"*512)
+        self.assertEqual(read_sector(self.source, 1), bytes([2])*512)
+        self.assertEqual(read_sector(self.source, 2048), bytes([1])*512)
+        self.assertEqual(read_sector(self.source, 4096), b"C"*512)
+        self.assertEqual(read_sector(self.source, 4097), bytes(512))
+
+    def test_interrupted_mapping(self):
+        create(self.source, 2)
+        self.crash(self.source, 2)
+        with self.source.open("r+b") as stream:
+            stream.seek(BLOCK+4)
+            stream.write(bytes(4))
+        recover(self.source)
+        self.assertEqual(read_sector(self.source, 2050), b"M"*512)
+
+    def test_corrupt_or_foreign_journal(self):
+        create(self.source, 2)
+        self.crash(self.source, 1)
+        original = self.source.read_bytes()
+        for offset in (LOG, LOG+128, LOG+1023, 392, 408, BLOCK, 388):
+            damaged = bytearray(original)
+            damaged[offset] ^= 4
+            self.source.write_bytes(damaged)
+            with self.assertRaises(ValueError):
+                recover(self.source)
+            self.assertEqual(self.source.read_bytes(), damaged)
 
     def test_interruption(self):
         create(self.source, 2)

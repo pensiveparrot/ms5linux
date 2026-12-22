@@ -2,11 +2,12 @@
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import stat
-from struct import pack_into, unpack_from
+from struct import Struct, pack, pack_into, unpack_from
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
@@ -42,9 +43,162 @@ class Image:
         return data
 
 
-def parse(stream):
+
+# One redo record in otherwise unused space between the VDI header and map.
+# The block map starts at 1 MiB in this profile. Never accept an occupied log.
+LOG = 4096
+EMPTY = bytes(1024)
+RECORD = Struct("<8sQII16s16s32s512s")
+MAGIC = b"MS5REDO1"
+
+
+def metadata(stream):
     stream.seek(0)
-    h = stream.read(512)
+    raw = bytearray(stream.read(DATA))
+    if len(raw) != DATA:
+        raise ValueError("truncated VDI metadata")
+    return raw, stream.seek(0, os.SEEK_END)
+
+
+def parse(stream):
+    return validate(*metadata(stream))
+
+
+def sector_address(image, sector):
+    if not 0 <= sector < len(image.slots)*(BLOCK//512):
+        raise ValueError("sector outside disk")
+    return divmod(sector*512, BLOCK)
+
+
+def store(stream, offset, data):
+    stream.seek(offset)
+    if stream.write(data) != len(data):
+        raise OSError("short VDI write")
+
+
+def flush(stream):
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def prepare(raw, length, sector, payload):
+    image = validate(raw, length)
+    index, _ = sector_address(image, sector)
+    if len(payload) != 512:
+        raise ValueError("expected exactly 512 bytes")
+    used, = unpack_from("<I", raw, 388)
+    body = RECORD.pack(MAGIC, sector, used, image.slots[index], raw[408:424],
+                       uuid4().bytes_le, sha256(raw).digest(), payload)
+    body = body.ljust(len(EMPTY)-32, b"\0")
+    return body + sha256(body).digest()
+
+
+def pending(raw, length):
+    """Reconstruct and validate the pre-write map without changing the file."""
+    log = raw[LOG:LOG+len(EMPTY)]
+    if log == EMPTY:
+        return None
+    if (sha256(log[:-32]).digest() != log[-32:] or log[:8] != MAGIC
+            or any(log[RECORD.size:-32])):
+        raise ValueError("damaged or unsupported journal, preserve the disk for inspection")
+    _, sector, used, previous, old_id, new_id, digest, payload = RECORD.unpack_from(log)
+    index, offset = divmod(sector*512, BLOCK)
+    if index >= MAX_BLOCKS:
+        raise ValueError("invalid journal sector")
+    allocating = previous >= FREE-1
+    slot = used if allocating else previous
+    map_offset = BLOCK + 4*index
+    original = DATA + used*BLOCK
+    # Only the transaction's own changes are eligible for replay.
+    if (not original <= length <= original + int(allocating)*BLOCK
+            or unpack_from("<I", raw, 388)[0] not in (used, used + int(allocating))
+            or unpack_from("<I", raw, map_offset)[0] not in (previous, slot)
+            or raw[408:424] not in (old_id, new_id)):
+        raise ValueError("disk conflicts with pending write")
+    raw[LOG:LOG+len(EMPTY)] = EMPTY
+    pack_into("<I", raw, 388, used)
+    pack_into("<I", raw, map_offset, previous)
+    raw[408:424] = old_id
+    if sha256(raw).digest() != digest:
+        raise ValueError("journal does not match disk metadata")
+    image = validate(raw, original)
+    sector_address(image, sector)
+    return image, sector, payload, new_id, slot, allocating
+
+
+def replay(stream):
+    raw, length = metadata(stream)
+    transaction = pending(raw, length)
+    if transaction is None:
+        return validate(raw, length)
+    image, sector, payload, new_id, slot, allocating = transaction
+    index, offset = sector_address(image, sector)
+    start = DATA + slot*BLOCK
+    if allocating:
+        block = bytearray(BLOCK)
+        block[offset:offset+512] = payload
+        store(stream, start, block)
+    else:
+        store(stream, start+offset, payload)
+    flush(stream)
+    if allocating:
+        store(stream, BLOCK + 4*index, pack("<I", slot))
+        store(stream, 388, pack("<I", slot+1))
+    store(stream, 408, new_id)
+    flush(stream)
+    # Verify the committed state before dropping the only recovery record.
+    committed, size = metadata(stream)
+    if allocating:
+        pack_into("<I", raw, BLOCK + 4*index, slot)
+        pack_into("<I", raw, 388, slot+1)
+    raw[408:424] = new_id
+    committed[LOG:LOG+len(EMPTY)] = EMPTY
+    if committed != raw:
+        raise OSError("VDI metadata verification failed")
+    result = validate(committed, size)
+    actual = result.read(stream, index)
+    if actual[offset:offset+512] != payload or (allocating and actual != block):
+        raise OSError("VDI write verification failed")
+    store(stream, LOG, EMPTY)
+    flush(stream)
+    return result
+
+
+def write_sector(path, sector, payload):
+    with locked(path, writable=True) as stream:
+        raw, length = metadata(stream)
+        record = prepare(raw, length, sector, payload)
+        store(stream, LOG, record)
+        flush(stream)
+        return replay(stream)
+
+
+def recover(path):
+    with locked(path, writable=True) as stream:
+        return replay(stream)
+
+
+def inspect_disk(path):
+    with locked(path) as stream:
+        raw, length = metadata(stream)
+        transaction = pending(raw, length)
+        if transaction is None:
+            return validate(raw, length).info()
+        image, sector = transaction[:2]
+        return dict(image.info(), pending_sector=sector, recovery_required=True)
+
+
+def read_sector(path, sector):
+    with locked(path) as stream:
+        image = parse(stream)
+        index, offset = sector_address(image, sector)
+        return image.read(stream, index)[offset:offset+512]
+
+
+def validate(raw, length):
+    if raw[LOG:LOG+len(EMPTY)] != EMPTY:
+        raise ValueError("journal occupied, inspect before recovery")
+    h = bytes(raw[:512])
     if len(h) != 512 or unpack_from("<III", h, 64) != (0xbeda107f, 0x10001, 400):
         raise ValueError("expected a VDI 1.1 header")
     kind, flags = unpack_from("<II", h, 76)
@@ -61,10 +215,9 @@ def parse(stream):
     if (not 1 <= blocks <= MAX_BLOCKS or size != BLOCK or extra or capacity != blocks*BLOCK
             or used > blocks or (kind == 2 and used != blocks)):
         raise ValueError("inconsistent capacity or block geometry")
-    if stream.seek(0, os.SEEK_END) != DATA + used*BLOCK:
+    if length != DATA + used*BLOCK:
         raise ValueError("VDI length mismatch")
-    stream.seek(BLOCK)
-    mapping = stream.read(4*blocks)
+    mapping = raw[BLOCK:BLOCK+4*blocks]
     if len(mapping) != 4*blocks:
         raise ValueError("truncated block map")
     slots = unpack_from(f"<{blocks}I", mapping)
@@ -87,12 +240,13 @@ def check_path(path):
 
 
 @contextmanager
-def locked(path):
+def locked(path, *, writable=False):
     """Exclude writers through hard links as well as the supplied filename."""
     check_path(path)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("expected a regular disk file")
+    mode = os.O_RDWR if writable else os.O_RDONLY
     if os.name == "nt":
         import ctypes
         import msvcrt
@@ -100,15 +254,15 @@ def locked(path):
         create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
         create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
         create.restype = w.HANDLE
-        # GENERIC_READ, no sharing, OPEN_EXISTING, OPEN_REPARSE_POINT.
-        handle = create(str(path), 0x80000000, 0, None, 3, 0x200000, None)
+        # Deny sharing, OPEN_EXISTING, OPEN_REPARSE_POINT.
+        handle = create(str(path), 0xc0000000 if writable else 0x80000000, 0, None, 3, 0x200000, None)
         if handle == w.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
-        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        fd = msvcrt.open_osfhandle(handle, mode | os.O_BINARY)
     else:
         import fcntl
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
+        fd = os.open(path, mode | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r+b" if writable else "rb") as stream:
         if os.name != "nt":
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not os.path.samestat(before, os.fstat(fd)):
@@ -170,9 +324,13 @@ def clone(source, target, fixed=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(required=True, dest="action")
-    for name in ("create", "inspect", "validate", "clone"):
+    for name in ("create", "inspect", "validate", "clone", "read-sector", "write-sector", "recover"):
         sub = actions.add_parser(name)
         sub.add_argument("path", type=Path)
+        if name in ("read-sector", "write-sector"):
+            sub.add_argument("sector", type=int, help="zero-based logical sector")
+        if name == "write-sector":
+            sub.add_argument("hex_data", help="exactly 512 bytes in hexadecimal")
         if name == "create":
             sub.add_argument("mib", type=int)
         if name == "clone":
@@ -181,7 +339,17 @@ def main():
             sub.add_argument("--fixed", action="store_true", default=None)
     args = parser.parse_args()
     try:
-        if args.action == "create":
+        if args.action == "inspect":
+            print(json.dumps(inspect_disk(args.path), indent=2))
+            return
+        if args.action == "read-sector":
+            print(read_sector(args.path, args.sector).hex())
+            return
+        if args.action == "write-sector":
+            image = write_sector(args.path, args.sector, bytes.fromhex(args.hex_data))
+        elif args.action == "recover":
+            image = recover(args.path)
+        elif args.action == "create":
             image = create(args.path, args.mib, args.fixed)
         elif args.action == "clone":
             image = clone(args.path, args.target, args.fixed)

@@ -3,7 +3,7 @@ from pathlib import Path
 from build import ROOT_SECTORS, SNAPSHOT
 import re
 import socket
-from vdi import clone
+from vdi import clone, read_sector, write_sector
 from struct import unpack
 import subprocess
 import time
@@ -452,10 +452,21 @@ def run_copy(image, phases, token, runner=exercise):
     # Boot fixed clones for the control pair and dynamic clones for persistence.
     clone(image, disk, fixed=phases[0] == "control")
     try:
+        if phases[0] in ("write", "control"):
+            # Unpartitioned space between the app catalog and the backup GPT.
+            sector = 110 * 2048
+            marker = token.ljust(512, b"\0")
+            if read_sector(disk, sector) != bytes(512):
+                raise ValueError("expected an unused test sector")
+            write_sector(disk, sector, marker)
         for phase in phases:
             if phase in ("recover", "invalid", "bad-app", "bad-extra", "duplicate-extra"):
                 damage(disk, phase)
             boot(disk, phase, token, runner)
+        if phases[0] in ("write", "control"):
+            vbox("closemedium", "disk", disk, check=False)
+            if read_sector(disk, sector) != marker:
+                raise ValueError("host sector did not survive guest boots")
     finally:
         vbox("closemedium", "disk", disk, check=False)
         disk.unlink(missing_ok=True)
