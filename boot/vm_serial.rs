@@ -33,6 +33,7 @@ struct Cpu {
 
 enum Exit {
     Continue,
+    In(u16),
     Out(u16, u8),
     Halt,
 }
@@ -49,6 +50,7 @@ impl Cpu {
             0x90 => {}
             0xba => self.dx = u16::from_le_bytes([self.fetch(code)?, self.fetch(code)?]),
             0xb0 => self.al = self.fetch(code)?,
+            0xec => return Ok(Exit::In(self.dx)),
             0xee => return Ok(Exit::Out(self.dx, self.al)),
             0xeb => {
                 let delta = self.fetch(code)? as i8;
@@ -63,10 +65,45 @@ impl Cpu {
 
 const LIMIT: Error = b"error: VM instruction limit\r\n";
 
+const INPUT_FULL: Error = b"error: virtual COM1 input full\r\n";
+
+struct Input {
+    bytes: [u8; 64],
+    head: usize,
+    len: usize,
+}
+
+impl Input {
+    fn push(&mut self, text: &[u8]) -> Result<(), Error> {
+        if text.is_empty() || !text.iter().all(|b| (0x20..=0x7e).contains(b)) {
+            return Err(b"error: expected printable ASCII input\r\n");
+        }
+        if text.len() > self.bytes.len().saturating_sub(self.len) {
+            return Err(INPUT_FULL);
+        }
+        // Validate the complete request before appending any bytes.
+        for &byte in text {
+            let tail = self.head.wrapping_add(self.len) % self.bytes.len();
+            self.bytes[tail] = byte;
+            self.len = self.len.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        self.len = self.len.checked_sub(1)?;
+        let byte = *self.bytes.get(self.head)?;
+        self.head = self.head.wrapping_add(1) % self.bytes.len();
+        Some(byte)
+    }
+}
+
 pub struct Session {
     cpu: Cpu,
     code: [u8; 120],
     len: usize,
+    input: Input,
+    waiting: bool,
     output: [u8; 64],
     used: usize,
     remaining: u32,
@@ -83,10 +120,30 @@ impl Session {
             cpu: Cpu::default(),
             code: snapshot,
             len: code.len(),
+            input: Input {
+                bytes: [0; 64],
+                head: 0,
+                len: 0,
+            },
+            waiting: false,
             output: [0; 64],
             used: 0,
             remaining: 256,
         })
+    }
+
+    pub fn enqueue(&mut self, text: &[u8]) -> Result<(), Error> {
+        self.input.push(text)?;
+        self.waiting = false;
+        Ok(())
+    }
+
+    pub fn queued(&self) -> usize {
+        self.input.len
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 
     pub fn remaining(&self) -> u32 {
@@ -98,10 +155,24 @@ impl Session {
     pub fn advance(&mut self, steps: u32) -> Result<Option<&[u8]>, Error> {
         let code = self.code.get(..self.len).ok_or(FETCH)?;
         for _ in 0..steps {
-            self.remaining = self.remaining.checked_sub(1).ok_or(LIMIT)?;
+            let next_budget = self.remaining.checked_sub(1).ok_or(LIMIT)?;
+            let ip = self.cpu.ip;
             match self.cpu.step(code)? {
+                Exit::In(0x3f8) => {
+                    let Some(byte) = self.input.pop() else {
+                        // Retry the same IN on resume. It has not retired yet.
+                        self.cpu.ip = ip;
+                        self.waiting = true;
+                        return Ok(None);
+                    };
+                    self.cpu.al = byte;
+                }
+                Exit::In(_) => return Err(b"error: unsupported virtual port\r\n"),
                 Exit::Continue => {}
-                Exit::Halt => return self.output.get(..self.used).map(Some).ok_or(FULL),
+                Exit::Halt => {
+                    self.remaining = next_budget;
+                    return self.output.get(..self.used).map(Some).ok_or(FULL);
+                }
                 Exit::Out(0x3f8, byte @ 0x20..=0x7e) => {
                     *self.output.get_mut(self.used).ok_or(FULL)? = byte;
                     self.used = self.used.checked_add(1).ok_or(FULL)?;
@@ -109,6 +180,7 @@ impl Session {
                 Exit::Out(0x3f8, _) => return Err(b"error: nonprintable virtual COM1 byte\r\n"),
                 Exit::Out(_, _) => return Err(b"error: unsupported virtual port\r\n"),
             }
+            self.remaining = next_budget;
         }
         if self.remaining == 0 {
             return Err(LIMIT);
@@ -155,6 +227,42 @@ mod tests {
         let mut outputs = Session::new(&[0xba, 0xf8, 3, 0xb0, 65, 0xee, 0xeb, 0xfd]).unwrap();
         assert_eq!(outputs.advance(130), Ok(None));
         assert_eq!(outputs.advance(1), Err(FULL));
+    }
+
+    #[test]
+    fn reads_wait_without_spending_budget() {
+        let mut s = Session::new(&[0xba, 0xf8, 3, 0xec, 0xee, 0xec, 0xee, 0xf4]).unwrap();
+        assert_eq!(s.advance(256), Ok(None));
+        assert!(s.waiting());
+        assert_eq!(s.advance(256), Ok(None));
+        assert_eq!(s.remaining(), 255);
+        s.enqueue(b"A").unwrap();
+        assert!(!s.waiting());
+        assert_eq!(s.advance(256), Ok(None));
+        assert_eq!(s.remaining(), 253);
+        assert_eq!(s.queued(), 0);
+        s.enqueue(b"B").unwrap();
+        assert_eq!(s.advance(3), Ok(Some(&b"AB"[..])));
+        assert!(Session::new(&[0xec]).unwrap().advance(1).is_err());
+    }
+
+    #[test]
+    fn queue_wrap_and_atomic_rejection() {
+        let mut s = Session::new(&[0xf4]).unwrap();
+        s.enqueue(&[b'A'; 63]).unwrap();
+        assert_eq!(s.enqueue(b"BC"), Err(INPUT_FULL));
+        assert!(s.enqueue(b"\n").is_err());
+        assert!(s.enqueue(b"").is_err());
+        assert_eq!(s.queued(), 63);
+        assert_eq!(s.input.pop(), Some(b'A'));
+        s.enqueue(b"BC").unwrap();
+        assert_eq!(s.queued(), 64);
+        for _ in 0..62 {
+            assert_eq!(s.input.pop(), Some(b'A'));
+        }
+        assert_eq!(s.input.pop(), Some(b'B'));
+        assert_eq!(s.input.pop(), Some(b'C'));
+        assert_eq!(s.input.pop(), None);
     }
 
     #[test]

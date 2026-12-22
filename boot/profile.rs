@@ -236,6 +236,22 @@ impl Root {
                 Err(message) => print(message),
             };
         }
+        if command == Some(b"input") {
+            const USAGE: &[u8] = b"usage: vm input ID TEXT\r\n";
+            let mut args = line.splitn(4, |&b| b == b' ').skip(2);
+            let id = args.next().and_then(|s| number(s, 1, u32::MAX));
+            let (Some(id), Some(text)) = (id, args.next()) else {
+                return print(USAGE);
+            };
+            return match self.handles.input(id, text) {
+                Ok(count) => {
+                    print(b"Virtual COM1 queued=");
+                    decimal(count as u32);
+                    print(b"\r\n");
+                }
+                Err(message) => print(message),
+            };
+        }
         if command == Some(b"stop") {
             let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
                 return print(b"usage: vm stop ID\r\n");
@@ -378,6 +394,7 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
+            print(b"vm input ID TEXT\r\n");
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");

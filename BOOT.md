@@ -616,7 +616,7 @@ Expect `Software x86 HLT, virtual COM1: OK`. The ten bytes select virtual COM1, 
 
 `vm hex ID BYTE_OFFSET FILE` decodes pairs of hexadecimal digits from a guest text file. Supply 2 to 240 digits without spaces or a prefix. Decoding finishes before copying into writable pages. `vm serial ID BYTE_OFFSET BYTE_COUNT` reads 1 to 120 bytes from fully backed, read-only pages. Offsets and counts are decimal. Each new diagnostic starts with zeroed registers. A halt or interpreter error discards its state.
 
-This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `OUT DX, AL`, `NOP`, short relative `JMP` and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
+This diagnostic supports only 16-bit x86 `MOV DX, imm16`, `MOV AL, imm8`, `IN AL, DX`, `OUT DX, AL`, `NOP`, short relative `JMP` and `HLT`. Port 0x3F8 accepts up to 64 printable ASCII bytes. A clean halt within 256 instructions displays the captured text. Errors discard it. The interpreter has no access to physical ports, disks or other handles. It cannot boot an operating system.
 
 ### Pause and resume the serial diagnostic
 
@@ -634,6 +634,27 @@ The first three instructions send O into the private buffer. The diagnostic paus
 Use `vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS]` or `vm resume ID [STEPS]` with 1 to 256 steps. A pause retains the instruction pointer, registers, code snapshot, pending output and unused budget. Each handle has its own session. The total limit stays at 256 instructions across all resumes.
 
 While paused, you can inspect pages and verify memory. To start over or edit memory, use `vm stop ID` to discard the diagnostic and pending output while keeping the handle and its pages. Closing the handle or restarting the shell also discards the diagnostic. These commands control only the software interpreter.
+
+### Send input to virtual COM1
+
+Try this three-byte echo program in a fresh session. Use the ID from `vm open` if it differs from 1.
+
+```text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+write echohex baf803eceeeceeeceef4
+vm hex 1 0 echohex
+vm protect 1 0 1 ro
+vm serial 1 0 10
+vm handles
+vm input 1 A B
+vm resume 1
+vm close 1
+```
+
+Expect `serial-waiting remaining=255 queued=0` before input and `Software x86 HLT, virtual COM1: A B` after resume. Reading an empty queue pauses at the same instruction without spending another step. Each successful read consumes one byte and one step.
+
+Use `vm input ID TEXT` while waiting or paused. It appends printable ASCII to that diagnostic's 64-byte queue. Spaces after the argument separator count as input. Enter submits the shell command without sending a newline. The shell echoes the command, so use test data. Requests that exceed the available space or contain unsupported bytes leave the queue unchanged. `vm handles` shows the queued count. Use `vm resume ID` to continue. Ending the diagnostic discards unread input.
 
 ### Check virtualization features
 

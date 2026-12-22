@@ -251,6 +251,12 @@ impl Table {
         Ok(machine)
     }
 
+    pub fn input(&mut self, id: u32, text: &[u8]) -> Result<usize, &'static [u8]> {
+        let session = self.machine(id)?.paused.as_mut().ok_or(IDLE)?;
+        session.enqueue(text)?;
+        Ok(session.queued())
+    }
+
     pub fn stop(&mut self, id: u32) -> Status {
         self.machine(id)?.paused.take().ok_or(IDLE)?;
         Ok(())
@@ -272,7 +278,11 @@ impl Table {
             print(output);
             print(b"\r\n");
         } else {
-            print(b"Software serial paused, instructions remaining=");
+            print(if session.waiting() {
+                b"Waiting for virtual COM1 input, instructions remaining="
+            } else {
+                b"Software serial paused, instructions remaining="
+            });
             decimal(session.remaining());
             print(b"\r\n");
             self.machine(id)?.paused = Some(session);
@@ -375,8 +385,14 @@ impl Table {
             print(b" backed-KiB=");
             decimal(8 + 4 * m.extra.iter().flatten().count() as u32);
             if let Some(session) = &m.paused {
-                print(b" serial-paused remaining=");
+                print(if session.waiting() {
+                    b" serial-waiting remaining="
+                } else {
+                    b" serial-paused remaining="
+                });
                 decimal(session.remaining());
+                print(b" queued=");
+                decimal(session.queued() as u32);
                 print(b"\r\n");
             } else {
                 print(b" stopped\r\n");

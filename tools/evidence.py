@@ -147,6 +147,8 @@ def package():
             or b"Software serial paused, instructions remaining=253" not in reopened
             or b"Software serial paused, instructions remaining=255" not in reopened
             or b"Software x86 HLT, virtual COM1: OK\r\n" not in reopened
+            or not (0 < reopened.find(b"Software x86 HLT, virtual COM1: XY\r\n")
+                    < reopened.find(b"Software x86 HLT, virtual COM1: AB\r\n"))
             or b"error: VM bytes differ" not in loaded
             or reopened.count(b"generation=6 slots used=3") != 2
             or not (0 < reopened.find(b"VM handles=0") < reopened.find(b"error: VM bytes differ")
@@ -236,6 +238,10 @@ def package():
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
                 or log.count(b"error: unknown VM handle") != 5
                 or log.count(b"Software x86 HLT, virtual COM1: OK\r\n") != 1
+                or b"serial-waiting remaining=255 queued=0" not in log
+                or b"error: virtual COM1 input full" not in log
+                or b"serial-paused remaining=255 queued=1" not in log
+                or b"Software x86 HLT, virtual COM1: A B\r\n" not in log
                 or b"Software serial paused, instructions remaining=1\r\n" not in log
                 or b"Software serial diagnostic stopped" not in log
                 or b"error: resume or stop the paused diagnostic first" not in log
