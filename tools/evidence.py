@@ -191,7 +191,11 @@ def package():
             < imported.find(b"Archives valid=4 invalid=0")
             < imported.find(b"vm media restore grown") < imported.find(b"Volatile disk MiB=16 frame bytes=4096")
             < imported.rfind(b"Different bytes=0") < imported.find(b"vm media verify 4 32767 0 Small")
-            < imported.rfind(b"Different bytes=24") < imported.find(b"MS5 halted")):
+            < imported.rfind(b"Different bytes=24")
+            < imported.find(b"error: RAM disk capacity mismatch")
+            < imported.find(b"vm open Small roundtrip") < imported.find(b"Stopped VM handle 2")
+            < imported.find(b"vm verify 2 8 Small") < imported.rfind(b"Verified bytes=24")
+            < imported.find(b"MS5 halted")):
         raise ValueError("missing compact RAM archive round trip")
     maximum = files["build/vm-max.log"]
     restored = files["build/vm-max-reopen.log"]
@@ -382,7 +386,7 @@ def package():
                         < log.rfind(b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none"))
                 or b"error: insufficient free file slots for archive" not in log
                 or b"cat snap.23\r\noccupied\r\n" not in log
-                or log.count(b"error: invalid or incomplete RAM disk archive") != 5
+                or log.count(b"error: invalid or incomplete RAM disk archive") != 6
                 or log.count(b"error: preview removal of this archive first") != 4
                 or not (0 < log.find(b"Archive file slots=2 free after save=22")
                         < log.find(b"Compact archive file slots=24 -> 2")
@@ -398,6 +402,9 @@ def package():
                 or not (0 < log.find(b"Changed sectors=8 file slots=24 -> 1\r\n")
                         < log.find(b"vm media restore snap previous\r\n")
                         < log.find(b"vm media compare 17 20\r\n")
+                        < log.find(b"vm open Lab snap previous\r\n")
+                        < log.find(b"vm sector 18 write 7 0")
+                        < log.find(b"vm verify 19 0 session")
                         < log.find(b"Changed sectors=8 file slots=1 -> 24\r\n")
                         < log.find(b"cat keepfile\r\nuntouched\r\n"))
                 or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"

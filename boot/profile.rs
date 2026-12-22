@@ -735,11 +735,11 @@ impl Root {
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
-            print(b"vm open NAME | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");
+            print(b"vm open NAME [ARCHIVE [previous]] | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");
             return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
-            (Some(b"show" | b"open"), None) => {
+            (Some(b"show"), None) | (Some(b"open"), _) => {
                 let Some(file) = self.read(name) else {
                     return print(b"error: absent\r\n");
                 };
@@ -748,7 +748,17 @@ impl Root {
                 };
                 if op == Some(b"open") {
                     let (cpus, ram, capacity) = (value.cpus, value.ram, value.capacity);
-                    match self.handles.open(name, cpus, ram, capacity) {
+                    let result = if let Some(args) = data {
+                        let mut words = args.split(|&b| b == b' ');
+                        let (Some(archive), version @ (None | Some(b"previous")), None) =
+                            (words.next(), words.next(), words.next()) else {
+                            return print(b"usage: vm open NAME [ARCHIVE [previous]]\r\n");
+                        };
+                        self.open_archive(name, cpus, ram, capacity, archive, version.is_some())
+                    } else {
+                        self.handles.open(name, cpus, ram, capacity)
+                    };
+                    match result {
                         Ok(id) => {
                             print(b"Stopped VM handle ");
                             decimal(id);

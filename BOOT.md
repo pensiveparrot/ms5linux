@@ -587,6 +587,10 @@ vm close 1
 
 Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count, RAM size and disk capacity. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle starts with two private 4 KiB pages at the beginning and end of its guest address range. No host disk is opened or created and no guest CPU starts.
 
+To start with a [saved RAM disk](#save-and-restore-a-ram-disk), run `vm open Demo backup` with an 8 MiB archive named `backup`. Use `vm open Demo backup previous` to read the archive from the preceding filesystem snapshot. Both commands use the current plan. The plan must have a disk of exactly the archived capacity.
+
+Each open loads a private RAM copy directly into the handle. This works even when all four detached disk slots are occupied. Writes leave the saved archive unchanged. To keep changes, free a detached slot if necessary, run `vm media detach ID` before closing and [save the returned disk](#save-and-restore-a-ram-disk).
+
 Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
 
 ### Transfer a virtual sector

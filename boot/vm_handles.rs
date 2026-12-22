@@ -423,18 +423,26 @@ impl Table {
         cpus: u32,
         ram: u32,
         capacity: u32,
+        restored: Option<Scratch>,
         mut take: impl FnMut() -> Option<Frame>,
     ) -> Result<u32, &'static [u8]> {
         let (slot, id) = self.vacant()?;
+        let planned_sectors = capacity.saturating_mul(2048);
+        let disk = match restored {
+            Some(disk) if disk.sectors != planned_sectors => {
+                return Err(b"error: RAM disk capacity mismatch\r\n");
+            }
+            Some(disk) => Some(disk),
+            None => (capacity != 0).then_some(Scratch::blank(planned_sectors)),
+        };
         let mut label = [0; 16];
         store(&mut label, name);
         // A failed second allocation drops the first before returning.
         let low = take().ok_or(OOM)?;
         let high = take().ok_or(OOM)?;
-        let planned_sectors = capacity.saturating_mul(2048);
         self.publish(slot, Machine {
             planned_sectors,
-            disk: (capacity != 0).then_some(Scratch::blank(planned_sectors)),
+            disk,
             id,
             name: label,
             cpus,
@@ -493,7 +501,7 @@ impl Table {
     }
 
     pub fn open(&mut self, name: &[u8], cpus: u32, ram: u32, capacity: u32) -> Result<u32, &'static [u8]> {
-        self.allocate(name, cpus, ram, capacity, || unsafe { Frame::take() })
+        self.allocate(name, cpus, ram, capacity, None, || unsafe { Frame::take() })
     }
 
     fn machine(&mut self, id: u32) -> Result<&mut Machine, &'static [u8]> {
@@ -921,7 +929,7 @@ pub unsafe fn probe() -> Option<()> {
     let before = frames::free();
     let table = &mut *core::ptr::addr_of_mut!(super::HANDLES);
     let mut single = Some(unsafe { Frame::take()? });
-    table.allocate(b"partial", 1, 512, 0, || single.take()).err()?;
+    table.allocate(b"partial", 1, 512, 0, None, || single.take()).err()?;
     if unsafe { frames::free() } != before {
         return None;
     }

@@ -239,6 +239,18 @@ impl Root {
         Ok((snapshot, self.pipeline, self.handles))
     }
 
+    pub(in crate::fs) fn open_archive(
+        &mut self, name: &[u8], cpus: u32, ram: u32, capacity: u32, archive: &[u8], previous: bool,
+    ) -> Result<u32, &'static [u8]> {
+        if capacity == 0 {
+            return Err(super::DISKLESS);
+        }
+        let (snapshot, workspace, handles) = self.archive_source(previous)?;
+        handles.vacant()?;
+        let (disk, _) = read_archive(snapshot, workspace, archive)?;
+        handles.allocate(name, cpus, ram, capacity, Some(disk), || unsafe { super::Frame::take() })
+    }
+
     pub(in crate::fs) fn restore_media(&mut self, name: &[u8], previous: bool)
         -> Result<u32, &'static [u8]>
     {
