@@ -21,6 +21,9 @@ def interrupt_manager(root, point, *args):
 import os, sys, machine, managed
 from contextlib import contextmanager
 point = sys.argv[1]
+# Match Profiles.setUp in this fresh interpreter. The test only interrupts
+# registry operations and never starts a VM.
+machine.limits = lambda available=False: (4, 8192)
 if point == "mid-write":
     publish = machine.vdi.publish
     def interrupted_publish(path, size, mapped, read, **kwargs):
@@ -758,6 +761,69 @@ class Profiles(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual([entry["uuid"] for entry in self.call("disks")], [owned["uuid"]])
 
+    def test_clone_profile_isolates_disk_firmware_and_boot_override(self):
+        vdi.write_sector(self.disk, 42, b"m"*512)
+        original = self.call("create", "Lab", "--disk", self.disk, "--cpus", 1, "--ram-mib", 768,
+                             "--iso", self.iso, "--boot-first", "disk", "--boot-next", "iso")
+        self.call("firmware", "Lab", original["id"], "Marker", "--set", "ab")
+        action = ("clone-profile", original["id"], "Copy", "--format", "fixed")
+        preview = self.call(*action, "--review")
+        self.assertFalse(preview["saved"])
+        self.assertFalse(Path(preview["machine"]["disk"]["path"]).exists())
+        self.assertEqual(self.call("list"), [original])
+        copy = self.call(*action)
+        self.assertNotEqual(copy["id"], original["id"])
+        for field in ("iso", "boot_order", "cpus", "ram_mib", "devices"):
+            self.assertEqual(copy[field], original[field])
+        self.assertNotIn("boot_next", copy)
+        self.assertEqual(self.call("firmware", "Copy")["variables"], [])
+        self.assertEqual(self.call("check", "Copy")["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["iso", "disk"])
+        path = Path(copy["disk"]["path"])
+        self.assertEqual(copy["disk"]["format"], "fixed")
+        self.assertNotEqual(copy["disk"]["uuid"], original["disk"]["uuid"])
+        self.assertTrue(vdi.compare(self.disk, path)["equal"])
+        vdi.write_sector(path, 42, bytes(512))
+        self.assertEqual(vdi.read_sector(self.disk, 42), b"m"*512)
+        self.assertEqual(self.call("show", "Lab"), original)
+
+    def test_clone_profile_diskless_and_changed_iso(self):
+        live = self.call("create", "Live", "--diskless", "--iso", self.iso)
+        with self.assertRaisesRegex(ValueError, "diskless"):
+            self.call("clone-profile", "Live", "Copy", "--format", "dynamic")
+        copy = self.call("clone-profile", "live", "Copy")
+        self.assertIsNone(copy["disk"])
+        self.assertEqual(copy["iso"], live["iso"])
+        self.assertEqual(self.call("disks"), [])
+        self.iso.write_bytes(self.iso.read_bytes() + bytes(2048))
+        with self.assertRaisesRegex(ValueError, "ISO changed"):
+            self.call("clone-profile", "Live", "Another")
+
+    def test_clone_profile_refusals_preserve_source(self):
+        original = self.call("create", "Lab", "--disk", self.disk)
+        with self.assertRaisesRegex(ValueError, "registered"):
+            self.call("clone-profile", "Lab", "lab")
+        with vdi.locked(self.disk), self.assertRaises(OSError):
+            self.call("clone-profile", "Lab", "Locked")
+        vdi.write_sector(self.disk, 0, b"MS5NEW01" + bytes(504))
+        with self.assertRaisesRegex(ValueError, "prepared target"):
+            self.call("clone-profile", "Lab", "Prepared")
+        other = self.base/"other.vdi"
+        vdi.create(other, 3)
+        self.disk.write_bytes(other.read_bytes())
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.call("clone-profile", "Lab", "Replaced")
+        self.assertEqual(self.call("list"), [original])
+        self.assertEqual(self.call("disks"), [])
+
+    def test_clone_profile_interrupted_publication(self):
+        original = self.call("create", "Lab", "--disk", self.disk, "--cpus", 1, "--ram-mib", 512)
+        interrupt_manager(self.root, "before-final", "clone-profile", "Lab", "Copy")
+        recovered, = self.call("disks")
+        self.assertEqual(recovered["format"], "dynamic")
+        self.assertTrue(vdi.compare(self.disk, Path(recovered["path"]))["equal"])
+        self.assertEqual(self.call("list"), [original])
+
     def test_interrupted_standalone_clone(self):
         vdi.write_sector(self.disk, 42, b"m"*512)
         before = self.disk.read_bytes()
@@ -1485,7 +1551,8 @@ class Profiles(unittest.TestCase):
         two = self.call("create", "Two", "--size-mib", 5)
         doc = dict(machines={m["id"]: m for m in (one, two)}, managed_disks={})
         # Simulate different devices independently of the host's mount layout.
-        with patch("machine.verify_media"), patch("machine.os.fstat") as info, \
+        with self.disk.open("rb") as stream, patch("machine.verify_media", return_value=(stream, None)), \
+                patch("machine.os.fstat") as info, \
                 patch("machine.disk_usage") as usage:
             info.side_effect = [SimpleNamespace(st_dev=1), SimpleNamespace(st_dev=2)]
             usage.side_effect = [SimpleNamespace(free=10*vdi.BLOCK), SimpleNamespace(free=2*vdi.BLOCK)]

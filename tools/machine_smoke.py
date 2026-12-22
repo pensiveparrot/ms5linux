@@ -214,7 +214,13 @@ def run():
         boot("Guest", fixed, "machine-write", first)
         saved = digest(Path(fixed["path"]))
         estimate = manager("disk-space", fixed["uuid"], "--scan")
-        dynamic = manager("clone-disk", "--disk-id", fixed["uuid"], "--format", "dynamic")
+        request = ("clone-profile", "Guest", "Copy", "--format", "dynamic")
+        preview = manager(*request, "--review")
+        copied = manager(*request)
+        dynamic = copied["disk"]
+        if (preview["machine"]["disk"]["file_bytes"] != dynamic["file_bytes"]
+                or copied["id"] == preview["source_id"] or copied["ram_mib"] != 1024):
+            raise RuntimeError("unexpected cloned profile or allocation")
         if (dynamic["uuid"] == fixed["uuid"] or dynamic["format"] != "dynamic"
                 or estimate["dynamic_clone_bytes"] != dynamic["file_bytes"]
                 or dynamic["file_bytes"] >= fixed["file_bytes"]):
@@ -223,7 +229,6 @@ def run():
         initial = manager(*compare)
         if not initial["equal"] or initial["same_uuid"]:
             raise RuntimeError("clone differs from the source or reused its UUID")
-        manager("create", "Copy", "--disk-id", dynamic["uuid"], "--ram-mib", "1024")
         if manager("firmware", "Copy")["variables"]:
             raise RuntimeError("disk clone inherited source profile variables")
         second = uuid4().hex.encode()

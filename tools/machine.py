@@ -329,16 +329,16 @@ def standalone_disk(root, doc, stack, args):
 
 
 def verify_media(item, stack, *, verify_iso=True, inventory=None):
-    stream = None
+    stream = image = None
     if item["disk"]:
-        stream, _, current = open_disk(stack, Path(item["disk"]["path"]), item["disk"], inventory=inventory)
+        stream, image, current = open_disk(stack, Path(item["disk"]["path"]), item["disk"], inventory=inventory)
         for key in ("uuid", "capacity_bytes", "format"):
             if current[key] != item["disk"][key]:
                 raise ValueError("disk identity or geometry changed, review attachment")
         item["disk"] = current
     if verify_iso and item["iso"] and optical(Path(item["iso"]["path"])) != item["iso"]:
         raise ValueError("ISO changed, review attachment")
-    return stream
+    return stream, image
 
 
 def find(machines, selector):
@@ -438,7 +438,7 @@ def check_group(doc, stack, selectors):
         if item["cpus"] < 1 or item["ram_mib"] < 512:
             raise ValueError(f"{item['name']}: invalid CPU or RAM configuration")
         try:
-            stream = verify_media(item, stack, inventory=doc["managed_disks"])
+            stream, _ = verify_media(item, stack, inventory=doc["managed_disks"])
         except OSError as error:
             raise OSError(f"{item['name']}: {error}") from error
         except ValueError as error:
@@ -561,6 +561,38 @@ def guest_profile(args, report, files):
     return create, source
 
 
+def save_profile(root, doc, item, new_disk):
+    doc["machines"][item["id"]] = item
+    try:
+        save(root, doc)
+    except OSError as error:
+        if new_disk:
+            raise OSError("disk published without a profile, reopen disks to recover it") from error
+        raise
+    return item
+
+
+def clone_profile(root, doc, stack, args, item):
+    source = find(doc["machines"], args.source).copy()
+    resources(source["cpus"], source["ram_mib"])
+    stream, image = verify_media(source, stack, inventory=doc["managed_disks"])
+    for field in ("cpus", "ram_mib", "iso", "boot_order"):
+        item[field] = source[field]
+    if stream is not None:
+        if "target_id" in source["disk"] or image.read(stream, 0).startswith(b"MS5NEW01"):
+            raise ValueError("use the installer preset for a prepared target")
+        fixed = image.fixed if args.format is None else args.format == "fixed"
+        allocated, builder = clone_builder(stream, image, fixed)
+        item["disk"] = plan_disk(root, item["id"], len(image.slots), fixed, allocated)
+    elif args.format is not None:
+        raise ValueError("cannot convert a diskless profile")
+    if args.review:
+        return dict(saved=False, machine=item, source_id=source["id"], clone_source=source["disk"])
+    if stream is not None:
+        publish_disk(root, doc, item["disk"], builder)
+    return save_profile(root, doc, item, stream is not None)
+
+
 def run(args):
     root = args.root.absolute()
     with registry(root) as doc, ExitStack() as stack:
@@ -597,7 +629,7 @@ def run(args):
                 return guest_plans(root, machines, report, files, args.select)
             confirmation = args.confirm
             args, incoming = guest_profile(args, report, files)
-        creating = args.action == "create"
+        creating = args.action in ("create", "clone-profile")
         if creating:
             name = args.name.strip()
             if not name or len(name) > 80 or not name.isprintable():
@@ -606,6 +638,8 @@ def run(args):
                 raise ValueError("machine name already registered")
             item = dict(id=str(uuid4()), name=name, cpus=2, ram_mib=4096, devices=DEVICES,
                         state="stopped", boot_order=[], disk=None, iso=None)
+            if action == "clone-profile":
+                return clone_profile(root, doc, stack, args, item)
         else:
             item = find(machines, args.name)
             if action == "show":
@@ -712,14 +746,7 @@ def run(args):
         # A newly published VDI only now has its permanent UUID.
         if creating and next_medium:
             item["boot_next"] = boot_binding(item, next_medium)
-        machines[item["id"]] = item
-        try:
-            save(root, doc)
-        except OSError as error:
-            if new_disk:
-                raise OSError("disk published without a profile, reopen disks to recover it") from error
-            raise
-        return item
+        return save_profile(root, doc, item, new_disk)
 
 
 def parser():
@@ -727,6 +754,11 @@ def parser():
     cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
+    clone = actions.add_parser("clone-profile", help="copy a stopped profile with an independent VDI")
+    clone.add_argument("source", help="source profile name or ID")
+    clone.add_argument("name", help="new profile name")
+    clone.add_argument("--format", choices=("fixed", "dynamic"), help="default to the source disk format")
+    clone.add_argument("--review", action="store_true", help="preview without saving")
     group = actions.add_parser("check-group", help="verify stopped machines and compare combined resource needs")
     group.add_argument("machines", nargs="+", metavar="MACHINE", help="registered machine name or ID")
     variables = actions.add_parser("firmware", help="list or access a stopped profile's test variables")

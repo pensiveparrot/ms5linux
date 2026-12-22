@@ -110,6 +110,10 @@ Open regular files through owner-authorized handles. Lock by file identity acros
 
 Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
 
+### Stopped profile cloning
+
+The host manager validates the source under the registry lock and holds its disk lock through publication. It copies persistent resource and boot settings into a fresh profile, rechecks the ISO digest and shares only the read-only ISO. Firmware variables and one-time overrides remain with the source. The VDI follows the managed disk publication procedure. A final registry commit attaches the independent disk and registers its machine together. A crash between publication and registration leaves a recoverable detached disk.
+
 ### Offline disk comparison
 
 Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, validates equal capacities and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.

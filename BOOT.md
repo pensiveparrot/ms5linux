@@ -515,6 +515,20 @@ Read `effective_boot_order` for this handoff and `machine.boot_order` for the pe
 
 The optional `boot_next` field belongs to one registry profile. It records the medium, path and VDI UUID or ISO SHA-256. Detaching or replacing that attachment clears the choice. Failed media checks, resource checks or registry writes leave it pending. The manager commits consumption under the registry lock before returning the plan. If the caller exits after commit or launch fails, set the override again. The launcher still needs to secure the media and apply the plan. This host prototype does not edit VirtualBox NVRAM or provide guest firmware variable services.
 
+### Clone a stopped machine
+
+Power off the source VM and release its media. On the development host, substitute its name or profile ID for `Lab` and choose an unused name for the copy.
+
+~~~powershell
+python tools/machine.py clone-profile Lab Copy --format dynamic --review
+python tools/machine.py clone-profile Lab Copy --format dynamic
+python tools/machine.py check Copy
+~~~
+
+Review `machine.disk.file_bytes` for the planned VDI length. Review creates no disk or profile and reserves no space. The second command rechecks the current source and generates fresh IDs and a new path. Omit `--format` to retain the original allocation format or use `--format fixed` for a fully allocated copy. A diskless profile stays diskless and rejects format conversion.
+
+The copy keeps CPU count, RAM, persistent boot order and the same read-only ISO attachment. It starts with empty firmware variables and no one-time boot override. The disk has its own UUID and storage. All guest files and identifiers inside it are copied unchanged. A prepared installer target requires a new installer preset. After an interrupted publication, inspect `python tools/machine.py disks` for a recovered detached copy before retrying.
+
 ### Standalone managed disks
 
 Use create-disk and clone-disk to populate the disk inventory without creating a VM. These host commands need no guest RAM reservation, vCPU allocation or running hypervisor. Use only disposable standalone VDIs, with the source powered off and released by other editors. Keep a separate backup.
