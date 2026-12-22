@@ -80,6 +80,45 @@ struct Scratch {
 }
 
 impl Scratch {
+    fn blank(sectors: u32) -> Self {
+        Self { sectors, keys: [None; SLOTS], data: None }
+    }
+
+    fn duplicate(&self, take: impl FnOnce() -> Option<Frame>) -> Result<Self, &'static [u8]> {
+        Ok(Self {
+            sectors: self.sectors,
+            keys: self.keys,
+            data: match &self.data {
+                Some(page) => Some(page.duplicate(take().ok_or(OOM)?)),
+                None => None,
+            },
+        })
+    }
+
+    fn differences(&self, other: &Self) -> Result<u32, &'static [u8]> {
+        if self.sectors != other.sectors {
+            return Err(b"error: RAM disk capacity mismatch\r\n");
+        }
+        // Only nonzero sectors have keys. Count shared addresses once,
+        // comparing their logical contents regardless of allocation order.
+        let mut count = 0u32;
+        for &lba in self.keys.iter().flatten() {
+            let mut left = [0; SECTOR];
+            let mut right = [0; SECTOR];
+            self.read(lba, &mut left)?;
+            other.read(lba, &mut right)?;
+            if left != right {
+                count = count.saturating_add(1);
+            }
+        }
+        for &lba in other.keys.iter().flatten() {
+            if !self.keys.contains(&Some(lba)) {
+                count = count.saturating_add(1);
+            }
+        }
+        Ok(count)
+    }
+
     fn read(&self, lba: u32, out: &mut [u8; SECTOR]) -> Status {
         let Some(slot) = self.keys.iter().position(|key| *key == Some(lba)) else {
             out.fill(0);
@@ -365,13 +404,10 @@ impl Table {
         // A failed second allocation drops the first before returning.
         let low = take().ok_or(OOM)?;
         let high = take().ok_or(OOM)?;
+        let planned_sectors = capacity.saturating_mul(2048);
         self.publish(slot, Machine {
-            planned_sectors: capacity.saturating_mul(2048),
-            disk: (capacity != 0).then_some(Scratch {
-                sectors: capacity.saturating_mul(2048),
-                keys: [None; SLOTS],
-                data: None,
-            }),
+            planned_sectors,
+            disk: (capacity != 0).then_some(Scratch::blank(planned_sectors)),
             id,
             name: label,
             cpus,
@@ -408,14 +444,7 @@ impl Table {
             }
         }
         if let Some(disk) = &original.disk {
-            copy.disk = Some(Scratch {
-                sectors: disk.sectors,
-                keys: disk.keys,
-                data: match &disk.data {
-                    Some(page) => Some(page.duplicate(take().ok_or(OOM)?)),
-                    None => None,
-                },
-            });
+            copy.disk = Some(disk.duplicate(take)?);
         }
         self.publish(slot, copy)
     }
@@ -460,18 +489,77 @@ impl Table {
         Ok(machine)
     }
 
-    pub fn detach(&mut self, id: u32) -> Result<u32, &'static [u8]> {
-        let machine = Self::idle(&mut self.slots, id)?;
-        if machine.planned_sectors == 0 {
-            return Err(DISKLESS);
-        }
-        let slot = self.media.iter_mut().find(|s| s.is_none())
+    fn detached(&self, id: u32) -> Result<&Scratch, &'static [u8]> {
+        self.media
+            .iter()
+            .flatten()
+            .find(|d| d.id == id)
+            .map(|d| &d.disk)
+            .ok_or(MISSING)
+    }
+
+    // Reserve an empty slot and check the ID before moving or copying any frame.
+    fn store_disk(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> Result<Scratch, &'static [u8]>,
+    ) -> Result<u32, &'static [u8]> {
+        let index = self.media.iter().position(Option::is_none)
             .ok_or(&b"error: detached disk table full\r\n"[..])?;
-        let next = self.last_disk.checked_add(1).ok_or(&b"error: disk IDs exhausted\r\n"[..])?;
-        let disk = machine.disk.take().ok_or(DETACHED)?;
-        *slot = Some(Detached { id: next, disk });
-        self.last_disk = next;
-        Ok(next)
+        let id = self.last_disk.checked_add(1).ok_or(&b"error: disk IDs exhausted\r\n"[..])?;
+        let disk = build(self)?;
+        *self.media.get_mut(index).ok_or(MISSING)? = Some(Detached { id, disk });
+        self.last_disk = id;
+        Ok(id)
+    }
+
+    pub fn create_disk(&mut self, mib: u32) -> Result<u32, &'static [u8]> {
+        if !(1..=262144).contains(&mib) {
+            return Err(b"error: disk capacity must be 1..262144 MiB\r\n");
+        }
+        self.store_disk(|_| Ok(Scratch::blank(mib * 2048)))
+    }
+
+    pub fn clone_disk(&mut self, id: u32) -> Result<u32, &'static [u8]> {
+        self.store_disk(|table| table.detached(id)?.duplicate(|| unsafe { Frame::take() }))
+    }
+
+    pub fn inspect_disk(&self, id: u32) -> Status {
+        let disk = self.detached(id)?;
+        print(b"Volatile disk MiB=");
+        decimal(disk.sectors / 2048);
+        print(b" frame bytes=");
+        decimal(if disk.data.is_some() { PAGE as u32 } else { 0 });
+        print(b"\r\nNonzero sectors:");
+        if disk.data.is_none() {
+            print(b" none");
+        }
+        for &lba in disk.keys.iter().flatten() {
+            print(b" ");
+            decimal(lba);
+        }
+        print(b"\r\n");
+        Ok(())
+    }
+
+    pub fn compare_disks(&self, left: u32, right: u32) -> Status {
+        if left == right {
+            return Err(b"error: choose two different disks\r\n");
+        }
+        let count = self.detached(left)?.differences(self.detached(right)?)?;
+        print(b"Different sectors=");
+        decimal(count);
+        print(b"\r\n");
+        Ok(())
+    }
+
+    pub fn detach(&mut self, id: u32) -> Result<u32, &'static [u8]> {
+        self.store_disk(|table| {
+            let machine = table.stopped(id)?;
+            if machine.planned_sectors == 0 {
+                return Err(DISKLESS);
+            }
+            machine.disk.take().ok_or(DETACHED)
+        })
     }
 
     pub fn attach(&mut self, id: u32, disk: u32) -> Status {
@@ -843,6 +931,15 @@ pub unsafe fn probe() -> Option<()> {
     // Detaching transfers frame ownership to the shell until table cleanup.
     table.sector(a, Some((true, 0, 0))).ok()?;
     let detached = table.detach(a).ok()?;
+    let failed = table.store_disk(|t| t.detached(detached)?.duplicate(|| None));
+    if failed != Err(OOM) || table.last_disk != detached {
+        return None;
+    }
+    let cloned = table.clone_disk(detached).ok()?;
+    let source = table.detached(detached).ok()?;
+    if table.detached(cloned).ok()?.differences(source).ok()? != 0 {
+        return None;
+    }
     if table.attach(b, detached) != Err(DISKLESS) || table.detach(a) != Err(DETACHED) {
         return None;
     }

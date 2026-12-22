@@ -611,6 +611,24 @@ Fixed, dynamic and installer plans start with a blank volatile disk. Diskless pl
 
 **Closing a handle discards its attached disk.** Detach first to keep it in the same shell session. No VDI file or installation marker is created.
 
+### Edit detached RAM disks
+
+Start with a fresh boot. The commands below work without a VM or hardware virtualization. Use the disk IDs printed by the shell if they differ.
+
+~~~text
+vm media create 8
+vm media inspect 1
+vm media clone 1
+vm media compare 1 2
+vm media
+~~~
+
+Expect two independent blank disks of 8 MiB each and zero different sectors. Creation accepts whole MiB from 1 through 262144. A blank disk reserves no data frame. Inspection shows the planned capacity, bytes allocated for sector data and the nonzero sector numbers in slot order. The first nonzero write allocates a 4096-byte frame. The eight-sector limit applies even at maximum capacity.
+
+Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. Attach a disk to a stopped handle to read or write sectors. Detach it again to inspect or compare using its new ID.
+
+**RAM disks disappear on shell restart or shutdown.** Use the [offline disk editor](#offline-disk-editor) on the development host for persistent VDI files.
+
 ### Move a RAM disk between stopped handles
 
 Start in a fresh boot with unused names. Replace the example numbers with the handle and disk IDs printed by your shell.

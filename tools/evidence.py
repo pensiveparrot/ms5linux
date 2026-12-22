@@ -168,6 +168,9 @@ def package():
             or b"Detached RAM disks=0/4 volatile" not in reopened
             or not (0 < loaded.find(b"Detached RAM disk 1\r\n") < loaded.find(b"VM handle closed")
                     < loaded.find(b"disk 1 sectors=16384 nonzero=1/8")
+                    < loaded.find(b"vm media clone 1\r\n")
+                    < loaded.find(b"Volatile disk MiB=8 frame bytes=4096\r\nNonzero sectors: 16383")
+                    < loaded.find(b"Different sectors=0\r\n") < loaded.find(b"Detached RAM disk discarded")
                     < loaded.find(b"\r\nRAM disk attached\r\n") < loaded.find(b"vm verify 2 0 original")
                     < loaded.rfind(b"Verified bytes=240"))
             or b"vm sector 1 read 0 4000\r\nOffline profile only. Native VM execution unavailable.\r\n"
@@ -274,7 +277,13 @@ def package():
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
                 or log.count(b"error: unknown VM handle") != 8
                 or b"error: RAM disk capacity mismatch" not in log
-                or b"error: detached disk table full" not in log
+                or log.count(b"error: detached disk table full") != 3
+                or b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none" not in log
+                or log.count(b"Different sectors=2\r\n") != 2
+                or not (0 < log.find(b"Nonzero sectors: 16383 3\r\n")
+                        < log.find(b"vm media clone 13\r\n") < log.find(b"Nonzero sectors: 3 16383\r\n")
+                        < log.rfind(b"Different sectors=0\r\n") < log.find(b"Different sectors=1\r\n")
+                        < log.find(b"vm verify 15 0 session") < log.rfind(b"Verified bytes=32"))
                 or b"Detached RAM disks=4/4 volatile" not in log
                 or b"Detached RAM disk discarded" not in log
                 or not (0 < log.find(b"Detached RAM disk 1\r\n") < log.find(b"MS5 shell restart fault=6")

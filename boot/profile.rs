@@ -323,22 +323,38 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n";
+            const USAGE: &[u8] = b"usage: vm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
             let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
                 return print(USAGE);
             };
+            let announce = |result: Result<u32, &'static [u8]>| match result {
+                Ok(disk) => {
+                    print(b"Detached RAM disk ");
+                    decimal(disk);
+                    print(b"\r\n");
+                }
+                Err(message) => print(message),
+            };
             return match (op, words.next(), words.next()) {
-                (b"detach", None, None) => match self.handles.detach(id) {
-                    Ok(disk) => {
-                        print(b"Detached RAM disk ");
-                        decimal(disk);
-                        print(b"\r\n");
+                (b"inspect", None, None) => {
+                    if let Err(message) = self.handles.inspect_disk(id) {
+                        print(message);
                     }
-                    Err(message) => print(message),
-                },
+                }
+                (b"compare", Some(value), None) => {
+                    let Some(right) = number(value, 1, u32::MAX) else {
+                        return print(USAGE);
+                    };
+                    if let Err(message) = self.handles.compare_disks(id, right) {
+                        print(message);
+                    }
+                }
+                (b"create", None, None) => announce(self.handles.create_disk(id)),
+                (b"clone", None, None) => announce(self.handles.clone_disk(id)),
+                (b"detach", None, None) => announce(self.handles.detach(id)),
                 (b"attach", Some(value), None) => {
                     let Some(disk) = number(value, 1, u32::MAX) else {
                         return print(USAGE);
@@ -584,6 +600,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\n");
             print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");
             print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");
             print(b"vm protect ID FIRST_PAGE COUNT ro|rw\r\n");
