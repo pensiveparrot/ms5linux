@@ -330,6 +330,20 @@ Use `configure NAME --disk-id DISK_UUID` to attach a disk to an existing stopped
 
 Each pass holds the registry lock and opens the VDI exclusively. It rejects references, hard links, an occupied journal and unexpected file identity, format, UUID or capacity. It hashes the entire host file and binds the preview to its contents, path, identity and modification time. This takes time proportional to the file size. The token is a confirmation aid for the current user. The Windows implementation marks the checked file handle for deletion before closing it. There is no fallback that unlinks by filename. Other platforms refuse deletion. Independent review, external hypervisor integration and power-loss qualification remain open.
 
+### Recover an interrupted managed disk write
+
+Run `python tools/machine.py disks` with external VMs stopped. A valid pending write from the [offline disk editor](#offline-disk-editor) appears as `recovery_required` with its sector number. The allocated block count describes the last committed map and the file length includes any partial allocation. Normal profile checks and cloning remain blocked. An invalid journal or unexpected disk identity reports `unavailable`. Preserve that disk for inspection.
+
+~~~powershell
+python tools/machine.py recover-disk DISK_UUID
+python tools/machine.py recover-disk DISK_UUID --confirm TOKEN
+python tools/machine.py disks
+~~~
+
+Review the path, capacity, attached profiles and pending sector before substituting the returned confirmation token. Stop after preview to leave the disk untouched. The manager checks both detached disks and disks attached to stopped profiles. It refuses extra hard links, lock conflicts and unregistered disks. Each pass validates the journal and original disk geometry under an exclusive file lock and hashes the entire pending VDI. Neither pass prints the sector contents.
+
+Confirmation replays the recorded 512-byte write in place. It can complete a write whose original caller never received success. If storage fills, restore free space, inspect again and use the new preview. A clean disk needs no replay and returns no token. Recheck the profile before launch. This operation covers the host editor's redo record only. Guest filesystem recovery and arbitrary writes made by an external hypervisor are outside its scope.
+
 ### Interrupted profile changes
 
 After a manager process stops unexpectedly, run `python tools/machine.py disks` with the same registry directory. The next manager command reconciles pending changes under the registry lock before using the profiles. This can update machines.json even when you request a listing. Recovery itself never writes, moves or deletes a VDI.

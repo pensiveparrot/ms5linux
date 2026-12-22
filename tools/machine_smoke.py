@@ -119,7 +119,23 @@ def run():
         second = uuid4().hex.encode()
         manager("firmware", "Copy", *variable, "--set", second.decode())
         boot("Copy", dynamic, "clone-write", (first, second))
+        from test_vdi import interrupt_write
+        sector = 110 * 2048  # Unpartitioned space on this disposable developer image.
+        path = Path(dynamic["path"])
+        if vdi.read_sector(path, sector) != bytes(512):
+            raise RuntimeError("expected an unused test sector")
+        interrupt_write(path, 2, sector)
+        action = ("recover-disk", dynamic["uuid"])
+        review = manager(*action)
+        if review["disk"]["pending_sector"] != sector or review["disk"]["attached_to"] != ["Copy"]:
+            raise RuntimeError("unexpected pending clone write")
+        recovered = manager(*action, "--confirm", review["confirmation"])
+        if not recovered["recovered"]:
+            raise RuntimeError("clone recovery failed")
         boot("Copy", dynamic, "clone-restart", second)
+        if vdi.read_sector(path, sector) != b"M"*512:
+            raise RuntimeError("replayed sector did not survive cold boot")
+        print("PASS managed disk recovery after interrupted allocation and cold boot")
         if digest(Path(fixed["path"])) != saved:
             raise RuntimeError("clone writes changed the fixed disk")
         boot("Guest", fixed, "machine-restart", first)

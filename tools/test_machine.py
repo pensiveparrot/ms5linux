@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import machine
 import vdi
+from test_vdi import interrupt_write
 
 
 def interrupt_manager(root, point, *args):
@@ -562,6 +563,84 @@ class Profiles(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertEqual(self.call("disks"), [])
             self.assertEqual(self.iso.read_bytes(), iso_before)
+
+    def test_managed_recovery_after_interrupted_writes(self):
+        for kind in ("--fixed-mib", "--size-mib"):
+            with self.subTest(kind=kind):
+                self.root = self.base/kind
+                disk = self.call("create", "Lab", kind, 3)["disk"]
+                path = Path(disk["path"])
+                action = ("recover-disk", disk["uuid"])
+                vdi.write_sector(path, 1, b"A"*512)
+                interrupt_write(path, 2)
+                before = path.read_bytes()
+                entry, = self.call("disks")
+                self.assertEqual(entry["status"], "recovery_required")
+                self.assertEqual(entry["file_bytes"], len(before))
+                self.assertEqual(entry["pending_sector"], 2050)
+                with self.assertRaisesRegex(ValueError, "journal"):
+                    self.call("check", "Lab")
+                review = self.call(*action)
+                self.assertFalse(review["recovered"])
+                self.assertEqual(review["disk"]["attached_to"], ["Lab"])
+                with self.assertRaisesRegex(ValueError, "confirmation"):
+                    self.call(*action, "--confirm", "wrong")
+                self.assertEqual(path.read_bytes(), before)
+                confirm = (*action, "--confirm", review["confirmation"])
+                result = self.call(*confirm)
+                self.assertTrue(result["recovered"])
+                self.assertEqual(result["sector"], 2050)
+                self.assertEqual(vdi.read_sector(path, 2050), b"M"*512)
+                self.assertEqual(vdi.read_sector(path, 1), b"A"*512)
+                self.assertEqual(self.call("check", "Lab")["machine"]["disk"]["uuid"], disk["uuid"])
+                self.assertEqual(self.call("disks")[0]["status"], "available")
+                self.assertNotIn("confirmation", self.call(*action))
+                with self.assertRaisesRegex(ValueError, "no pending"):
+                    self.call(*confirm)
+
+    def test_managed_recovery_storage_failure(self):
+        disk = self.call("create-disk", "--size-mib", 3)
+        path = Path(disk["path"])
+        interrupt_write(path, 1)
+        action = ("recover-disk", disk["uuid"])
+        token = self.call(*action)["confirmation"]
+        with patch("vdi.flush", side_effect=OSError("storage full")), self.assertRaises(OSError):
+            self.call(*action, "--confirm", token)
+        retry = self.call(*action)
+        self.assertEqual(retry["disk"]["pending_sector"], 2050)
+        with self.assertRaisesRegex(ValueError, "confirmation"):
+            self.call(*action, "--confirm", token)
+        self.call(*action, "--confirm", retry["confirmation"])
+        self.assertEqual(vdi.read_sector(path, 2050), b"M"*512)
+
+    def test_managed_recovery_rejects_replacement_and_bad_journal(self):
+        disk = self.call("create-disk", "--size-mib", 3)
+        path = Path(disk["path"])
+        interrupt_write(path, 1)
+        action = ("recover-disk", disk["uuid"])
+        confirm = (*action, "--confirm", self.call(*action)["confirmation"])
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*confirm)
+        original = self.base/"original.vdi"
+        path.rename(original)
+        path.write_bytes(original.read_bytes())
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.call(*confirm)
+        self.assertEqual(path.read_bytes(), original.read_bytes())
+        original.replace(path)
+        alias = self.base/"alias.vdi"
+        alias.hardlink_to(path)
+        with self.assertRaisesRegex(ValueError, "hard links"):
+            self.call(*confirm)
+        alias.unlink()
+        with path.open("r+b") as stream:
+            stream.seek(vdi.LOG)
+            stream.write(b"broken")
+        before = path.read_bytes()
+        self.assertEqual(self.call("disks")[0]["status"], "unavailable")
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call(*confirm)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_replaced_managed_disk(self):
         disk = self.call("create", "First", "--size-mib", 3)["disk"]

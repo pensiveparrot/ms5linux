@@ -144,6 +144,18 @@ def reconcile(doc):
     return True
 
 
+def inspect_locked(record, stream, stats):
+    """Report an interrupted write only after checking the original disk identity."""
+    raw, length = vdi.metadata(stream)
+    pending = vdi.pending(raw, length)
+    image = pending[0] if pending else vdi.validate(raw, length)
+    info = image.info()
+    verify(record, info, stats)
+    if pending:
+        info.update(pending_sector=pending[1], file_bytes=length, recovery_required=True)
+    return info
+
+
 def inventory(doc):
     result = []
     for record in doc["managed_disks"].values():
@@ -154,9 +166,8 @@ def inventory(doc):
             entry["recovered_from_staging"] = True
         try:
             with vdi.locked(path) as stream:
-                info = vdi.parse(stream).info()
-                verify(record, info, os.fstat(stream.fileno()))
-                entry.update(info, status="available")
+                info = inspect_locked(record, stream, os.fstat(stream.fileno()))
+                entry.update(info, status="recovery_required" if info.get("recovery_required") else "available")
         except (OSError, ValueError) as error:
             entry.update(status="unavailable", error=str(error))
         result.append(entry)
@@ -211,6 +222,37 @@ def exclusive_delete_handle(path):
         yield stream, dispose
 
 
+def review_token(stream, record, stats, review):
+    stream.seek(0)
+    digest = file_digest(stream, "sha256").hexdigest()
+    binding = json.dumps([review, record["file_id"], stats.st_mtime_ns, digest,
+                          record.get("confirmation_epoch")], sort_keys=True)
+    return sha256(binding.encode()).hexdigest()
+
+
+def recover(doc, key, confirmation):
+    record = lookup(doc, key)
+    path = Path(record["path"])
+    with vdi.locked(path, writable=confirmation is not None) as stream:
+        stats = os.fstat(stream.fileno())
+        if stats.st_nlink != 1:
+            raise ValueError("disk has other hard links")
+        info = inspect_locked(record, stream, stats)
+        if not info.get("recovery_required"):
+            if confirmation is not None:
+                raise ValueError("no pending write to confirm")
+            return dict(recovered=False, disk=dict(path=str(path), **info))
+        review = dict(path=str(path), attached_to=list(references(doc, record)), **info)
+        token = review_token(stream, record, stats, ["recover-disk", review])
+        if confirmation is None:
+            return dict(recovered=False, disk=review, confirmation=token)
+        if confirmation != token:
+            raise ValueError("confirmation mismatch or disk changed, review again")
+        result = vdi.replay(stream).info()
+        verify(record, result, os.fstat(stream.fileno()))
+        return dict(recovered=True, sector=info["pending_sector"], disk=dict(path=str(path), **result))
+
+
 def remove(doc, key, confirmation, persist):
     record = lookup(doc, key)
     if any(references(doc, record)):
@@ -222,12 +264,8 @@ def remove(doc, key, confirmation, persist):
             raise ValueError("disk has other hard links")
         info = vdi.parse(stream).info()
         verify(record, info, stats)
-        stream.seek(0)
         review = dict(path=str(path), **info)
-        digest = file_digest(stream, "sha256").hexdigest()
-        binding = json.dumps([review, record["file_id"], stats.st_mtime_ns, digest,
-                              record.get("confirmation_epoch")], sort_keys=True)
-        token = sha256(binding.encode()).hexdigest()
+        token = review_token(stream, record, stats, review)
         if confirmation is None:
             return dict(deleted=False, disk=review, confirmation=token)
         if confirmation != token:

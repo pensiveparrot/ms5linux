@@ -15,6 +15,28 @@ from vdi import (BLOCK, DATA, FREE, LOG, MAX_BLOCKS, ZERO, clone, create, inspec
                  locked, parse, publish, read_sector, recover, store, write_sector)
 
 
+def interrupt_write(path, stage, sector=2050):
+    # Terminate without closing the writer or running Python cleanup.
+    script = """
+import os, sys, vdi
+from pathlib import Path
+remaining = int(sys.argv[2])
+sync = vdi.flush
+def crash(stream):
+    global remaining
+    sync(stream)
+    remaining -= 1
+    if not remaining:
+        os._exit(31)
+vdi.flush = crash
+vdi.write_sector(Path(sys.argv[1]), int(sys.argv[3]), b'M'*512)
+"""
+    result = subprocess.run([sys.executable, "-c", script, path, str(stage), str(sector)],
+                            cwd=Path(__file__).parent, timeout=20)
+    if result.returncode != 31:
+        raise RuntimeError(f"writer did not reach flush {stage}: {result.returncode}")
+
+
 class Disks(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -157,7 +179,7 @@ class Disks(unittest.TestCase):
         command("write-sector", "5", "ab", expected=2)
         command("write-sector", "5", "ab"*512)
         self.assertEqual(command("read-sector", "5"), "ab"*512)
-        self.crash(self.source, 2)
+        interrupt_write(self.source, 2)
         self.assertEqual(json.loads(command("inspect"))["pending_sector"], 2050)
         command("validate", expected=2)
         command("recover")
@@ -177,26 +199,6 @@ class Disks(unittest.TestCase):
                 write_sector(self.target, 0, bytes(512))
         self.assertEqual(before, self.source.read_bytes())
 
-    def crash(self, path, stage):
-        # Terminate without closing the writer or running Python cleanup.
-        script = """
-import os, sys, vdi
-from pathlib import Path
-remaining = int(sys.argv[2])
-sync = vdi.flush
-def crash(stream):
-    global remaining
-    sync(stream)
-    remaining -= 1
-    if not remaining:
-        os._exit(31)
-vdi.flush = crash
-vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
-"""
-        result = subprocess.run([sys.executable, "-c", script, path, str(stage)],
-                                cwd=Path(__file__).parent, timeout=20)
-        self.assertEqual(result.returncode, 31)
-
     def test_process_exit_at_each_flush(self):
         for fixed in (False, True):
             for stage in range(1, 5):
@@ -204,7 +206,7 @@ vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
                     path = self.root/f"cut-{fixed}-{stage}.vdi"
                     create(path, 2, fixed)
                     write_sector(path, 1, b"A"*512)
-                    self.crash(path, stage)
+                    interrupt_write(path, stage)
                     if stage < 4:
                         self.assertEqual(inspect_disk(path)["pending_sector"], 2050)
                         with self.assertRaises(ValueError):
@@ -222,7 +224,7 @@ vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
 
     def test_short_allocation_and_second_interruption(self):
         create(self.source, 2)
-        self.crash(self.source, 1)
+        interrupt_write(self.source, 1)
         with self.source.open("ab") as stream:
             stream.write(b"!"*8192)
         with patch("vdi.os.fsync", side_effect=OSError("storage full")):
@@ -272,7 +274,7 @@ vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
 
     def test_interrupted_mapping(self):
         create(self.source, 2)
-        self.crash(self.source, 2)
+        interrupt_write(self.source, 2)
         with self.source.open("r+b") as stream:
             stream.seek(BLOCK+4)
             stream.write(bytes(4))
@@ -281,7 +283,7 @@ vdi.write_sector(Path(sys.argv[1]), 2050, b'M'*512)
 
     def test_corrupt_or_foreign_journal(self):
         create(self.source, 2)
-        self.crash(self.source, 1)
+        interrupt_write(self.source, 1)
         original = self.source.read_bytes()
         for offset in (LOG, LOG+128, LOG+1023, 392, 408, BLOCK, 388):
             damaged = bytearray(original)

@@ -402,6 +402,8 @@ def run(args):
             return standalone_disk(root, doc, stack, args)
         if action == "delete-disk":
             return managed.remove(doc, args.uuid, args.confirm, lambda state: save(root, state))
+        if action == "recover-disk":
+            return managed.recover(doc, args.uuid, args.confirm)
         incoming = None
         if action == "import-profile":
             confirmation = args.confirm
@@ -549,6 +551,9 @@ def parser():
     remove = actions.add_parser("delete-disk", help="review removal of an unreferenced managed VDI")
     remove.add_argument("uuid", help="disk UUID from disks")
     remove.add_argument("--confirm", help="permanently delete using the exact preview token")
+    recover = actions.add_parser("recover-disk", help="review a managed disk's interrupted sector write")
+    recover.add_argument("uuid", help="disk UUID from disks")
+    recover.add_argument("--confirm", help="replay the write using the exact preview token")
     descriptions = dict(create="prepare a stopped machine with a new or existing disk",
                         configure="change resources, attachments and boot order",
                         show="show saved settings without accessing the media",
