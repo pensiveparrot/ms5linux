@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from vdi import (BLOCK, DATA, FREE, LOG, MAX_BLOCKS, ZERO, clone, create, inspect_disk,
+from vdi import (BLOCK, DATA, FREE, LOG, MAX_BLOCKS, ZERO, clone, compare, create, inspect_disk,
                  locked, parse, publish, read_sector, recover, store, write_sector)
 
 
@@ -84,6 +84,64 @@ class Disks(unittest.TestCase):
             self.assertEqual(image.read(stream, 0), b"\x02"*BLOCK)
             self.assertEqual(image.read(stream, 1), b"\x01"*BLOCK)
             self.assertEqual(image.read(stream, 2), ZERO)
+
+    def test_compare_logical_sectors_and_cli(self):
+        create(self.source, 3)
+        create(self.target, 3, True)
+        self.assertTrue(compare(self.source, self.target)["equal"])
+        for sector in (0, 2047, 2048, 2049, 6143):
+            write_sector(self.source, sector, b"M"*512)
+        before = [p.read_bytes() for p in (self.source, self.target)]
+        output = subprocess.check_output([sys.executable, Path(__file__).with_name("vdi.py"),
+                                          "compare", self.source, self.target])
+        report = json.loads(output)
+        self.assertFalse(report["same_uuid"])
+        self.assertFalse(report["equal"])
+        self.assertEqual(report["changed_sectors"], 5)
+        self.assertEqual(report["range_count"], 3)
+        self.assertEqual(report["omitted_ranges"], 0)
+        self.assertEqual(report["ranges"], [
+            dict(first_sector=0, sector_count=1),
+            dict(first_sector=2047, sector_count=3),
+            dict(first_sector=6143, sector_count=1)])
+        self.assertEqual(report["ranges"], compare(self.target, self.source)["ranges"])
+        self.assertEqual(before, [p.read_bytes() for p in (self.source, self.target)])
+
+    def test_compare_sparse_and_bounded_ranges(self):
+        create(self.source, MAX_BLOCKS)
+        block = (b"X"*512 + bytes(512))*1024
+        publish(self.target, MAX_BLOCKS, [MAX_BLOCKS-1], lambda _: block)
+        report = compare(self.source, self.target)
+        self.assertEqual(report["changed_sectors"], 1024)
+        self.assertEqual(report["range_count"], 1024)
+        self.assertEqual(report["omitted_ranges"], 1008)
+        self.assertEqual(len(report["ranges"]), 16)
+        self.assertEqual(report["ranges"][-1]["first_sector"], (MAX_BLOCKS-1)*2048 + 30)
+
+    def test_compare_explicit_zero_and_physical_order(self):
+        publish(self.source, 3, [0, 1], lambda i: bytes([i+1])*BLOCK)
+        with self.source.open("r+b") as stream:
+            stream.seek(BLOCK)
+            stream.write(bytes.fromhex("01000000 00000000 feffffff"))
+        clone(self.source, self.target, True)
+        self.assertTrue(compare(self.source, self.target)["equal"])
+        self.target.write_bytes(self.source.read_bytes())
+        self.assertTrue(compare(self.source, self.target)["same_uuid"])
+
+    def test_compare_rejects_unsafe_or_incompatible_disks(self):
+        create(self.source, 2)
+        create(self.target, 1)
+        with self.assertRaisesRegex(ValueError, "capacities"):
+            compare(self.source, self.target)
+        with locked(self.target), self.assertRaises(OSError):
+            compare(self.source, self.target)
+        with self.assertRaises(OSError):
+            compare(self.source, self.source)
+        with self.target.open("r+b") as stream:
+            stream.seek(BLOCK)
+            stream.write(bytes(4))
+        with self.assertRaisesRegex(ValueError, "out-of-range"):
+            compare(self.source, self.target)
 
     def test_invalid_metadata(self):
         publish(self.source, 3, [0, 1], lambda _: ZERO)

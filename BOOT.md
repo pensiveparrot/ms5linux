@@ -973,6 +973,19 @@ On Windows the editor opens an existing regular file without sharing and verifie
 
 An interrupted command can leave a private .ms5-vdi- staging directory. Preserve the source and validate any published output before use. The tool has no automatic cleanup after process termination or guest UI. Host power-loss durability of directory changes remains unqualified.
 
+### Compare stopped virtual disks
+
+Power off both machines and release the disk files. Compare two distinct standalone files of the same virtual capacity. The second example uses the UUIDs from `python tools/machine.py disks` for two disks in one registry.
+
+~~~powershell
+python tools/vdi.py compare build/ms5linux-x86_64.vdi build/fixed-boot.vdi
+python tools/machine.py compare-disks SOURCE_UUID CLONE_UUID
+~~~
+
+Read the JSON field `equal` to check guest-visible contents. A successful comparison returns status zero even when differences exist. For a fresh independent clone, expect `equal` to be true and `same_uuid` to be false. Fixed and dynamic allocation, physical block order and explicit zero blocks can differ without changing guest data. Matching UUIDs alone say nothing about content.
+
+`changed_sectors` counts differing 512-byte sectors. The first 16 contiguous ranges appear in logical order, each with a zero-based `first_sector` and a `sector_count`. `range_count` and `omitted_ranges` include differences beyond the display limit. No sector payload is printed. A comparison reads both disks under exclusive locks and rejects invalid containers, pending journal writes and unequal capacities. It never replays a journal or writes to either image.
+
 ### Journaled sector writes
 
 Use a stopped, disposable image on a trusted local filesystem. Sector numbers start at zero. Each command replaces one 512-byte sector in place. Picking the wrong sector can destroy a filesystem. Keep the pristine build separate. This PowerShell example uses the empty dynamic disk created above.

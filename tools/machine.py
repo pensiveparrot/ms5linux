@@ -226,12 +226,18 @@ def nonzero_blocks(stream, source):
             yield i
 
 
-def disk_space(doc, stack, key, scan):
+def open_managed_disk(doc, stack, key):
     record = managed.lookup(doc, key)
     path = Path(record["path"])
     stream, source, info = open_disk(stack, path, inventory=doc["managed_disks"])
     if info["uuid"] != key:
         raise ValueError("disk identity changed")
+    return stream, source, info
+
+
+def disk_space(doc, stack, key, scan):
+    stream, source, info = open_managed_disk(doc, stack, key)
+    path = Path(info["path"])
     growth = remaining_growth(info)
     if scan:
         count = sum(1 for _ in nonzero_blocks(stream, source))
@@ -567,6 +573,12 @@ def run(args):
             return check_group(doc, stack, args.machines)
         if action == "disks":
             return managed.inventory(doc)
+        if action == "compare-disks":
+            if args.left == args.right:
+                raise ValueError("select two distinct managed disks")
+            left, a, _ = open_managed_disk(doc, stack, args.left)
+            right, b, _ = open_managed_disk(doc, stack, args.right)
+            return vdi.compare_images(left, a, right, b)
         if action == "disk-space":
             return disk_space(doc, stack, args.uuid, args.scan)
         if action == "staging":
@@ -738,6 +750,9 @@ def parser():
     incoming.add_argument("--boot-next", choices=("disk", "iso"), help="prefer this medium for one handoff")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
+    compare = actions.add_parser("compare-disks", help="compare guest-visible sectors on two stopped managed VDIs")
+    compare.add_argument("left", help="first managed disk UUID")
+    compare.add_argument("right", help="second managed disk UUID")
     space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")
     space.add_argument("uuid", help="disk UUID from disks")
     space.add_argument("--scan", action="store_true", help="read mapped blocks to size a dynamic clone")

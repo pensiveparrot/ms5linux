@@ -110,6 +110,10 @@ Open regular files through owner-authorized handles. Lock by file identity acros
 
 Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
 
+### Offline disk comparison
+
+Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, validates equal capacities and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.
+
 ### Registered machine group checks
 
 The host manager resolves names and IDs under the registry lock, rejects duplicate IDs and verifies each selected profile on a copy. One exit stack holds every VDI lock through the final resource sample. The report derives effective boot order without consuming the saved override. ISO digests are checked at inspection time. The manager samples free space once per filesystem device identified by the open disk handle. Each disk contributes its maximum VDI length minus its verified current length to that device only.

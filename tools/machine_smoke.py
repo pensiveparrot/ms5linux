@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from build import ESP, LENGTH, ROOT_SECTORS
 import machine
 from rescue import verify_system
 import smoke
@@ -218,12 +219,23 @@ def run():
                 or estimate["dynamic_clone_bytes"] != dynamic["file_bytes"]
                 or dynamic["file_bytes"] >= fixed["file_bytes"]):
             raise RuntimeError("expected an independent compact dynamic disk")
+        compare = ("compare-disks", fixed["uuid"], dynamic["uuid"])
+        initial = manager(*compare)
+        if not initial["equal"] or initial["same_uuid"]:
+            raise RuntimeError("clone differs from the source or reused its UUID")
         manager("create", "Copy", "--disk-id", dynamic["uuid"], "--ram-mib", "1024")
         if manager("firmware", "Copy")["variables"]:
             raise RuntimeError("disk clone inherited source profile variables")
         second = uuid4().hex.encode()
         manager("firmware", "Copy", *variable, "--set", second.decode())
         boot("Copy", dynamic, "clone-write", (first, second))
+        edited = manager(*compare)
+        root_start = ESP + LENGTH
+        if (edited["equal"] or edited["omitted_ranges"]
+                or any(r["first_sector"] < root_start
+                       or r["first_sector"] + r["sector_count"] > root_start + ROOT_SECTORS
+                       for r in edited["ranges"])):
+            raise RuntimeError("expected changes only in the clone's guest file table")
         from test_vdi import interrupt_write
         sector = 110 * 2048  # Unpartitioned space on this disposable developer image.
         path = Path(dynamic["path"])
@@ -259,6 +271,11 @@ def run():
             raise RuntimeError("replayed allocation did not consume one block")
         print("PASS dynamic clone estimate and managed VDI growth")
         boot("Copy", dynamic, "clone-restart", second)
+        replayed = manager(*compare)
+        if (replayed["changed_sectors"] != edited["changed_sectors"] + 1
+                or replayed["ranges"] != edited["ranges"] + [dict(first_sector=sector, sector_count=1)]):
+            raise RuntimeError("replay and cold boot changed unexpected sectors")
+        print("PASS logical clone comparison before edits and after journal recovery")
         group = manager("guest-plans", path, "--select", "Lab", "--select", "Copy")
         required = {key: entry["required"] for key, entry in group["budget"].items()}
         if required != dict(cpus=3, ram_mib=2048, total_ram_mib=3328, initial_bytes=133*vdi.BLOCK,

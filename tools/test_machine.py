@@ -537,6 +537,30 @@ class Profiles(unittest.TestCase):
             self.assertEqual(info["growth_shortfall_bytes"], 0)
             self.assertEqual(info["clone_shortfall_bytes"], 0)
 
+    def test_compare_managed_disks(self):
+        a = self.call("create-disk", "--size-mib", 3)
+        b = self.call("clone-disk", "--disk-id", a["uuid"], "--format", "fixed")
+        action = ("compare-disks", a["uuid"], b["uuid"])
+        self.assertTrue(self.call(*action)["equal"])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.call("compare-disks", a["uuid"], a["uuid"])
+        with self.assertRaisesRegex(ValueError, "manager-owned"):
+            self.call("compare-disks", a["uuid"], "missing")
+        path = Path(b["path"])
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*action)
+        vdi.write_sector(Path(a["path"]), 5, b"x"*512)
+        self.assertEqual(self.call(*action)["ranges"], [dict(first_sector=5, sector_count=1)])
+        interrupt_write(path, 1)
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call(*action)
+        self.assertEqual(path.read_bytes(), before)
+        path.rename(self.base/"other.vdi")
+        vdi.create(path, 3, True)
+        with self.assertRaises(ValueError):
+            self.call(*action)
+
     def test_disk_space_rejects_unsafe_sources(self):
         disk = self.call("create-disk", "--size-mib", 3)
         path = Path(disk["path"])

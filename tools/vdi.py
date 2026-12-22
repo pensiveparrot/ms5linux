@@ -321,10 +321,46 @@ def clone(source, target, fixed=None):
                        fixed=image.fixed if fixed is None else fixed)
 
 
+def compare_images(left_stream, left, right_stream, right):
+    """Compare guest-visible sectors while the caller holds both image locks."""
+    if len(left.slots) != len(right.slots):
+        raise ValueError("comparison requires equal virtual capacities")
+    ranges = []
+    changed = runs = 0
+    previous = None
+    for index, (a, b) in enumerate(zip(left.slots, right.slots)):
+        if a >= FREE-1 and b >= FREE-1:
+            continue
+        first = left.read(left_stream, index)
+        second = right.read(right_stream, index)
+        if first == second:
+            continue
+        for offset in range(0, BLOCK, 512):
+            if first[offset:offset+512] == second[offset:offset+512]:
+                continue
+            sector = (index*BLOCK + offset)//512
+            changed += 1
+            if previous is None or sector != previous + 1:
+                runs += 1
+                if runs <= 16:
+                    ranges.append(dict(first_sector=sector, sector_count=1))
+            elif runs <= 16:
+                ranges[-1]["sector_count"] += 1
+            previous = sector
+    return dict(left=left.info(), right=right.info(), equal=changed == 0,
+                same_uuid=left.disk_id == right.disk_id, changed_sectors=changed,
+                range_count=runs, ranges=ranges, omitted_ranges=runs-len(ranges))
+
+
+def compare(source, target):
+    with locked(source) as left, locked(target) as right:
+        return compare_images(left, parse(left), right, parse(right))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(required=True, dest="action")
-    for name in ("create", "inspect", "validate", "clone", "read-sector", "write-sector", "recover"):
+    for name in ("create", "inspect", "validate", "clone", "compare", "read-sector", "write-sector", "recover"):
         sub = actions.add_parser(name)
         sub.add_argument("path", type=Path)
         if name in ("read-sector", "write-sector"):
@@ -333,12 +369,15 @@ def main():
             sub.add_argument("hex_data", help="exactly 512 bytes in hexadecimal")
         if name == "create":
             sub.add_argument("mib", type=int)
-        if name == "clone":
+        if name in ("clone", "compare"):
             sub.add_argument("target", type=Path)
         if name in ("create", "clone"):
             sub.add_argument("--fixed", action="store_true", default=None)
     args = parser.parse_args()
     try:
+        if args.action == "compare":
+            print(json.dumps(compare(args.path, args.target), indent=2))
+            return
         if args.action == "inspect":
             print(json.dumps(inspect_disk(args.path), indent=2))
             return
