@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Deliverables
 
+For the [experimental live ISO](BOOT.md#live-iso), run `python tools/test_build.py` after building. Check the El Torito checksum and EFI platform, volume length in both byte orders, FAT mirrors and boot file cluster chain. Compare the extracted EFI file with the live build and the embedded program records with the VDI. Run `python tools/live_smoke.py` to boot from optical media without a disk, then with a marked disposable 64 GiB dynamic control VDI. Each boot must start with an empty RAM session, run all four programs, retain the marker after a shell fault and power off through ACPI. Verify both media hashes after closing the VM. This covers live boot only. Installation and physical host qualification remain open.
+
 For M1 publish the experimental VDI and applicable evidence only. From M2 onward publish a dynamically allocated standalone ms5linux-x86_64.vdi, a bootable ms5linux-x86_64.iso, signed checksums, source revision, dependency inventory, build instructions, machine settings, compatibility matrix, test report and recovery notes. Keep binaries in release storage. Never distribute personal accounts, passwords, signing secrets, machine IDs or reused host keys. Generate unique guest identities on first boot.
 
 Produce the VDI from the same offline closure as the ISO. Partition a blank virtual drive, install the bootloader and system, reset first-boot state, shut down cleanly and export without snapshot parents or host paths. Verify the exported download on a second host. Provide an optional OVA only after testing import.

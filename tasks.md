@@ -45,7 +45,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M2 · Installation and recovery — OS-02
 
-- [ ] Build the offline ISO, disk selector, partitioner, account setup and recovery entry.
+- [x] Build a reproducible UEFI live ISO with embedded programs and a RAM filesystem. Verify diskless boot, shell restart, ACPI shutdown and preservation of a marked control VDI.
+- [ ] Add the offline installation payload, disk selector, partitioner, account setup and recovery entry. Verify installation to a blank 64 GiB disk.
 - [ ] Implement store verification, profile changes, generation rollback and interrupted-install recovery.
 - [ ] Test each write boundary and compare the unrelated control disk before and after installation.
 

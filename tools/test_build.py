@@ -13,6 +13,59 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class LiveOptical(unittest.TestCase):
+    def test_catalog_and_firmware(self):
+        data = (OUT/"ms5linux-x86_64.iso").read_bytes()
+
+        def sector(index):
+            return data[2048*index:2048*(index+1)]
+
+        self.assertEqual(sector(16)[:7], b"\x01CD001\x01")
+        for endian, offset in (("<", 80), (">", 84)):
+            self.assertEqual(unpack_from(endian+"I", sector(16), offset)[0]*2048, len(data))
+        self.assertEqual(sector(17)[7:30], b"EL TORITO SPECIFICATION")
+        self.assertEqual(sector(18)[:7], b"\xffCD001\x01")
+        catalog = sector(unpack_from("<I", sector(17), 71)[0])
+        self.assertEqual(sum(unpack_from("<16H", catalog)) & 65535, 0)
+        self.assertEqual(catalog[:2], b"\x01\xef")
+        self.assertEqual(catalog[30:34], b"\x55\xaa\x88\x00")
+        sectors, start = unpack_from("<HI", catalog, 38)
+        volume = data[start*2048:]
+        self.assertEqual(len(volume), sectors*512)
+        self.assertEqual(volume[510:512], b"\x55\xaa")
+        self.assertEqual(unpack_from("<H", volume, 19)[0], sectors)
+        table = volume[512:13*512]
+        self.assertEqual(table, volume[13*512:25*512])
+        self.assertEqual(volume[25*512:25*512+11], b"EFI        ")
+        base = 57*512
+        self.assertEqual(volume[base+64:base+75], b"BOOT       ")
+        entry = base+1024+64
+        self.assertEqual(volume[entry:entry+11], b"BOOTX64 EFI")
+        cluster, size = unpack_from("<HI", volume, entry+26)
+        firmware = bytearray()
+        visited = set()
+        while cluster != 0xfff:
+            self.assertNotIn(cluster, visited)
+            visited.add(cluster)
+            offset = base+(cluster-2)*1024
+            self.assertTrue(base <= offset <= len(volume)-1024)
+            firmware.extend(volume[offset:offset+1024])
+            pair = unpack_from("<H", table, cluster*3//2)[0]
+            cluster = (pair >> (4 if cluster % 2 else 0)) & 0xfff
+        self.assertEqual(firmware[:size], (OUT/"live/boot.efi").read_bytes())
+        self.assertIn((OUT/"live/programs.bin").read_bytes(), firmware)
+        self.assertIn(b"MS5 LIVE root=ram", firmware)
+        self.assertNotIn(b"MS5 root=ahci", firmware)
+
+    def test_payload_limits_and_repeatability(self):
+        from live_iso import iso
+        for payload in (b"", bytes(4*1024*1024)):
+            with self.assertRaises(ValueError):
+                iso(payload)
+        self.assertEqual(iso((OUT/"live/boot.efi").read_bytes()),
+                         (OUT/"ms5linux-x86_64.iso").read_bytes())
+
+
 class Unicode(unittest.TestCase):
     def test_decoder_font_and_groups(self):
         rustc, linker = toolchain()
@@ -135,12 +188,15 @@ class ProgramAudit(unittest.TestCase):
             first, last, flags = unpack_from("<QQQ", read(2,512), 288)
             self.assertEqual((first,last,flags), (198690,198689+17*len(PROGRAMS),1 << 60))
             catalog = (OUT/"apps.idx").read_bytes()
+            live = (OUT/"live/programs.bin").read_bytes()
+            self.assertEqual(len(live), 17*512*len(PROGRAMS))
             self.assertEqual(len(catalog), 21*len(PROGRAMS))
             for i, name in enumerate(PROGRAMS):
                 with self.subTest(app=name):
                     key, checksum, access = unpack_from("<16sIB", catalog, 21*i)
                     image = read(first+17*i, 17*512)
                     self.assertEqual(key.rstrip(b"\0"), name.encode())
+                    self.assertEqual(image, live[i*17*512:(i+1)*17*512])
                     self.assertEqual(image[:8], b"MS5APP02")
                     self.assertEqual(image[12:28], key)
                     self.assertEqual(image[8:12] + image[512:], user_image((OUT/f"{name}.exe").read_bytes()))

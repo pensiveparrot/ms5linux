@@ -1,4 +1,4 @@
-"""Build the standalone development VDI with Python, rustc and LLD."""
+"""Build the persistent VDI and live ISO with Python, rustc and LLD."""
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ from uuid import UUID
 from zlib import crc32
 
 from vdi import BLOCK, publish
+from live_iso import iso
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build"
@@ -239,6 +240,19 @@ def compile_user(name, rustc, linker):
     (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
 
 
+def compile_efi(rustc, linker, dest, flags):
+    obj, efi = dest/"boot.obj", dest/"boot.efi"
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                    *flags, "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
+                    "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
+                    f"/map:{dest/'boot.map'}", f"/out:{efi}", obj], cwd=ROOT, check=True)
+    payload = efi.read_bytes()
+    audit(payload, (dest/"boot.map").read_text())
+    return obj, efi, payload
+
+
 def build(power_test=False):
     OUT.mkdir(exist_ok=True)
     rustc, linker = toolchain()
@@ -259,16 +273,8 @@ def build(power_test=False):
     (OUT/"apps.idx").write_bytes(catalog)
     dest = OUT/"power" if power_test else OUT
     dest.mkdir(exist_ok=True)
-    obj, efi = dest/"boot.obj", dest/"boot.efi"
     flags = ["--cfg", "power_test"] if power_test else []
-    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
-                    *flags, "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
-    subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
-                    "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
-                    f"/map:{dest/'boot.map'}", f"/out:{efi}", obj], cwd=ROOT, check=True)
-    payload = efi.read_bytes()
-    audit(payload, (dest/"boot.map").read_text())
+    obj, efi, payload = compile_efi(rustc, linker, dest, flags)
     if (b"CUT data-pending" in payload) != power_test:
         raise ValueError("unexpected power test configuration")
     if not power_test:
@@ -281,9 +287,22 @@ def build(power_test=False):
     path = dest/"ms5linux-x86_64.vdi"
     disk.write(path)
     files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), ROOT/"tools/vdi.py", obj, efi, path]
+    if not power_test:
+        live = OUT/"live"
+        live.mkdir(exist_ok=True)
+        (live/"programs.bin").write_bytes(program)
+        live_obj, live_efi, live_payload = compile_efi(rustc, linker, live, ["--cfg", "live"])
+        if b"MS5 LIVE root=ram" not in live_payload or b"MS5 root=ahci" in live_payload:
+            raise ValueError("unexpected live storage configuration")
+        optical = OUT/"ms5linux-x86_64.iso"
+        optical.write_bytes(iso(live_payload))
+        files.extend([ROOT/"tools/live_iso.py", live/"programs.bin", live_obj, live_efi, optical])
+        print(optical, hashlib.sha256(optical.read_bytes()).hexdigest())
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
+    if not power_test:
+        manifest["guest"].append("ISO/EFI/BOOT/BOOTX64.EFI with embedded MS5APP02 programs")
     (dest/"manifest.json").write_text(json.dumps(manifest, indent=2))
     print(path, manifest["sha256"][path.relative_to(ROOT).as_posix()])
     return path

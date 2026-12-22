@@ -29,6 +29,9 @@ pub extern "win64" fn start() -> ! {
         print(b"FAIL root-fs\r\n");
         crate::halt();
     };
+    #[cfg(live)]
+    print(b"MS5 LIVE root=ram - files disappear on power off or restart\r\n");
+    #[cfg(not(live))]
     print(b"MS5 root=ahci ms5fs-v2\r\n");
     unsafe { crate::task::run(fs, keyboard) }
 }

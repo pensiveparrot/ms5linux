@@ -56,6 +56,7 @@ const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<I
 
 // Static mount buffers keep both images off the kernel stack.
 static mut FIRST: Image = [[0; 512]; 17];
+#[cfg(not(live))]
 static mut SECOND: Image = [[0; 512]; 17];
 
 impl Snapshot {
@@ -73,6 +74,7 @@ impl Snapshot {
         (!crc).to_le_bytes()
     }
 
+    #[cfg(not(live))]
     fn valid(&self) -> bool {
         if &self.magic != MAGIC
             || self.checksum != self.crc()
@@ -111,12 +113,20 @@ impl Snapshot {
 pub struct Root {
     pub(crate) disk: Disk,
     current: &'static mut Snapshot,
+    #[cfg(not(live))]
     second: bool,
 }
 
 impl Root {
     pub fn sync(&mut self) -> bool {
-        self.disk.flush()
+        #[cfg(not(live))]
+        {
+            self.disk.flush()
+        }
+        #[cfg(live)]
+        {
+            true
+        }
     }
     pub fn read(&self, name: &[u8]) -> Option<&[u8]> {
         if !valid_name(name) {
@@ -130,6 +140,16 @@ impl Root {
     }
 
     // Safety: called once by the boot CPU before any task can access the buffers.
+    #[cfg(live)]
+    pub unsafe fn mount(disk: Disk) -> Option<Self> {
+        // FIRST starts zeroed. No persistent volume is read or initialized.
+        let current = &mut *core::ptr::addr_of_mut!(FIRST).cast::<Snapshot>();
+        current.magic = *MAGIC;
+        current.checksum = current.crc();
+        Some(Self { disk, current })
+    }
+
+    #[cfg(not(live))]
     pub unsafe fn mount(mut disk: Disk) -> Option<Self> {
         let left = core::ptr::addr_of_mut!(FIRST);
         let right = core::ptr::addr_of_mut!(SECOND);
@@ -238,11 +258,16 @@ impl Root {
         };
         self.current.generation = next.to_le_bytes();
         self.current.checksum = self.current.crc();
-        if !self.disk.save(!self.second, self.current.bytes()) {
-            print(b"FAIL write-or-flush\r\n");
-            crate::halt();
+        #[cfg(live)]
+        print(b"saved in RAM only\r\n");
+        #[cfg(not(live))]
+        {
+            if !self.disk.save(!self.second, self.current.bytes()) {
+                print(b"FAIL write-or-flush\r\n");
+                crate::halt();
+            }
+            self.second = !self.second;
+            print(b"flushed\r\n");
         }
-        self.second = !self.second;
-        print(b"flushed\r\n");
     }
 }

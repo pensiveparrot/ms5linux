@@ -120,6 +120,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 serial::print(data);
             } else if crate::text::valid(data) {
                 match (op, data) {
+                    (2, b"pwd") => serial::print(if cfg!(live) {
+                        b"/ (live RAM only)\r\n"
+                    } else {
+                        b"/ (ahci)\r\n"
+                    }),
                     (2, b"ticks") => report(ticks() as usize),
                     (2, b"mem") => report(crate::frames::free()),
                     (2, b"irqs") => crate::input::report(),

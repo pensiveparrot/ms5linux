@@ -155,6 +155,9 @@ impl Screen {
         self.rect(24, 15, 28, 26, RED);
         self.glyph(33, 21, b'M', BG);
         self.label(66, 21, b"ms5linux", FG);
+        #[cfg(live)]
+        self.label(184, 21, b"/  LIVE   RAM files only", RED);
+        #[cfg(not(live))]
         self.label(184, 21, b"/  Console", MUTED);
         self.label(self.width.saturating_sub(156), 21, b"x86-64 UEFI", MUTED);
         let foot = self.height.saturating_sub(38);

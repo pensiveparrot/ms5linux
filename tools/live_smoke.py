@@ -1,0 +1,83 @@
+"""Boot the live ISO without storage, then with a marked disposable control disk."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from smoke import OUT, boot, vbox, wait_poweroff
+import machine
+import vdi
+
+
+def exercise(conn, log, phase, token, vm):
+    conn.settimeout(30)
+
+    def receive(end, expected):
+        data = bytearray()
+        while not data.endswith(end):
+            chunk = conn.recv(4096)
+            if not chunk or len(data) > 65536:
+                raise RuntimeError("incomplete live response")
+            log.write(chunk)
+            log.flush()
+            data.extend(chunk)
+        if expected not in data or b"FAIL " in data:
+            raise RuntimeError(repr(data[-800:]))
+
+    prompt = b"ms5> "
+    receive(prompt, b"MS5 LIVE root=ram")
+    for line, expected in [
+        (b"pwd", b"/ (live RAM only)"),
+        (b"cat session", b"error: absent"),
+        (b"write session " + token, b"saved in RAM only"),
+        (b"cat session", b"\r\n" + token + b"\r\n"),
+        (b"wc session", b"1 words, 32 bytes"),
+        (b"grep session " + token, b"\r\n" + token + b"\r\n"),
+        (b"calc 6 * 7", b"\r\n42\r\n"),
+        (b"irqs", b"sata=00000000"),
+    ]:
+        conn.sendall(line+b"\r")
+        receive(prompt, expected)
+    vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
+    for line, expected in [
+        (b"run vmem", b"16 released"),
+        (b"probe-restart", b"MS5 shell restart fault=6"),
+        (b"cat session", b"\r\n" + token + b"\r\n"),
+    ]:
+        conn.sendall(line+b"\r")
+        receive(prompt, expected)
+    conn.sendall(b"shutdown\r")
+    receive(b"MS5 shutdown discarding RAM files\r\n", b"MS5 shutdown discarding RAM files")
+    wait_poweroff(vm)
+
+
+def run():
+    optical = OUT/"ms5linux-x86_64.iso"
+    before = sha256(optical.read_bytes()).digest()
+    with TemporaryDirectory(dir=OUT) as directory:
+        disk = Path(directory)/"control.vdi"
+        vdi.create(disk, 65536)
+        args = machine.parser().parse_args(["--root", directory, "create", "Live",
+                                            "--disk", str(disk), "--iso", str(optical)])
+        profile = machine.run(args)
+        if profile["boot_order"] != ["iso", "disk"] or not profile["iso"]["read_only"]:
+            raise ValueError("unexpected live boot settings")
+        optical = Path(profile["iso"]["path"])
+        vdi.write_sector(disk, 2048, uuid4().bytes * 32)
+        original = sha256(disk.read_bytes()).digest()
+        try:
+            for phase, target in (("live", None), ("live-control", disk)):
+                boot(target, phase, uuid4().hex.encode(), exercise, optical=optical)
+        finally:
+            vbox("closemedium", "dvd", optical, check=False)
+            vbox("closemedium", "disk", disk, check=False)
+        if sha256(disk.read_bytes()).digest() != original or sha256(optical.read_bytes()).digest() != before:
+            raise RuntimeError("live boot changed media")
+        (OUT/"live-media.log").write_text(
+            f"Unchanged ISO SHA256 {before.hex()}\nUnchanged control VDI SHA256 {original.hex()}\n",
+            encoding="ascii")
+        print("PASS unchanged ISO and control disk")
+
+
+if __name__ == "__main__":
+    run()

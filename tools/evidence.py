@@ -1,4 +1,4 @@
-"""Package existing local M1 test output for a clean checkout. No upload."""
+"""Package existing local boot test output for a clean checkout. No upload."""
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -33,6 +33,11 @@ def evidence_files():
 
     yield ROOT/"BOOT.md"
     yield OUT/"ms5linux-x86_64.vdi"
+    yield OUT/"ms5linux-x86_64.iso"
+    yield OUT/"live-media.log"
+    for phase in ("live", "live-control"):
+        yield OUT/f"{phase}.log"
+        yield OUT/f"{phase}.png"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
               "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra",
               "machine-write", "machine-restart")
@@ -62,6 +67,19 @@ def package():
     for mode in MODES:
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
+
+    digest = sha256(files["build/ms5linux-x86_64.iso"]).hexdigest()
+    media = files["build/live-media.log"].splitlines()
+    if (len(media) != 2 or media[0] != f"Unchanged ISO SHA256 {digest}".encode()
+            or not re.fullmatch(rb"Unchanged control VDI SHA256 [0-9a-f]{64}", media[1])):
+        raise ValueError("wrong live image evidence")
+    for phase in ("live", "live-control"):
+        log = files[f"build/{phase}.log"]
+        match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
+        if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
+                or b"MS5 shutdown discarding RAM files" not in log):
+            raise ValueError(f"missing live session evidence: {phase}")
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:

@@ -105,6 +105,9 @@ pub unsafe fn shutdown() {
         crate::serial::print(b"error: ACPI S5 unavailable\r\n");
         return;
     };
+    #[cfg(live)]
+    crate::serial::print(b"MS5 shutdown discarding RAM files\r\n");
+    #[cfg(not(live))]
     crate::serial::print(b"MS5 shutdown flushed\r\n");
     let previous: u16;
     asm!("in ax, dx",in("dx") port,out("ax") previous);

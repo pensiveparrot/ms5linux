@@ -41,6 +41,19 @@ def wait_screen(vm, reference, capture):
     raise RuntimeError(f"{capture} did not match {reference}")
 
 
+def wait_poweroff(vm):
+    deadline = time.monotonic()+15
+    while time.monotonic() < deadline:
+        state = vbox("showvminfo", vm, "--machinereadable", check=False)
+        # VBox briefly loses the console lock as the VM powers down.
+        if state.returncode and "VBOX_E_INVALID_OBJECT_STATE" in state.stderr:
+            continue
+        state.check_returncode()
+        if 'VMState="poweroff"' in state.stdout.splitlines():
+            return
+    raise RuntimeError("guest did not power down")
+
+
 def exercise(conn, log, phase, token, vm):
     deadline = time.monotonic() + 60
 
@@ -161,16 +174,7 @@ def exercise(conn, log, phase, token, vm):
         receive(b"ms5> ", b"flushed")
         conn.sendall(b"shutdown\r")
         receive(b"MS5 shutdown flushed\r\n", b"MS5 shutdown flushed")
-        deadline = time.monotonic()+15
-        while time.monotonic() < deadline:
-            state = vbox("showvminfo", vm, "--machinereadable", check=False)
-            # VBox briefly loses the console lock as the VM powers down.
-            if state.returncode and "VBOX_E_INVALID_OBJECT_STATE" in state.stderr:
-                continue
-            state.check_returncode()
-            if 'VMState="poweroff"' in state.stdout.splitlines():
-                return
-        raise RuntimeError("guest did not power down")
+        return wait_poweroff(vm)
     if phase == "control":
         vbox("controlvm", vm, "screenshotpng", OUT/"prompt.png")
         keyboard_demo(vm)
@@ -367,7 +371,7 @@ def exercise(conn, log, phase, token, vm):
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
 
-def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2):
+def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=None):
     vm = "ms5-test-" + uuid.uuid4().hex
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -381,8 +385,13 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2):
                  "--graphicscontroller", "vmsvga", "--vram", "128",
                  "--uart1", "0x3F8", "4", "--uartmode1", "tcpclient", f"127.0.0.1:{port}")
             vbox("storagectl", vm, "--name", "SATA", "--add", "sata")
-            vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
-                 "--device", "0", "--type", "hdd", "--medium", disk)
+            if disk is not None:
+                vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
+                     "--device", "0", "--type", "hdd", "--medium", disk)
+            if optical is not None:
+                vbox("modifyvm", vm, "--boot1", "dvd", "--boot2", "none", "--boot3", "none")
+                vbox("storageattach", vm, "--storagectl", "SATA", "--port", "1",
+                     "--device", "0", "--type", "dvddrive", "--medium", optical)
             if phase in MODES:
                 width, height = MODES[phase]
                 vbox("setextradata", vm, "VBoxInternal2/EfiGraphicsResolution", f"{width}x{height}")
@@ -400,8 +409,10 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2):
             print("PASS", phase, flush=True)
         finally:
             vbox("controlvm", vm, "poweroff", check=False)
-            vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
-                 "--device", "0", "--medium", "none", check=False)
+            for port, medium in (("0", disk), ("1", optical)):
+                if medium is not None:
+                    vbox("storageattach", vm, "--storagectl", "SATA", "--port", port,
+                         "--device", "0", "--medium", "none", check=False)
             vbox("unregistervm", vm, "--delete")
 
 

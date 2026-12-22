@@ -16,13 +16,33 @@ python tools/test_machine.py
 python tools/smoke.py
 python tools/power_test.py
 python tools/machine_smoke.py
+python tools/live_smoke.py
 ~~~
 
-After all seven commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all eight commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, the live ISO, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+The builder replaces build/ms5linux-x86_64.vdi and build/ms5linux-x86_64.iso. Keep both pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
+
+## Live ISO
+
+To try the shell without a hard disk, create a disposable x86-64 VirtualBox VM using the EFI64 settings above. Skip unattended installation. Add build/ms5linux-x86_64.iso as a DVD on SATA port 1 and select optical boot. Leave the hard disk slot empty. The console header should show LIVE and RAM files only. The ISO has no installer, disk selector, partitioner or recovery tools.
+
+~~~text
+pwd
+write note hello from RAM
+cat note
+wc note
+calc 6 * 7
+shutdown
+~~~
+
+The shell reports saved in RAM only. Expect three words, 14 bytes and the answer 42. After a new boot, cat note reports an absent file. A shell task restart within a session preserves RAM files. Use a disposable copy of the VDI instead for persistent work.
+
+The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads four embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot in memory and retains the 32-file and 240-byte limits. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
+
+tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside a 4 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
 
 ## Offline machine profiles
 
@@ -38,11 +58,11 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
-Use your own ISO 9660 image for the next example. The project has no installer ISO yet. The manager reads the primary descriptor signature and stores the ISO path and SHA-256 digest. This checks media identity only. Bootability remains unverified.
+The next example attaches the experimental live ISO. The manager reads the primary descriptor signature and stores the ISO path and SHA-256 digest. This checks media identity only. The separate VirtualBox test verifies booting the generated live image.
 
 ~~~powershell
-python tools/machine.py configure Installer --iso .\installer.iso --boot-first iso --review
-python tools/machine.py configure Installer --iso .\installer.iso --boot-first iso
+python tools/machine.py configure Installer --iso build/ms5linux-x86_64.iso --boot-first iso --review
+python tools/machine.py configure Installer --iso build/ms5linux-x86_64.iso --boot-first iso
 python tools/machine.py configure Installer --eject --boot-first disk
 python tools/machine.py configure Installer --detach-disk
 python tools/machine.py unregister Installer
@@ -103,8 +123,9 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `c23e6d376ad828753bad2fbe4aeb46e96f4ec37ad03b5a04296f5c78e97ab9e3`. Thirteen base, three extension, ten diagnostic storage and two profile VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile and two live VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
+- **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
@@ -171,7 +192,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 
 - **0** consumes the next keyboard or serial event. UTF-8 bytes occupy the low one to four bytes, first byte least significant, with zero padding. Event 256 signals overflow and 257 signals invalid text. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
-- **2** submits a printable filesystem command, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
+- **2** submits a printable filesystem command, `pwd`, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The ticks command displays it in hexadecimal through call 2. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.
@@ -273,7 +294,7 @@ A command error or a missing completion after 256 delivered timer ticks disables
 
 The `sata` field in `irqs` counts successfully completed commands, including reads during boot. The smoke test requires exactly 19 more completions for one text mutation, covering 17 writes and two flushes.
 
-boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
+boot/ahci.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
 
 boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 ASCII name bytes and 240 UTF-8 text bytes excluding C0, DEL and C1 controls, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
 
