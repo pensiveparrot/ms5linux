@@ -275,7 +275,7 @@ impl Root {
     // Resolve the selection from current files on every preview, show or open.
     pub(crate) fn registry(&mut self, index: usize, action: usize) -> usize {
         self.review = None;
-        if index >= 32 || action > 2 {
+        if index >= 32 || !matches!(action, 0..=2 | 32..=95) {
             return usize::MAX;
         }
         let mut rows = [0usize; 32];
@@ -299,6 +299,41 @@ impl Root {
         let Some(plan) = decode(unpack(&file.text)) else {
             return usize::MAX;
         };
+        // 32..63 previews a matching archive, 64..95 opens a private copy.
+        if action >= 32 {
+            let label = file.name;
+            let name = unpack(&label);
+            let (cpus, ram, capacity) = (plan.cpus, plan.ram, plan.capacity);
+            let row = action & 31;
+            let (key, used, count) = match self.matching_archive(capacity, row) {
+                Ok(found) => found,
+                Err(message) => {
+                    print(message);
+                    return 0;
+                }
+            };
+            let archive = unpack(&key);
+            if action >= 64 {
+                print(LIMIT);
+                report_open(self.open_archive(name, cpus, ram, capacity, archive, false));
+                return 0;
+            }
+            crate::serial::clear();
+            print(b"  SAVED DISKS     ");
+            decimal((row as u32).wrapping_add(1));
+            print(b" / ");
+            decimal(count as u32);
+            print(b"\r\n\r\n  VM          ");
+            print(name);
+            print(b"\r\n  Archive     ");
+            print(archive);
+            print(b"\r\n  Capacity    ");
+            decimal(capacity);
+            print(b" MiB\r\n  Nonzero     ");
+            decimal(used);
+            print(b" sectors\r\n\r\n  Opens a private copy in RAM.\r\n  The saved disk stays unchanged.\r\n\r\n  Up/Down select    Esc cancel\r\n  Enter open stopped VM\r\n");
+            return count;
+        }
         if action != 0 {
             print(LIMIT);
             if action == 1 {
@@ -328,7 +363,7 @@ impl Root {
         print(plan.data);
         print(b"\r\n  Boot: ");
         print(plan.boot);
-        print(b"    UEFI   AHCI\r\n\r\n  Up/Down select   Left/Right page\r\n  Enter details    O open stopped\r\n  Esc exit\r\n");
+        print(b"    UEFI   AHCI\r\n\r\n  Up/Down select   Left/Right page\r\n  Enter details    O open stopped\r\n  A saved disks    Esc exit\r\n");
         count
     }
 

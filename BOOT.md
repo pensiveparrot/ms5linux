@@ -1149,7 +1149,20 @@ five places. Home and End jump to the first and last plans.
 - Press O to open a stopped handle using the selected settings. This has
   the same effect as `vm open NAME` without an archive. It starts no guest.
   Check `vm handles` and release the handle with `vm close ID`.
+- Press A to choose a saved disk matching the selected plan. Use Up and
+  Down to check its name, capacity and nonzero sector count. Press Enter
+  to open a private RAM copy with a stopped handle. Changes to this copy
+  leave the saved archive intact.
 - Press Esc or Ctrl-G to leave without opening a handle.
+
+For example, on a fresh boot run `vm create Lab 2 2048 dynamic 8`,
+`vm media create 8`, `vm media save 1 demo` and `vm registry`. Press A,
+check that `demo` appears, then press Enter. Check `vm sector 1` and
+release the handle with `vm close 1`.
+
+The picker uses valid archives from the current snapshot. Use
+`vm media archives` to diagnose incomplete archives. For the previous
+snapshot, use `vm open NAME ARCHIVE previous`.
 
 Use `vm audit` to find malformed records and host name conflicts. Use
 `vm wizard Lab` to add a plan when the registry is empty.

@@ -239,6 +239,37 @@ impl Root {
         Ok((snapshot, self.pipeline, self.handles))
     }
 
+    // Decode one archive at a time so browsing never retains backing frames.
+    pub(in crate::fs) fn matching_archive(&mut self, capacity: u32, index: usize)
+        -> Result<([u8; 16], u32, usize), &'static [u8]>
+    {
+        if capacity == 0 {
+            return Err(super::DISKLESS);
+        }
+        let (snapshot, workspace, _) = self.archive_source(false)?;
+        let mut selected = None;
+        let mut count = 0usize;
+        for file in &snapshot.files {
+            if !file.text.starts_with(MAGIC) && !file.text.starts_with(COMPACT) {
+                continue;
+            }
+            match read_archive(snapshot, workspace, unpack(&file.name)) {
+                Ok((disk, _)) if disk.sectors == capacity.saturating_mul(2048) => {
+                    if count == index {
+                        selected = Some((file.name, disk.occupied() as u32));
+                    }
+                    count = count.saturating_add(1);
+                }
+                Err(super::OOM) => return Err(super::OOM),
+                _ => {}
+            }
+        }
+        let Some((name, used)) = selected else {
+            return Err(b"No matching archive. Check vm media archives\r\n");
+        };
+        Ok((name, used, count))
+    }
+
     pub(in crate::fs) fn open_archive(
         &mut self, name: &[u8], cpus: u32, ram: u32, capacity: u32, archive: &[u8], previous: bool,
     ) -> Result<u32, &'static [u8]> {

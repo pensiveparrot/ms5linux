@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+On a fresh boot follow [the saved disk example](BOOT.md#browse-saved-vm-plans). Cancel with Esc first. Expect `vm handles` to show zero handles. Repeat and press Enter. Expect one stopped handle. Both live boots also check two matching archives, cancellation at full file capacity, and rejection of a damaged archive alongside a different-size disk.
+
 On a fresh boot run `vm registry` and check the creation hint. Save two plans with `vm wizard`, reopen the registry and press Down then O. Check `vm handles` lists only the second plan. Run `vm close 1`. The live smoke tests also exercise paging, wraparound, malformed records and the four-handle limit.
 
 Run `vm wizard Lab`, press Down and Esc, then check `cat Lab` reports an absent file. Repeat with Down and Enter. Expect `cat Lab` to show `MS5VM001 2 4096 dynamic 65536`. Check `vm wizard lab` refuses the conflicting name. Run `vm wizard Custom`, select 2 and press C, M and D once each. Check that the VDI estimate reads 2 to 131074 MiB. Press Enter and check `cat Custom` prints `MS5VM001 4 8192 dynamic 131072`. Both live smoke boots exercise all four presets, cancellation and the full table.

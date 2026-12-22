@@ -742,6 +742,11 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media compare 17 18", b"Different sectors=0"),
         (b"vm media update 18 snap", b"Archive unchanged"),
         (b"vm media create 8", b"Detached RAM disk 19"),
+        (b"vm media save 19 spare", b"saved in RAM only"),
+        (b"vm registry\rA\x1b[B\x07", b"Archive     spare\r\n  Capacity    8 MiB\r\n  Nonzero     0 sectors"),
+        (b"vm registry\ra\x07", b"Archive     snap\r\n  Capacity    8 MiB\r\n  Nonzero     8 sectors"),
+        (b"df", b"slots used=32 free=0"),
+        (b"rm spare", b"saved in RAM only"),
         (b"write keepfile untouched", b"saved in RAM only"),
         (b"vm media update 19 snap confirm", b"error: preview this disk and archive first"),
         (b"vm media update 19 snap", b"Changed sectors=8 file slots=24 -> 1"),
@@ -759,7 +764,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media compare 17 20", b"Different sectors=0"),
         (b"vm open Lab snap previous extra", b"usage: vm open"),
         (b"vm open Lab missing", b"error: absent"),
-        (b"vm open Lab snap", b"Stopped VM handle 17"),
+        (b"vm registry\ra", b"Stopped VM handle 17"),
         (b"vm sector 17", b"nonzero=0/64"),
         (b"vm open Lab snap previous", b"Stopped VM handle 18"),
         (b"vm sector 18 write 7 0", b"Transferred 512 bytes"),
@@ -879,6 +884,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media compare 21 22", b"Different sectors=0"),
         (b"vm media archives", b"Invalid archive: snap"),
         (b"vm media archives", b"Archives valid=1 invalid=1"),
+        (b"vm registry\rA", b"No matching archive"),
         (b"vm media remove snap", b"error: invalid or incomplete RAM disk archive"),
         (b"vm media remove session", b"error: invalid or incomplete RAM disk archive"),
         (b"vm media remove empty", b"Remove archive files=1\r\nempty\r\n"),
@@ -908,8 +914,9 @@ def exercise(conn, log, phase, token, vm):
         (b"6", b"vm media\r\nOffline profile only."),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
-        immediate = line.endswith(b"\x07") or (
-            line.startswith(b"vm registry\r") and line.endswith((b"o", b"O")))
+        # The Up-arrow escape sequence also ends in A but still needs Enter.
+        immediate = line.endswith(b"\x07") or line in (
+            b"vm registry\r\x1b[Bo", b"vm registry\rO", b"vm registry\rA")
         conn.sendall(line if immediate else line + b"\r")
         receive(prompt, expected)
     conn.sendall(b"shutdown\r")
