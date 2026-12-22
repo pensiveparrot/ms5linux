@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from ms5p import Frame
-from ms5p_store import FRAGMENT_INTERVAL, Message, Notice, RateLimited, SECOND, Store
+from ms5p_store import FRAGMENT_INTERVAL, Message, Notice, RateLimited, REPLAY_WINDOW, SECOND, Store
 
 MID = bytes(range(16))
 DATA = Message("A", "C", Frame(4, MID, 2, 1, 0, 1, 60, b"\xa5\x00\xff"))
@@ -179,6 +179,61 @@ class Custody(unittest.TestCase):
         self.assertEqual(a.status("A", MID), "delivered")
         self.assertTrue(c.forget("A", MID))
         self.assertEqual(c.inbox(), [])
+
+    def test_deleted_inbox_replay_after_restart(self):
+        c = self.node("C")
+        c.accept(DATA)
+        self.assertTrue(c.forget("A", MID))
+        c.close()
+        c = self.node("C")
+        self.now = REPLAY_WINDOW - 1
+        self.assertIsNone(c.accept(DATA))
+        self.assertIsNone(c.accept(fragment(0)))
+        self.assertEqual(c.inbox(), [])
+        self.assertIsNone(c.notice("A", MID))
+        self.assertEqual(c.db.execute("SELECT count(*) FROM frames").fetchone()[0], 0)
+        self.assertEqual(c.accept(replace(DATA, origin="B")).kind, "receipt")
+        self.now += 1
+        self.assertEqual(c.accept(DATA).kind, "receipt")
+
+    def test_reclaimed_relay_and_partial_survive_clock_change(self):
+        b = self.node("B", relay=True)
+        b.accept(DATA)
+        b.accept(replace(fragment(0), origin="D"))
+        self.now = 60 * SECOND
+        b.accept(replace(DATA, origin="E"))
+        self.assertIsNone(b.status("A", MID))
+        self.assertIsNone(b.status("D", MID))
+        self.now = 0
+        b = self.node("B", "boot2", relay=True)
+        self.assertIsNone(b.accept(DATA))
+        self.assertIsNone(b.accept(replace(fragment(1), origin="D")))
+        self.assertIsNone(b.status("D", MID))
+        self.assertEqual(b.pending(), [])
+        self.now = REPLAY_WINDOW
+        self.assertEqual(b.accept(DATA).kind, "custody")
+
+    @patch("ms5p_store.REPLAY_LIMIT", 2)
+    def test_replay_history_evicts_oldest_at_equal_ticks(self):
+        c = self.node("C")
+        for origin in ("Z", "B", "A"):
+            c.accept(replace(DATA, origin=origin))
+            c.forget(origin, MID)
+        self.assertIsNone(c.accept(DATA))
+        self.assertIsNone(c.accept(replace(DATA, origin="B")))
+        self.assertEqual(c.accept(replace(DATA, origin="Z")).kind, "receipt")
+
+    def test_retirement_failure_preserves_payload(self):
+        c = self.node("C")
+        notice = c.accept(DATA)
+        c.db.execute("""CREATE TEMP TRIGGER reject BEFORE INSERT ON retired
+                        BEGIN SELECT RAISE(ABORT,'no history'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "no history"):
+            c.forget("A", MID)
+        c.close()
+        c = self.node("C")
+        self.assertEqual(c.inbox(), [DATA])
+        self.assertEqual(c.accept(DATA), notice)
 
     def test_retry_deadlines_survive_restart_and_cap(self):
         a = self.node("A")
@@ -368,20 +423,22 @@ class Custody(unittest.TestCase):
         receipt = c.accept(DATA)
         self.assertEqual(c.accept(DATA), receipt)
         self.assertTrue(c.forget("A", MID))
-        c.accept(fragment(0, count=2))
+        self.assertIsNone(c.accept(DATA))
+        fragment_id = MID[::-1]
+        c.accept(fragment(0, count=2, message_id=fragment_id))
         c.close()
         c = self.node("C")
         self.now = FRAGMENT_INTERVAL - 1
         with self.assertRaises(RateLimited) as error:
-            c.accept(fragment(1, count=2))
+            c.accept(fragment(1, count=2, message_id=fragment_id))
         self.assertEqual(error.exception.retry_after_ns, 1)
-        self.assertEqual(c.missing("A", MID), [1])
-        self.assertIsNone(c.notice("A", MID))
+        self.assertEqual(c.missing("A", fragment_id), [1])
+        self.assertIsNone(c.notice("A", fragment_id))
         self.assertEqual(c.accept(replace(DATA, origin="B")).kind, "receipt")
         self.now += 1
-        receipt = c.accept(fragment(1, count=2))
+        receipt = c.accept(fragment(1, count=2, message_id=fragment_id))
         self.assertEqual(receipt.kind, "receipt")
-        self.assertEqual(c.accept(fragment(0, count=2)), receipt)
+        self.assertEqual(c.accept(fragment(0, count=2, message_id=fragment_id)), receipt)
         self.assertEqual(len(c.inbox()), 2)
 
     @patch("ms5p_store.BURST", 1)
@@ -438,11 +495,26 @@ class Custody(unittest.TestCase):
         item, = c.inbox()
         self.assertEqual(item.payload, b"".join(bytes([i])*1024 for i in range(256)))
 
+    @patch("ms5p_store.BURST", 1)
+    def test_v4_migration_preserves_rate_and_inbox(self):
+        c = self.node("C")
+        c.accept(DATA)
+        c.db.executescript("""DROP TRIGGER remember_remote; DROP TABLE retired;
+                            PRAGMA user_version=4;""")
+        c.close()
+        c = self.node("C")
+        self.assertEqual(c.inbox(), [DATA])
+        self.assertTrue(c.forget("A", MID))
+        self.assertIsNone(c.accept(DATA))
+        with self.assertRaises(RateLimited):
+            c.accept(fragment(0, message_id=MID[::-1]))
+
     def test_v3_migration_preserves_partial_frames(self):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("DROP TABLE admission; PRAGMA user_version=3;")
+        c.db.executescript("""DROP TRIGGER remember_remote; DROP TABLE retired;
+                            DROP TABLE admission; PRAGMA user_version=3;""")
         c.close()
         c = self.node("C")
         self.assertTrue(c.queue_status()["offline"])
@@ -495,13 +567,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 5)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=5")
+        b.db.execute("PRAGMA user_version=6")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")

@@ -12,6 +12,8 @@ SECOND = 1_000_000_000
 FRAGMENT_INTERVAL = SECOND // 16
 BURST = 256
 MAX_ORIGINS = 4096
+REPLAY_WINDOW = 86400 * SECOND
+REPLAY_LIMIT = 4096
 
 
 class RateLimited(ValueError):
@@ -50,15 +52,27 @@ def handle(value):
 
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 4:
+    if version == 5:
         return
-    if version not in (0, 1, 2, 3):
+    if version not in (0, 1, 2, 3, 4):
         raise ValueError("unsupported custody database version")
     if version < 3:
         migrate_frames(db, version)
-    db.execute("CREATE TABLE admission (origin TEXT PRIMARY KEY, full_at INTEGER NOT NULL)")
-    db.execute("CREATE INDEX refill ON admission(full_at)")
-    db.execute("PRAGMA user_version=4")
+    if version < 4:
+        db.execute("CREATE TABLE admission (origin TEXT PRIMARY KEY, full_at INTEGER NOT NULL)")
+        db.execute("CREATE INDEX refill ON admission(full_at)")
+    db.execute("""CREATE TABLE retired (seq INTEGER PRIMARY KEY, origin TEXT, mid BLOB,
+                tick INTEGER NOT NULL, UNIQUE (origin, mid))""")
+    db.execute("CREATE INDEX retired_time ON retired(tick)")
+    # Cover both explicit deletion and automatic expiry reclamation atomically.
+    db.execute(f"""CREATE TRIGGER remember_remote AFTER DELETE ON messages
+        WHEN OLD.origin != (SELECT node FROM owner)
+        BEGIN
+            INSERT INTO retired(origin,mid,tick) SELECT OLD.origin, OLD.mid, tick FROM owner;
+            DELETE FROM retired WHERE seq=(SELECT min(seq) FROM retired)
+                AND (SELECT count(*) FROM retired) > {REPLAY_LIMIT};
+        END""")
+    db.execute("PRAGMA user_version=5")
 
 
 def migrate_frames(db, version):
@@ -122,9 +136,12 @@ class Store:
                 elif owner["node"] != node:
                     raise ValueError("store belongs to another node")
                 elif owner["epoch"] != epoch:
+                    now = self.clock()
+                    # Elapsed time is unknown. Restart the hold for retained IDs.
+                    db.execute("UPDATE retired SET tick=?", (now,))
                     db.execute("DELETE FROM admission")
                     db.execute("UPDATE messages SET state='expired' WHERE state IN ('partial','queued','relayed')")
-                    db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, self.clock()))
+                    db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, now))
         except BaseException:
             self.db.close()
             raise
@@ -144,6 +161,7 @@ class Store:
         if owner["epoch"] != self.epoch or now < owner["tick"]:
             raise ValueError("uncertain clock continuity, reopen with a fresh epoch")
         self.db.execute("UPDATE owner SET tick=?", (now,))
+        self.db.execute("DELETE FROM retired WHERE tick<=?", (now - REPLAY_WINDOW,))
         self.db.execute("""UPDATE messages SET state='expired'
             WHERE state IN ('partial','queued','relayed') AND expires <= ?""", (now,))
         return now
@@ -203,6 +221,8 @@ class Store:
                               WHERE origin=? AND mid=?""",
                            (now + frame.lifetime*SECOND, len(frame.payload), *key))
             else:
+                if db.execute("SELECT 1 FROM retired WHERE origin=? AND mid=?", key).fetchone():
+                    return None
                 self._admit(origin)
                 db.execute("INSERT INTO messages VALUES (?,?,?,?,'partial',?,?,?)",
                            (*key, destination, now + frame.lifetime*SECOND, frame.priority,
@@ -362,7 +382,7 @@ class Store:
                                    (self.node, mid)).rowcount)
 
     def forget(self, origin, mid):
-        """Explicitly release a terminal record, including its duplicate history."""
+        """Release a terminal record, retaining only bounded remote replay history."""
         with self.transaction() as db:
             self._tick()
             return bool(db.execute("""DELETE FROM messages WHERE origin=? AND mid=?
