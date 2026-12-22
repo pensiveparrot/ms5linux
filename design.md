@@ -10,6 +10,10 @@ Proposed architecture, draft 0.3. See [requirements](requirements.md) for machin
 4. **Desktop.** The compositor and shell provide accessible input, windows, launch menu and settings. Bundled applications share first-party graphics, text, storage and media services. Network services expose local connectivity separately from Internet reachability.
 5. **Application loading.** Inspect executable headers and route ELF, PE and Mach-O programs to the appropriate runtime. Keep translation in restricted processes. A VM instead boots a complete guest kernel with its own memory and devices.
 
+### Guest storage accounting
+
+The shell computes usage from the mounted MS5FS002 file table. Each occupied slot contributes its UTF-8 payload length to the used total and its remaining bytes to append capacity. Only unused slots contribute to new-file capacity. The three counts sum to 7,680 bytes. Computing them on demand avoids persistent counters and additional disk reads. File history lookups use the exact filename, since a slot can be reused after deletion.
+
 ### Local text editing
 
 The guest shell searches the current file table directly. With at most 32 names and 240 bytes of text per file, a scan avoids a persistent index and its recovery rules. Preview and replacement use the same bounded substitution routine. It scans validated UTF-8 for an exact byte sequence, copies untouched bytes verbatim and builds the result in the command's existing 240-byte buffer. Only a complete, changed replacement reaches the snapshot commit path.

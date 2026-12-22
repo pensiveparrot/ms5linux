@@ -141,6 +141,9 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log
+                or b"session bytes=32 appendable=208 previous-bytes=absent" not in log
+                or b"slots used=32 free=0" not in log
                 or b"previous\r\nerror: no previous snapshot" not in log
                 or b"restore draft draft\r\nsaved in RAM only" not in log
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
@@ -256,6 +259,15 @@ def package():
             raise ValueError(f"missing recovery refusal: {phase}")
 
     edits = files["build/write.log"]
+    restart = files["build/restart.log"]
+    if (b"clear pwd ls df du [NAME] stat NAME" not in edits
+            or b"changes previous [NAME] restore NAME DEST" not in edits
+            or b"draft bytes=7 appendable=233 previous-bytes=5" not in edits
+            or b"slots used=32 free=0\r\nText bytes used=726 appendable=6954 new-file capacity=0" not in restart
+            or b"726 bytes total\r\n" not in restart
+            or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
+            or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
+        raise ValueError("missing guest storage accounting evidence")
     if (b"find menu\r\nmenu\r\nindex\r\n" not in edits
             or b"preview menu |caf\xc3\xa9|tea room|\r\ntea room / tea room\r\n" not in edits
             or b"previous menu\r\ntea room / tea room\r\n" not in edits

@@ -16,12 +16,20 @@ pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
 }
 
 const MAGIC: &[u8; 8] = b"MS5FS002";
+const TEXT_BYTES: usize = 240;
+
+fn decimal(n: u32) {
+    if n >= 10 {
+        decimal(n / 10);
+    }
+    print(&[b'0' + (n % 10) as u8]);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct File {
     name: [u8; 16],
-    text: [u8; 240],
+    text: [u8; TEXT_BYTES],
 }
 
 fn unpack(field: &[u8]) -> &[u8] {
@@ -277,6 +285,50 @@ impl Root {
         })
     }
 
+    // Count payload bytes separately from file slots. Spare bytes in a used
+    // slot cannot accommodate a different file.
+    fn usage(&self, list: bool) {
+        let mut used = 0u32;
+        let mut bytes = 0u32;
+        for file in &self.current.files {
+            if file.name[0] == 0 {
+                continue;
+            }
+            let size = unpack(&file.text).len() as u32;
+            used = used.saturating_add(1);
+            bytes = bytes.saturating_add(size);
+            if list {
+                decimal(size);
+                print(b" ");
+                print(unpack(&file.name));
+                print(b"\r\n");
+            }
+        }
+        if list {
+            decimal(bytes);
+            return print(b" bytes total\r\n");
+        }
+        let free = (self.current.files.len() as u32).saturating_sub(used);
+        print(if cfg!(live) {
+            b"MS5FS002 ram"
+        } else {
+            b"MS5FS002 disk"
+        });
+        print(b" generation=");
+        decimal(self.current.version());
+        print(b" slots used=");
+        decimal(used);
+        print(b" free=");
+        decimal(free);
+        print(b"\r\nText bytes used=");
+        decimal(bytes);
+        print(b" appendable=");
+        decimal(used.saturating_mul(TEXT_BYTES as u32).saturating_sub(bytes));
+        print(b" new-file capacity=");
+        decimal(free.saturating_mul(TEXT_BYTES as u32));
+        print(b"\r\n");
+    }
+
     fn find(&self, query: &[u8]) {
         if query.is_empty() {
             return print(b"usage: find TEXT\r\n");
@@ -329,6 +381,9 @@ impl Root {
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
         let reviewed = self.revert_review.take();
+        if line == b"df" || line == b"du" {
+            return self.usage(line == b"du");
+        }
         if line == b"find" {
             return self.find(b"");
         }
@@ -373,8 +428,36 @@ impl Root {
         }
         let files = &self.current.files;
         let found = source.files.iter().position(|f| unpack(&f.name) == name);
-        let mut buffer = [0u8; 240];
+        let mut buffer = [0u8; TEXT_BYTES];
         let (target, key, value) = match (op, text) {
+            (b"stat" | b"du", None) => {
+                let Some(file) = found.and_then(|i| files.get(i)) else {
+                    return print(b"error: absent\r\n");
+                };
+                let size = unpack(&file.text).len();
+                if op == b"du" {
+                    decimal(size as u32);
+                    print(b" ");
+                    print(name);
+                    return print(b"\r\n");
+                }
+                print(name);
+                print(b" bytes=");
+                decimal(size as u32);
+                print(b" appendable=");
+                decimal(TEXT_BYTES.saturating_sub(size) as u32);
+                print(b" previous-bytes=");
+                if !self.has_previous {
+                    print(b"unavailable");
+                } else if let Some(old) =
+                    self.previous.files.iter().find(|old| old.name == file.name)
+                {
+                    decimal(unpack(&old.text).len() as u32);
+                } else {
+                    print(b"absent");
+                }
+                return print(b"\r\n");
+            }
             (b"preview" | b"replace", Some(expression)) => {
                 let Some(file) = found.and_then(|i| files.get(i)) else {
                     return print(b"error: absent\r\n");
@@ -464,7 +547,7 @@ impl Root {
             }
             (b"rm", None) if found.is_none() => return print(b"error: absent\r\n"),
             (b"rm", None) => (found, &b""[..], &b""[..]),
-            (b"write", Some(data)) if (1..=240).contains(&data.len()) => (
+            (b"write", Some(data)) if (1..=TEXT_BYTES).contains(&data.len()) => (
                 found.or_else(|| files.iter().position(|f| f.name[0] == 0)),
                 name,
                 data,

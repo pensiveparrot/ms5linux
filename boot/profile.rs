@@ -1,5 +1,5 @@
 //! Offline VM plans in ordinary MS5FS002 text records. No device paths or host commands.
-use super::{print, unpack, valid_name, Root};
+use super::{decimal, print, unpack, valid_name, Root};
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
@@ -50,13 +50,6 @@ fn settings(data: &[u8]) -> Option<Plan<'_>> {
 
 fn decode(record: &[u8]) -> Option<Plan<'_>> {
     settings(record.strip_prefix(MAGIC)?)
-}
-
-fn decimal(n: u32) {
-    if n >= 10 {
-        decimal(n / 10);
-    }
-    print(&[b'0' + (n % 10) as u8]);
 }
 
 fn estimate(count: u32, capacity: u32, allocated: u32) {

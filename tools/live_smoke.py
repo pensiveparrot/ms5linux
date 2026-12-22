@@ -26,6 +26,8 @@ def exercise(conn, log, phase, token, vm):
 
     prompt = b"ms5> "
     receive(prompt, b"MS5 LIVE root=ram")
+    conn.sendall(b"df\r")
+    receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
     conn.sendall(b"previous\r")
     receive(prompt, b"error: no previous snapshot")
     inspect_ms5p(conn, receive, live=True)
@@ -51,6 +53,8 @@ def exercise(conn, log, phase, token, vm):
         (b"rm draft", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
         (b"write session " + token, b"saved in RAM only"),
+        (b"du", b"\r\n32 session\r\n32 bytes total\r\n"),
+        (b"stat session", b"session bytes=32 appendable=208 previous-bytes=absent"),
         (b"cat session", b"\r\n" + token + b"\r\n"),
         (b"wc session", b"1 words, 32 bytes"),
         (b"grep session " + token, b"\r\n" + token + b"\r\n"),
@@ -67,6 +71,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
         *((f"vm create slot{i} 1 512 fixed 262144".encode(), b"saved in RAM only") for i in range(1, 30)),
         (b"vm create Extra 1 512 fixed 2", b"error: full"),
+        (b"df", b"slots used=32 free=0"),
         (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),
         (b"run vmem", b"16 released"),
         (b"probe-restart", b"MS5 shell restart fault=6"),

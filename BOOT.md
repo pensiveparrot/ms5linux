@@ -144,6 +144,21 @@ The verifier locks the VDI for read-only inspection and checks its layout agains
 
 A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
+## Inspect guest storage
+
+Run `df` to see whether the current root is on disk or in RAM, its snapshot generation and its occupied and free file slots. Each of the 32 slots holds up to 240 UTF-8 bytes. The three byte counts describe the current text payload, space for appending to existing files and capacity in unused slots. A full table can still have room for appends. These counts exclude metadata, the previous snapshot and the rest of the VDI.
+
+~~~text
+df
+du
+du draft
+stat draft
+~~~
+
+`du` lists the byte length and name of each current file, then the total. Supply a name for a single file. `stat NAME` reports the byte length, remaining append space and length of the same name in the previous snapshot. A previous length of `absent` means the older table lacks that name. `unavailable` means there is no previous snapshot. None of these commands changes the generation.
+
+For example, a file containing only `café` with a precomposed é uses five bytes and has 235 bytes left. Use `vm space` for the virtual disks described by saved plans. Their plan records count as ordinary text files here.
+
 ## Find and replace text in the shell
 
 Use `find TEXT` to list current files whose name or contents contain the exact text. Each matching name appears once. Matching is case-sensitive and preserves the original UTF-8 encoding. Use `grep NAME TEXT` to display a matching file.

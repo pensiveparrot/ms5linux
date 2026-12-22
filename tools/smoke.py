@@ -318,12 +318,23 @@ def exercise(conn, log, phase, token, vm):
             (b"calc 1 x 2", b"usage: calc"),
 
             (b"pwd", b"/ (ahci)"), absent,
+            (b"help", b"clear pwd ls df du [NAME] stat NAME"),
+            (b"df", b"MS5FS002 disk generation=0 slots used=0 free=32\r\n"
+                    b"Text bytes used=0 appendable=0 new-file capacity=7680"),
+            (b"du", b"\r\n0 bytes total\r\n"),
+            (b"stat missing", b"error: absent"),
+            (b"du ../bad", b"error: invalid name"),
             (b"previous", b"error: no previous snapshot"),
             (b"changes", b"error: no previous snapshot"),
             (b"write draft caf\xc3\xa9", b"flushed"),
+            (b"stat draft", b"draft bytes=5 appendable=235 previous-bytes=absent"),
+            (b"du draft", b"\r\n5 draft\r\n"),
+            (b"df", b"generation=1 slots used=1 free=31\r\n"
+                    b"Text bytes used=5 appendable=235 new-file capacity=7440"),
             (b"changes", b"\r\nadded draft\r\n"),
             (b"revert draft", b"error: absent from previous snapshot"),
             (b"write draft revised", b"flushed"),
+            (b"stat draft", b"draft bytes=7 appendable=233 previous-bytes=5"),
             (b"changes", b"\r\nmodified draft\r\n"),
             (b"previous", b"\r\ndraft\r\n"),
             (b"restore draft draft", b"error: exists"),
@@ -331,6 +342,7 @@ def exercise(conn, log, phase, token, vm):
             (b"restore absent earlier", b"error: absent"),
             (b"previous draft", b"\r\ncaf\xc3\xa9\r\n"),
             (b"restore draft earlier", b"flushed"),
+            (b"du", b"\r\n7 draft\r\n5 earlier\r\n12 bytes total\r\n"),
             (b"cat earlier", b"\r\ncaf\xc3\xa9\r\n"),
             (b"cat draft", b"\r\nrevised\r\n"),
             (b"previous draft", b"\r\nrevised\r\n"),
@@ -406,6 +418,7 @@ def exercise(conn, log, phase, token, vm):
             (b"write marker " + b"x"*100, b"error: line too long"),
             (b"ls", b"\r\nmarker\r\nnote\r\nthree\r\nfour\r\nfive\r\n"),
             (b"rm four", b"flushed"),
+            (b"df", b"slots used=31 free=1"),
             (b"restore four four", b"flushed"),
             (b"rm five", b"flushed"), missing,
             (b"cp long backup", b"flushed"),
@@ -414,10 +427,14 @@ def exercise(conn, log, phase, token, vm):
             (b"replace note /old/new/", b"flushed"), marker,
         ],
         "restart": [marker, unicode_file, missing, (b"wc backup", b"120 words, 240 bytes"),
+                    (b"df", b"slots used=32 free=0\r\nText bytes used=726 appendable=6954 new-file capacity=0"),
+                    (b"du", b"\r\n726 bytes total\r\n"),
+                    (b"stat long", b"long bytes=240 appendable=0 previous-bytes=240"),
                     (b"find new text", b"\r\nnote\r\n"),
                     (b"restore note earlier", b"error: full"), (b"previous note", b"\r\nold text\r\n"),
                     (b"cat f32", b"value32"), (b"wc three", b"3 words, 13 bytes"), (b"cat note", b"\r\nnew text\r\n")],
         "recover": [marker, missing, (b"previous note", b"error: no previous snapshot"),
+                    (b"stat note", b"note bytes=8 appendable=232 previous-bytes=unavailable"),
                     (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
         "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n"),
@@ -443,6 +460,8 @@ def exercise(conn, log, phase, token, vm):
             before_write = interrupts()[2]
         conn.sendall(line + b"\r")
         reply = receive(b"ms5> ", result)
+        if line == b"help" and b"changes previous [NAME] restore NAME DEST" not in reply:
+            raise RuntimeError("incomplete shell help")
         if line.startswith(b"pair echo ") and b"\r\nsecond\r\n" not in reply:
             raise RuntimeError("second TLS instance failed")
         if line == b"write note old text":

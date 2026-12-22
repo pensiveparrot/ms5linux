@@ -41,6 +41,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Implement full Unicode grapheme segmentation, wider script coverage and live display mode switching.
 - [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
+- [x] Report guest file slots and text capacity with df, du and stat. Test Unicode byte lengths, full tables, previous snapshots, disk restart and RAM sessions. Keep help output within the syscall limit.
 - [x] Search current guest filenames and text, preview literal UTF-8 substitutions and commit a complete replacement in the existing slot. Test rejected edits, RAM sessions and cold boot persistence.
 - [x] Compare guest file snapshots by name and preview an in-place revert on a full volume. Reject missing and stale confirmations and verify both versions after cold boot.
 - [x] List, inspect and restore one file from the previous guest snapshot. Exercise UTF-8, overwrite and deletion, full storage, cold restart, damaged snapshots and RAM-only recovery isolation.
