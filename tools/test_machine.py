@@ -738,6 +738,71 @@ class Profiles(unittest.TestCase):
         self.assertEqual(list(self.root.glob("*.vdi")), [])
         self.assertEqual(before, self.disk.read_bytes())
 
+    def test_one_time_boot_isolated_and_consumed_once(self):
+        for name in ("Lab", "Other"):
+            self.call("create", name, "--size-mib", "1", "--iso", self.iso, "--boot-first", "disk")
+        normal, once = ["disk", "iso"], ["iso", "disk"]
+        override = ("configure", "Lab", "--boot-next", "iso")
+        review = self.call(*override, "--review")["machine"]
+        self.assertEqual(review["boot_next"]["medium"], "iso")
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], normal)
+        profile = self.call(*override)
+        self.call("configure", "Lab", "--ram-mib", "1024")
+        self.assertEqual(self.call("check", profile["id"])["effective_boot_order"], once)
+        self.assertEqual(self.call("consume-boot", "Other")["effective_boot_order"], normal)
+        plan = self.call("consume-boot", "Lab")
+        self.assertEqual(plan["effective_boot_order"], once)
+        self.assertEqual(plan["machine"]["boot_order"], normal)
+        self.assertNotIn("boot_next", plan["machine"])
+        self.assertFalse(plan["execution_available"])
+        self.assertEqual(self.call("consume-boot", "Lab")["effective_boot_order"], normal)
+
+    def test_one_time_boot_interrupted_commit(self):
+        self.call("create", "Lab", "--disk", self.disk, "--iso", self.iso,
+                  "--cpus", "1", "--ram-mib", "512")
+        self.call("configure", "Lab", "--boot-next", "disk")
+        interrupt_manager(self.root, "before-final", "consume-boot", "Lab")
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["disk", "iso"])
+        interrupt_manager(self.root, "committed", "consume-boot", "Lab")
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["iso", "disk"])
+
+    def test_failed_handoff_preserves_one_time_boot(self):
+        self.call("create", "Lab", "--disk", self.disk, "--iso", self.iso)
+        saved = self.call("configure", "Lab", "--boot-next", "disk")
+        with vdi.locked(self.disk), self.assertRaises(OSError):
+            self.call("consume-boot", "Lab")
+        with patch("machine.limits", return_value=(1, 512)), self.assertRaises(ValueError):
+            self.call("consume-boot", "Lab")
+        with patch("machine.os.replace", side_effect=OSError("no space")), self.assertRaises(OSError):
+            self.call("consume-boot", "Lab")
+        self.assertEqual(self.call("show", "Lab"), saved)
+        self.assertEqual(self.call("consume-boot", "Lab")["effective_boot_order"], ["disk", "iso"])
+
+    def test_one_time_boot_media_changes(self):
+        self.call("create", "Lab", "--disk", self.disk)
+        with self.assertRaisesRegex(ValueError, "attach"):
+            self.call("configure", "Lab", "--boot-next", "iso")
+        saved = self.call("configure", "Lab", "--iso", self.iso, "--boot-next", "iso")
+        self.iso.write_bytes(self.iso.read_bytes() + bytes(2048))
+        with self.assertRaisesRegex(ValueError, "ISO changed"):
+            self.call("consume-boot", "Lab")
+        self.assertEqual(self.call("show", "Lab"), saved)
+        self.assertNotIn("boot_next", self.call("configure", "Lab", "--iso", self.iso))
+        self.call("configure", "Lab", "--boot-next", "disk")
+        self.assertNotIn("boot_next", self.call("configure", "Lab", "--detach-disk"))
+        self.call("configure", "Lab", "--boot-next", "iso")
+        self.assertNotIn("boot_next", self.call("configure", "Lab", "--boot-next", "clear"))
+
+    def test_invalid_one_time_boot_binding(self):
+        profile = self.call("create", "Lab", "--disk", self.disk)
+        self.call("configure", "Lab", "--boot-next", "disk")
+        path = self.root/"machines.json"
+        doc = json.loads(path.read_bytes())
+        doc["machines"][profile["id"]]["boot_next"]["identity"] = "different"
+        path.write_text(json.dumps(doc), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "binding"):
+            self.call("check", "Lab")
+
     def test_resources_and_boot_order(self):
         for option, value in (("--cpus", 0), ("--cpus", 5), ("--ram-mib", 511),
                               ("--ram-mib", 8193), ("--boot-first", "iso"),

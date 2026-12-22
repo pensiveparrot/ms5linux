@@ -153,6 +153,22 @@ python tools/machine.py check Installer
 
 Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
 
+### One-time boot selection
+
+To use an installer ISO once, start with a stopped profile that already has both media attached. The following commands keep the disk first in the saved boot order. The last command consumes the override and prints the plan for an external launcher. It does not start the machine.
+
+~~~powershell
+python tools/machine.py configure Lab --boot-first disk --boot-next iso --review
+python tools/machine.py configure Lab --boot-first disk --boot-next iso
+python tools/machine.py check Lab
+python tools/machine.py consume-boot Lab
+python tools/machine.py check Lab
+~~~
+
+Read `effective_boot_order` for this handoff and `machine.boot_order` for the persistent order. The first check and the handoff return ISO first. The second check returns disk first. Use `--boot-next disk` to prefer the disk once or `--boot-next clear` to cancel. A review and repeated checks preserve the pending choice.
+
+The optional `boot_next` field belongs to one registry profile. It records the medium, path and VDI UUID or ISO SHA-256. Detaching or replacing that attachment clears the choice. Failed media checks, resource checks or registry writes leave it pending. The manager commits consumption under the registry lock before returning the plan. If the caller exits after commit or launch fails, set the override again. The launcher still needs to secure the media and apply the plan. This host prototype does not edit VirtualBox NVRAM or provide guest firmware variable services.
+
 ### Standalone managed disks
 
 Use create-disk and clone-disk to populate the disk inventory without creating a VM. These host commands need no guest RAM reservation, vCPU allocation or running hypervisor. Use only disposable standalone VDIs, with the source powered off and released by other editors. Keep a separate backup.

@@ -142,6 +142,16 @@ def run():
                 or profile["ram_mib"] != 1024 or profile["cpus"] != 2
                 or profile["disk"]["capacity_bytes"] != 64 << 30):
             raise RuntimeError("imported settings changed")
+        manager("configure", "Lab", "--boot-first", "disk", "--boot-next", "iso")
+        preview = manager("check", "Lab")
+        plan = manager("consume-boot", "Lab")
+        profile = plan["machine"]
+        if (preview["effective_boot_order"] != ["iso", "disk"]
+                or plan["effective_boot_order"] != ["iso", "disk"]
+                or profile["boot_order"] != ["disk", "iso"] or "boot_next" in profile
+                or manager("check", "Lab")["effective_boot_order"] != ["disk", "iso"]):
+            raise RuntimeError("one-time ISO boot did not revert to disk priority")
+        print("PASS one-time installer ISO selection with persistent disk priority")
         target = Path(profile["disk"]["path"])
         optical = Path(profile["iso"]["path"])
         label = profile["disk"]["target_id"]

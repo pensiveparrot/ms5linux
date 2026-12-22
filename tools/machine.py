@@ -66,6 +66,14 @@ def optical(path):
     return dict(path=str(path.absolute()), sha256=digest, read_only=True)
 
 
+def boot_binding(item, medium):
+    if medium not in ("iso", "disk") or not item[medium]:
+        raise ValueError("attach the one-time boot medium first")
+    media = item[medium]
+    return dict(medium=medium, path=media["path"],
+                identity=media["sha256" if medium == "iso" else "uuid"])
+
+
 @contextmanager
 def registry(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -99,6 +107,8 @@ def registry(root):
                 media = [kind for kind in ("disk", "iso") if item[kind] is not None]
                 if type(item["boot_order"]) is not list or sorted(item["boot_order"]) != media:
                     raise ValueError("invalid saved boot order")
+                if "boot_next" in item and item["boot_next"] != boot_binding(item, item["boot_next"]["medium"]):
+                    raise ValueError("invalid one-time boot binding")
                 for kind in media:
                     if not Path(item[kind]["path"]).is_absolute():
                         raise ValueError("expected absolute media path")
@@ -411,12 +421,19 @@ def run(args):
                 del machines[item["id"]]
                 save(root, doc)
                 return dict(unregistered=item["id"], media_preserved=True)
-            if action == "check":
+            if action in ("check", "consume-boot"):
                 resources(item["cpus"], item["ram_mib"], available=True)
                 if not item["boot_order"]:
                     raise ValueError("attach a disk or ISO before checking this profile")
                 verify_media(item, stack, inventory=inventory)
-                return dict(machine=item, execution_available=False)
+                order = item["boot_order"].copy()
+                if "boot_next" in item:
+                    first = item["boot_next"]["medium"]
+                    order.sort(key=lambda medium: medium != first)
+                    if action == "consume-boot":
+                        del item["boot_next"]
+                        save(root, doc)
+                return dict(machine=item, effective_boot_order=order, execution_available=False)
 
         if args.cpus is not None:
             item["cpus"] = args.cpus
@@ -457,6 +474,15 @@ def run(args):
         if first in order:
             order.sort(key=lambda k: k != first)
         item["boot_order"] = order
+        if action == "configure":
+            if args.boot_next == "clear":
+                item.pop("boot_next", None)
+            elif args.boot_next:
+                item["boot_next"] = boot_binding(item, args.boot_next)
+            elif "boot_next" in item:
+                medium = item["boot_next"]["medium"]
+                if not item[medium] or boot_binding(item, medium) != item["boot_next"]:
+                    del item["boot_next"]
         if incoming is not None:
             binding = json.dumps([str(root), incoming, item["iso"], order, DEVICES], sort_keys=True)
             token = sha256(binding.encode()).hexdigest()
@@ -513,6 +539,7 @@ def parser():
                         show="show saved settings without accessing the media",
                         check="verify available RAM and current media",
                         unregister="forget settings and preserve all media")
+    descriptions["consume-boot"] = "verify and consume the next boot order without starting a VM"
     for action, description in descriptions.items():
         sub = actions.add_parser(action, help=description)
         sub.add_argument("name", help="display name" if action == "create" else "name or machine ID")
@@ -538,6 +565,8 @@ def parser():
             disk.add_argument("--fixed-mib", type=int, help="write a fully allocated disk of this size")
             sub.set_defaults(detach_disk=False, eject=False)
         else:
+            sub.add_argument("--boot-next", choices=("disk", "iso", "clear"),
+                             help="override boot priority for one verified handoff")
             disk.add_argument("--detach-disk", action="store_true")
             optical.add_argument("--eject", action="store_true")
     return cli
