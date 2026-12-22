@@ -302,6 +302,8 @@ pub unsafe fn recover(
 enum Review {
     File(usize),
     Rollback,
+    #[cfg(not(live))]
+    Repair,
 }
 
 pub struct Root {
@@ -311,6 +313,8 @@ pub struct Root {
     pipeline: &'static mut [u8],
     has_previous: bool,
     review: Option<Review>,
+    #[cfg(not(live))]
+    degraded: bool,
     #[cfg(not(live))]
     second: bool,
 }
@@ -342,7 +346,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -485,6 +489,7 @@ impl Root {
         let (current, previous) = if second { (b, a) } else { (a, b) };
         Some(Self {
             disk,
+            degraded: valid != (true, true),
             has_previous: valid == (true, true) && current.version() != previous.version(),
             review: None,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
@@ -592,6 +597,44 @@ impl Root {
         self.review = None;
     }
 
+    #[cfg(not(live))]
+    fn save_inactive(&mut self) {
+        if let Err(message) = self.disk.save(!self.second, self.current.bytes()) {
+            print(message);
+            crate::halt();
+        }
+        self.degraded = false;
+    }
+
+    #[cfg(not(live))]
+    fn repair(&mut self, line: &[u8], reviewed: Option<Review>) {
+        match line {
+            b"repair" | b"repair confirm" if !self.degraded => {
+                print(b"both snapshots valid\r\n");
+            }
+            b"repair" => {
+                print(b"Replace damaged snapshot with generation ");
+                decimal(self.current.version());
+                print(b". To proceed, type repair confirm\r\n");
+                self.review = Some(Review::Repair);
+            }
+            b"repair confirm" if reviewed == Some(Review::Repair) => {
+                // Until the first successful save both buffers still hold the
+                // exact bytes mounted from disk, including the damaged copy.
+                if !self.disk.unchanged(self.second, self.current.bytes())
+                    || !self.disk.unchanged(!self.second, self.previous.bytes())
+                {
+                    print(b"FAIL snapshot changed or unreadable\r\n");
+                    crate::halt();
+                }
+                self.save_inactive();
+                print(b"snapshot repaired and verified\r\n");
+            }
+            b"repair confirm" => print(b"error: preview with repair first\r\n"),
+            _ => print(b"usage: repair [confirm]\r\n"),
+        }
+    }
+
     fn rollback(&mut self, line: &[u8], reviewed: Option<Review>) {
         if !self.has_previous {
             return print(b"error: no previous snapshot\r\n");
@@ -677,6 +720,12 @@ impl Root {
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
         let reviewed = self.review.take();
+        if line == b"repair" || line.starts_with(b"repair ") {
+            #[cfg(live)]
+            return print(b"error: repair requires a persistent disk\r\n");
+            #[cfg(not(live))]
+            return self.repair(line, reviewed);
+        }
         if line == b"rollback" || line.starts_with(b"rollback ") {
             return self.rollback(line, reviewed);
         }
@@ -913,10 +962,7 @@ impl Root {
         print(b"saved in RAM only\r\n");
         #[cfg(not(live))]
         {
-            if let Err(message) = self.disk.save(!self.second, self.current.bytes()) {
-                print(message);
-                crate::halt();
-            }
+            self.save_inactive();
             self.second = !self.second;
             print(b"flushed\r\n");
         }

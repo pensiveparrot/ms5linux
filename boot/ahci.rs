@@ -275,6 +275,13 @@ impl Disk {
         unsafe { self.issue(0x25, sector) && self.matches(0, expected) }
     }
 
+    pub fn unchanged(&mut self, second: bool, image: &[[u8; 512]; 17]) -> bool {
+        let base = LBA + u32::from(second) * SECTORS;
+        (base..base + SECTORS)
+            .zip(image)
+            .all(|(sector, block)| self.verify_sector(sector, block))
+    }
+
     pub fn save(&mut self, second: bool, image: &[[u8; 512]; 17]) -> Result<(), &'static [u8]> {
         const WRITE: &[u8] = b"FAIL write-or-flush\r\n";
         let base = LBA + u32::from(second) * SECTORS;

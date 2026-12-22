@@ -468,7 +468,7 @@ pub extern "win64" fn shell() -> ! {
                     "Fields: awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
                     "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
-                    "changes previous [NAME] restore NAME DEST revert NAME rollback vm apps run APP ARGS pair APP | APP\r\n",
+                    "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
                     "display [normal|large|contrast|color|save|load]  Changing text size clears the console.\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }

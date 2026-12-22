@@ -350,6 +350,12 @@ Use `/old/new/`, `|old|new|` or `#old#new#`. Choose a delimiter absent from both
 
 The search text must be nonempty. The result must fit in 1 to 240 bytes. An invalid expression, missing match, unchanged result or size error leaves both snapshots intact. Replacement reuses the existing file slot even when all 32 slots are occupied.
 
+## Repair a damaged snapshot
+
+After `WARN recovered single snapshot`, inspect your files and run `repair` to see the surviving generation. If you need to salvage anything from the damaged copy, shut down and preserve a disk clone before any write. To replace the damaged copy, run `repair confirm` as the next filesystem command. A different filesystem command or shell restart cancels the preview.
+
+The guest checks both copies against their mounted bytes, writes only the damaged slot and verifies the result. Both copies now hold the same generation. Rollback becomes available after the next edit. A normal edit also replaces the damaged copy. If both snapshots are valid, repair leaves them alone. Live and recovery sessions cannot repair a disk.
+
 ## Roll back the guest file table
 
 Run `rollback` to preview the previous MS5FS002 generation. The list shows what applying it would add, modify and delete. A rename appears as two entries. Read the list before proceeding.

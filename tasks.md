@@ -65,6 +65,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Compare guest file snapshots by name and preview an in-place revert on a full volume. Reject missing and stale confirmations and verify both versions after cold boot.
 - [x] List, inspect and restore one file from the previous guest snapshot. Exercise UTF-8, overwrite and deletion, full storage, cold restart, damaged snapshots and RAM-only recovery isolation.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
+- [x] Repair a single damaged guest snapshot after confirmation. Verify byte identity and cold boot from the repaired slot at full capacity.
 - [x] Preview and confirm a complete guest file-table rollback. Test undo, shell restart, full storage, damaged history, cold boot and RAM-only operation.
 - [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [x] Package local experimental VDIs, revision, manifests, serial logs, display captures and file hashes.

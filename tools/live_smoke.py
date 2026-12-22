@@ -160,6 +160,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm create Extra 1 512 fixed 2", b"error: full"),
         (b"df", b"slots used=32 free=0"),
         (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),
+        (b"repair", b"error: repair requires a persistent disk"),
         (b"rollback", b"modified Lab"),
         (b"rollback confirm", b"saved in RAM only"),
         (b"cat Lab", b"\r\nMS5VM001 1 512 dynamic 4\r\n"),

@@ -9,7 +9,7 @@ import subprocess
 import time
 import uuid
 
-ROLLBACK_PHASES = ("rollback-write", "rollback-restart", "rollback-damage", "rollback-repaired")
+ROLLBACK_PHASES = ("rollback-write", "rollback-restart", "rollback-damage", "rollback-mirror", "rollback-repaired")
 DISPLAY_PHASES = ("display-save", "display-restart", "display-invalid", "display-reset")
 MODES = {"compact": (800, 600), "large": (1280, 1024)}
 
@@ -501,6 +501,7 @@ def exercise(conn, log, phase, token, vm):
             (b"previous renamed", unicode_file[1]),
         ],
         "rollback-restart": [
+            (b"repair", b"both snapshots valid"),
             (b"df", b"generation=34 slots used=32 free=0"),
             (b"cat note", unicode_file[1]),
             (b"cat renamed", b"error: absent"),
@@ -523,6 +524,19 @@ def exercise(conn, log, phase, token, vm):
         "rollback-damage": [
             (b"df", b"generation=37 slots used=32 free=0"),
             (b"rollback confirm", b"error: no previous snapshot"),
+            (b"repair confirm", b"error: preview with repair first"),
+            (b"repa\t", b"Replace damaged snapshot with generation 37"),
+            (b"cat renamed", unicode_file[1]),
+            (b"repair confirm", b"error: preview with repair first"),
+            (b"repair", b"type repair confirm"),
+            (b"repair confirm", b"snapshot repaired and verified"),
+            (b"repair", b"both snapshots valid"),
+            (b"rollback", b"error: no previous snapshot"),
+            (b"df", b"generation=37 slots used=32 free=0"),
+        ],
+        "rollback-mirror": [
+            (b"df", b"generation=37 slots used=32 free=0"),
+            (b"repair", b"Replace damaged snapshot with generation 37"),
             (b"cat renamed", unicode_file[1]),
             (b"rm renamed", b"flushed"),
             (b"rollback", b"added renamed"),
@@ -530,6 +544,7 @@ def exercise(conn, log, phase, token, vm):
             (b"df", b"generation=39 slots used=32 free=0"),
         ],
         "rollback-repaired": [
+            (b"repair", b"both snapshots valid"),
             (b"df", b"generation=39 slots used=32 free=0"),
             (b"cat renamed", unicode_file[1]),
             (b"previous renamed", b"error: absent"),
@@ -923,7 +938,7 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=N
             vbox("unregistervm", vm, "--delete")
 
 
-def damage(path, phase):
+def damage(path, phase, survivor=None):
     # Only alter the disposable copy. Preserve the previous snapshot on recovery.
     with path.open("r+b") as stream:
         stream.seek(1048576 + 97 * 4)
@@ -958,11 +973,17 @@ def damage(path, phase):
         if not all(data.startswith(b"MS5FS002") for data in copies):
             raise ValueError("unexpected snapshot location")
         newest = max(range(2), key=lambda i: unpack("<I", copies[i][8:12])[0])
+        if phase == "rollback-mirror":
+            if survivor is None or copies != [survivor[1], survivor[1]]:
+                raise ValueError("repair must duplicate the surviving snapshot exactly")
+            newest = survivor[0]  # Force a cold boot from the repaired slot.
         for idx in range(2) if phase == "invalid" else [newest]:
             # Damage the final data sector while leaving the header intact.
             offset = SNAPSHOT - 200
             stream.seek(start + idx * SNAPSHOT + offset)
             stream.write(bytes([copies[idx][offset] ^ 1]))
+        if phase == "rollback-damage":
+            return 1 - newest, copies[1 - newest]
 
 
 def migrated_boot():
@@ -996,9 +1017,11 @@ def run_copy(image, phases, token, runner=exercise):
             if read_sector(disk, sector) != bytes(512):
                 raise ValueError("expected an unused test sector")
             write_sector(disk, sector, marker)
+        survivor = None
         for phase in phases:
-            if phase in ("recover", "rollback-damage", "invalid", "bad-app", "bad-extra", "duplicate-extra"):
-                damage(disk, phase)
+            if phase in ("recover", "rollback-damage", "rollback-mirror", "invalid",
+                         "bad-app", "bad-extra", "duplicate-extra"):
+                survivor = damage(disk, phase, survivor)
             boot(disk, phase, token, runner)
         if phases[0] in ("write", "control"):
             vbox("closemedium", "disk", disk, check=False)

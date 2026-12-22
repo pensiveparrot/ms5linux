@@ -120,7 +120,7 @@ def package():
     for trial in TRIALS:
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
-    first, undo, damaged, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
+    first, undo, damaged, mirror, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
     if (b"added note\r\ndeleted renamed" not in first
             or first.count(b"rollback confirm\r\nerror: preview with rollback first") != 3
             or b"generation=34 slots used=32 free=0" not in undo
@@ -128,6 +128,11 @@ def package():
             or b"generation=38 slots used=32 free=0" not in undo
             or b"WARN recovered single snapshot" not in damaged
             or b"rollback confirm\r\nerror: no previous snapshot" not in damaged
+            or damaged.count(b"repair confirm\r\nerror: preview with repair first") != 2
+            or b"snapshot repaired and verified" not in damaged
+            or b"WARN recovered single snapshot" not in mirror
+            or b"Replace damaged snapshot with generation 37" not in mirror
+            or b"both snapshots valid" not in recovered
             or b"generation=39 slots used=32 free=0" not in recovered
             or "cat renamed\r\ncafé € 🚀\r\n".encode() not in recovered
             or b"xargs cat | grep -x keep | wc -l\r\n31\r\n" not in recovered):
@@ -199,6 +204,7 @@ def package():
                 or b"vm show Lab\r\n" not in log
                 or b"previous\r\nerror: no previous snapshot" not in log
                 or b"restore draft draft\r\nsaved in RAM only" not in log
+                or b"error: repair requires a persistent disk" not in log
                 or log.count(b"rollback confirm\r\nsaved in RAM only") != 2
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
