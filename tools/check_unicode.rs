@@ -102,7 +102,71 @@ pub extern "win64" fn check() -> u32 {
             }
         }
     }
+    for (index, record) in include_bytes!(env!("MS5_HANGUL"))
+        .chunks_exact(6)
+        .enumerate()
+    {
+        let expected = 0xac00 + index as u16;
+        let Some(ch) = char::from_u32(expected.into()) else {
+            return 16;
+        };
+        let Some(rows) = font::hangul::rows(expected) else {
+            return 17;
+        };
+        if font::glyph_id(ch) != expected || rows == [0; 16] || rows.iter().any(|&row| row > 1023) {
+            return 18;
+        }
+        let mut state = text::Groups::Empty;
+        let mut id = 0;
+        for pair in record.chunks_exact(2) {
+            let scalar = u16::from_le_bytes([pair[0], pair[1]]);
+            if scalar == 0 {
+                break;
+            }
+            let Some(jamo) = char::from_u32(scalar.into()) else {
+                return 19;
+            };
+            if state.starts(jamo) != (id == 0)
+                || font::glyph_id(jamo) != scalar
+                || font::hangul::rows(scalar).is_none()
+            {
+                return 20;
+            }
+            id = if id == 0 {
+                scalar
+            } else {
+                font::combine(id, jamo)
+            };
+        }
+        if id != expected || !state.starts('가') {
+            return 21;
+        }
+    }
+    // Compare every initial/vowel combination in both layouts. Closed
+    // syllables share their top ten rows across all 27 final consonants.
+    for tail in [0, 1] {
+        for i in 0..399 {
+            let current = font::hangul::rows(0xac00 + i * 28 + tail);
+            for j in 0..i {
+                if current == font::hangul::rows(0xac00 + j * 28 + tail) {
+                    return 22;
+                }
+            }
+        }
+    }
+    for i in 1..28 {
+        for j in 1..i {
+            if font::hangul::rows(0xac00 + i) == font::hangul::rows(0xac00 + j) {
+                return 23;
+            }
+        }
+    }
     for (s, start) in [
+        ("x한", 1),
+        ("한", 0),
+        ("한ᆫ", 3),
+        ("가나", 6),
+        ("ᄀ\u{301}ᅡ", 5),
         ("a\u{301}", 0),
         ("xA\u{30a}\u{301}", 1),
         ("a \u{301}", 2),

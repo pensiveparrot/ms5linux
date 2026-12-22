@@ -118,9 +118,9 @@ def package():
 
     for mode in MODES:
         log = files[f"build/{mode}.log"]
-        for sample in ("Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
+        for sample in ("한글", "Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
             if b"cat keys\r\n" + sample.encode() + b"\r\n" not in log:
-                raise ValueError(f"missing Greek keyboard read-back: {mode}")
+                raise ValueError(f"missing Unicode keyboard read-back: {mode}")
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
 
@@ -387,6 +387,7 @@ def package():
     if (b"restore draft draft\r\nerror: exists" not in edits
             or b"cat earlier\r\ncaf\xc3\xa9\r\n" not in edits
             or b"restore draft draft\r\nflushed" not in edits
+            or "cat four\r\n한글\r\n".encode() not in edits
             or b"restore four four\r\nflushed" not in edits
             or "cat four\r\ncaf\u00e9 \u20ac \U0001f680\r\n".encode() not in files["build/restart.log"]
             or b"restore note earlier\r\nerror: full" not in files["build/restart.log"]

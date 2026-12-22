@@ -58,6 +58,8 @@ pub enum Groups {
     #[default]
     Empty,
     Base,
+    Leading,
+    OpenSyllable,
     Regional,
     Emoji,
     Joined,
@@ -71,6 +73,9 @@ impl Groups {
             return true;
         }
         if !matches!(self, Self::Empty) && matches!(code, 0x300..=0x36f | 0xfe00..=0xfe0f) {
+            if matches!(self, Self::Leading | Self::OpenSyllable) {
+                *self = Self::Base;
+            }
             return false;
         }
         if matches!(self, Self::Emoji | Self::Joined) {
@@ -84,6 +89,16 @@ impl Groups {
         }
         let previous = *self;
         match code {
+            0x1100..=0x1112 => *self = Self::Leading,
+            0x1161..=0x1175 if matches!(previous, Self::Leading) => {
+                *self = Self::OpenSyllable;
+                return false;
+            }
+            0xac00..=0xd7a3 if (code - 0xac00) % 28 == 0 => *self = Self::OpenSyllable,
+            0x11a8..=0x11c2 if matches!(previous, Self::OpenSyllable) => {
+                *self = Self::Base;
+                return false;
+            }
             0x1f1e6..=0x1f1ff if matches!(previous, Self::Regional) => {
                 *self = Self::Base;
                 return false;

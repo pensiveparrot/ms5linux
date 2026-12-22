@@ -373,11 +373,15 @@ class Unicode(unittest.TestCase):
                     records.extend((chr(code) + parts).encode("utf-16le").ljust(8, b"\0"))
             self.assertEqual(len(records), 69*8)
             greek.write_bytes(records)
+            hangul = Path(directory)/"hangul.bin"
+            hangul.write_bytes(b"".join(normalize("NFD", chr(code)).encode("utf-16le").ljust(6, b"\0")
+                                        for code in range(0xac00, 0xd7a4)))
             obj = Path(directory)/"check.obj"
             exe = Path(directory)/"check.exe"
             subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                             "-O", source, "-o", obj], check=True,
-                           env=dict(os.environ, MS5_ACCENTS=str(pairs), MS5_GREEK=str(greek)))
+                           env=dict(os.environ, MS5_ACCENTS=str(pairs), MS5_GREEK=str(greek),
+                                    MS5_HANGUL=str(hangul)))
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
             subprocess.run([exe], check=True, timeout=15)

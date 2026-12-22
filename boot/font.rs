@@ -1,5 +1,8 @@
 //! Original 5-column bitmap alphabet. Each byte is one row, high row first.
 //! The eighth row accommodates descenders. Entries follow printable ASCII order.
+#[path = "hangul.rs"]
+pub mod hangul;
+
 pub const UNKNOWN: u16 = 130;
 
 pub fn glyph_id(ch: char) -> u16 {
@@ -7,6 +10,7 @@ pub fn glyph_id(ch: char) -> u16 {
         0..=127 | 160..=255 | 0x386 | 0x388..=0x38a | 0x38c | 0x38e..=0x3a1 | 0x3a3..=0x3ce => {
             ch as u16
         }
+        0x1100..=0x1112 | 0x1161..=0x1175 | 0x11a8..=0x11c2 | 0xac00..=0xd7a3 => ch as u16,
         0x20ac => 128,
         _ => UNKNOWN,
     }
@@ -26,6 +30,9 @@ const ACCENTS: &[(u8, u8, &[u8])] = &[
 ];
 
 pub fn combine(base: u16, ch: char) -> u16 {
+    if let Some(id) = hangul::compose(base, ch) {
+        return id;
+    }
     let mark = (ch as u32).wrapping_sub(0x300);
     if mark > 0x6f {
         return base;

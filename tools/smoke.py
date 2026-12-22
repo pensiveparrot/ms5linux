@@ -205,6 +205,9 @@ def exercise(conn, log, phase, token, vm):
         # UK shifted keys, F2 E9 and F2 20AC.
         type_keys("2a 04 84 29 a9 aa 3c bc 12 92 0a 8a 1c 9c "
                   "3c bc 03 83 0b 8b 1e 9e 2e ae 1c 9c", "\u00a3\u00ac\u00e9\u20ac".encode())
+        # F2 D55C, F2 AE00 using the physical US keys, even with UK selected.
+        type_keys("3c bc 20 a0 06 86 06 86 2e ae 1c 9c "
+                  "3c bc 1e 9e 12 92 0b 8b 0b 8b 1c 9c", "한글".encode())
         command(b"layout dvorak", b"layout: dvorak")
         command(b"layout bad", b"usage: layout us|uk|dvorak|greek")
         command(b"layout", b"layout: dvorak")
@@ -228,6 +231,7 @@ def exercise(conn, log, phase, token, vm):
             for sample in ("Caf\u00e9  No\u00ebl  pi\u00f1ata  fa\u00e7ade  \u00c5ngstr\u00f6m",
                            "\u00c0\u00c9\u00ce\u00d6\u00dc  \u00c6\u00d8\u00df  \u00bfQu\u00e9?  \u00a3 \u00a5 \u00d7 \u00f7",
                            "Αθήνα  Ελληνικά  Μαΐου  ΰ  Ϊ  Ϋ  Ώ  ς σ",
+                           "한글 서울 읽다 꽃 값 왜 희 힣",
                            "x" * (cols - len("ms5> write keys ") - 1) + "\u00e9!"):
                 data = normalize(form, sample).encode()
                 typed = data.replace(b"e\xcc\x81", b"ex\x08\xcc\x81")
@@ -570,6 +574,8 @@ def exercise(conn, log, phase, token, vm):
             (b"run grep three text here", b"\r\nold text here\r\n"),
             (b"grep three TEXT", b"no match"),
             (b"cat note", b"\r\nold text\r\n"),
+            (b"write four " + "한글각\b한\b".encode(), b"flushed"),
+            (b"cat four", "\r\n한글\r\nms5> ".encode()),
             (b"write four " + unicode_text + b"\xf0\x9f\x9a\x80\x08" + erase_groups, b"flushed"),
             (b"wc four", b"3 words, 14 bytes"),
             (b"grep four \xe2\x82\xac", unicode_file[1]),

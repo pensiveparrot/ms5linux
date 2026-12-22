@@ -126,6 +126,16 @@ impl Screen {
     }
 
     fn glyph(&self, x: usize, y: usize, ch: u16, color: u32) {
+        if let Some(bitmap) = font::hangul::rows(ch) {
+            for (row, bits) in bitmap.iter().enumerate() {
+                for col in 0..10 {
+                    if bits & (512 >> col) != 0 {
+                        self.rect(x.saturating_add(col), y.saturating_add(row), 1, 1, color);
+                    }
+                }
+            }
+            return;
+        }
         for (row, bits) in (0usize..8).zip(font::rows(ch)) {
             for col in 0..5usize {
                 if bits & (16 >> col) != 0 {

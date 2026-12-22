@@ -26,6 +26,8 @@ The input queue keeps partial COM1 key sequences between reads and maps supporte
 
 ### Shell command recall
 
+The console assembles modern Hangul from conjoining jamo during display. It stores the resulting syllable ID in the existing cell. The line editor uses the same group boundaries for navigation and deletion. The renderer draws up to 160 pixels from a temporary 16-row bitmap, using a fixed set of components instead of storing a bitmap for every syllable. Persistent file bytes stay unchanged.
+
 The shell uses eight fixed 112-byte buffers on its private user stack. Seven hold submitted commands and the next write position doubles as draft storage during navigation. Lengths bound each copy shown on screen. PS/2 extended Up and Down produce the same events as serial Ctrl-P and Ctrl-N outside Unicode composition. The shell erases the current input using the same text group boundaries as Backspace, then redraws the selected line. Only Enter dispatches a command. The shell links the freestanding memory routines in boot/memory.rs for buffer copies.
 
 ### Guest storage accounting
