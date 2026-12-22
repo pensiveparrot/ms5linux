@@ -209,6 +209,26 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 
 The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
 
+## Match, extract and count pipeline rows
+
+Try these commands in a live session.
+
+```text
+write east red apple
+write west green pear
+cat east west | grep apple | cut -f 1
+cat east west | cut -f 2 | sort | paste -s -d ,
+cat east west | grep -v pear | wc -l > total
+cat total
+```
+
+The first pipeline prints `red`, the next prints `apple,pear`, and the saved count is `1`.
+
+- `grep TEXT` keeps rows containing the case-sensitive literal text, including internal spaces. Use `-v` to exclude matches, `-x` for a whole-row match or `--` before a pattern starting with a dash. These options are mutually exclusive. There is no quoting for the pipeline operators `|` and `>`.
+- `cut -c RANGE` and `cut -f RANGE [-d CHAR]` apply the [file selection rules](#extract-characters-and-fields) to each row. Selecting an absent field yields a blank row. Redirecting a single blank row fails and leaves the file unchanged.
+- Finish with `wc -l` for rows, `wc -w` for space-separated words, `wc -c` for UTF-8 bytes or `wc -m` for Unicode code points. Each row contributes one line feed to byte and character counts. An empty stream counts as zero. A blank row counts as one line.
+- Standalone `wc NAME` still reports words and stored bytes. For a file containing just `apple`, it reports five bytes. The pipeline `cat NAME | wc -c` reports six.
+
 ## Save pipeline output
 
 Try this in a fresh live session.

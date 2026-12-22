@@ -38,6 +38,10 @@ The filesystem dispatcher selects one mounted snapshot and borrows up to 32 rows
 
 Parsing costs O(B) for B command bytes, bounded by 112. For N requested records, lookup scans at most 32 slots per name. Stable insertion sort takes O(N) comparisons for ordered input and O(N²) for random or reversed input, at most 496 comparisons for 32 rows. Each comparison reads up to L bytes per row for long shared prefixes. Deduplication adds O(NL) work. Head and tail adjust slice bounds in constant time after parsing. Each stage reuses the same O(N) storage, and output costs time proportional to bytes printed.
 
+Literal grep compacts matching references in place, preserving order. For an M-byte pattern and N rows of up to L bytes, substring matching takes O(NLM) time in the worst case and O(NL) when comparisons fail after a bounded prefix. Whole-row comparisons take O(NL). Cut parses the range once even on empty input, then narrows each borrowed slice in O(NL) time. Both stages use constant additional space.
+
+A final wc stage returns one decimal row. With 32 rows, 240 payload bytes each and one logical LF per row, the largest count is 7,712. Four bytes suffice for the result. Line counting takes constant time, byte counting takes O(N), and word or Unicode scalar counting takes O(NL). A blank selection remains a row for counting but cannot be saved by itself under MS5FS002.
+
 The final paste stage and file redirection share one 240-byte buffer. The renderer copies any append prefix from the current destination, then copies selected rows and separators. Rendering takes O(K) time for K bytes up to the first overflow and constant extra space. It finishes before the snapshot commit can overwrite any input. An unchanged record skips the commit. Each changed record uses the same two-snapshot publication path as a normal write. Only the current table receives output, even for a previous-snapshot source.
 
 ### Local text editing

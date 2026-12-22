@@ -150,6 +150,10 @@ def package():
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or b"cat draft | grep \xf0\x9f\x8c\x8d | wc -c\r\n10\r\n" not in log
+                or b"cat draft | wc -m\r\n7\r\n" not in log
+                or b"cat draft | cut -f 3 -d , >> draft\r\nerror: empty output" not in log
+                or b"cat globe\r\n\xf0\x9f\x8c\x8d\r\n" not in log
                 or b"cat joined >> joined\r\nsaved in RAM only" not in log
                 or b"cat joined\r\nz|a,\xc3\xa9z|a,\xc3\xa9\r\n" not in log
                 or b"previous joined\r\nz|a,\xc3\xa9\r\n" not in log
@@ -300,6 +304,13 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"ls | grep -v alpha2 | cut -c 1-5 | sort -u | wc -l\r\n1\r\n" not in edits
+            or b"previous | grep alpha | sort -r | cut -c 6 | paste -s\r\n2 1\r\n" not in edits
+            or b"cat tally\r\n2\r\n" not in edits
+            or b"cat result | cut -c 99 > result\r\nerror: empty output" not in edits
+            or b"ls | wc -l\r\n32\r\n" not in restart
+            or b"cat long long long long backup | wc -c\r\n1205\r\n" not in restart):
+        raise ValueError("missing guest filter and count evidence")
     if (b"cat alpha2 alpha1 | sort | paste -s -d , > result\r\nflushed" not in edits
             or b"cat alpha1 >> result\r\nflushed" not in edits
             or b"previous result > result\r\nflushed" not in edits

@@ -46,6 +46,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Edit UTF-8 commands in place with PS/2 and COM1 navigation, grouped deletion and insertion. Reject unsupported serial sequences before execution.
 - [x] Recall seven shell commands with PS/2 arrows and serial Ctrl-P and Ctrl-N. Check wraparound, draft restoration, UTF-8 editing, invalid input exclusion and shell restart.
 - [x] Report guest file slots and text capacity with df, du and stat. Test Unicode byte lengths, full tables, previous snapshots, disk restart and RAM sessions. Keep help output within the syscall limit.
+- [x] Match literal rows, select UTF-8 ranges and count lines, words, bytes or code points in built-in pipelines. Verify empty selections, redirected counts, snapshot preservation and a full disk after restart.
 - [x] Save built-in pipeline output with > and >> and join rows with paste -s. Test aliasing, invalid output, full-volume overwrite, cold restart and RAM sessions.
 - [x] Filter guest listings and single-line files with sort, head and tail. Check previous snapshots, duplicates, invalid stages, full-volume restart and live UTF-8 output.
 - [x] Extract a single range of Unicode code points or delimited fields with cut. Test empty fields, invalid bounds, RAM history and a full disk after restart.

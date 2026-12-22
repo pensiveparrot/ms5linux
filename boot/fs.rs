@@ -95,52 +95,73 @@ fn position(digits: &[u8]) -> Option<usize> {
     number(digits).filter(|&n| n > 0)
 }
 
-// Both the input and the returned slice end on UTF-8 scalar boundaries.
-fn cut<'a>(input: &'a [u8], args: &[u8]) -> Option<&'a [u8]> {
-    let (mode, rest) = args.split_first_chunk::<3>()?;
-    let mut parts = rest.splitn(2, |&b| b == b' ');
-    let mut range = parts.next()?.splitn(2, |&b| b == b'-');
-    let first = range.next()?;
-    let last = range.next();
-    let start = match (first, last) {
-        (b"", Some(end)) if !end.is_empty() => 1,
-        _ => position(first)?,
-    };
-    let end = match last {
-        None => start,
-        Some(b"") => usize::MAX,
-        Some(digits) => position(digits)?,
-    };
-    if end < start {
-        return None;
-    }
-    let delimiter = match (mode, parts.next()) {
-        (b"-c ", None) => None,
-        (b"-f ", None) => Some(b' '),
-        (b"-f ", Some([b'-', b'd', b' ', d])) if d.is_ascii_graphic() => Some(*d),
-        _ => return None,
-    };
-    let mut index = 1usize;
-    let mut from = if start == 1 { 0 } else { input.len() };
-    for i in 0..input.len() {
-        let byte = *input.get(i)?;
-        let boundary = match delimiter {
-            Some(d) => byte == d,
-            None => i != 0 && byte & 0xc0 != 0x80,
+struct Cut {
+    start: usize,
+    end: usize,
+    delimiter: Option<u8>,
+}
+
+impl Cut {
+    fn parse(args: &[u8]) -> Option<Self> {
+        let (mode, rest) = args.split_first_chunk::<3>()?;
+        let mut parts = rest.splitn(2, |&b| b == b' ');
+        let mut range = parts.next()?.splitn(2, |&b| b == b'-');
+        let first = range.next()?;
+        let last = range.next();
+        let start = match (first, last) {
+            (b"", Some(end)) if !end.is_empty() => 1,
+            _ => position(first)?,
         };
-        if !boundary {
-            continue;
+        let end = match last {
+            None => start,
+            Some(b"") => usize::MAX,
+            Some(digits) => position(digits)?,
+        };
+        if end < start {
+            return None;
         }
-        if index == end {
-            return input.get(from..i);
-        }
-        index = index.checked_add(1)?;
-        if index == start {
-            // Skip a field separator, but retain the next scalar's first byte.
-            from = i.checked_add(usize::from(delimiter.is_some()))?;
-        }
+        let delimiter = match (mode, parts.next()) {
+            (b"-c ", None) => None,
+            (b"-f ", None) => Some(b' '),
+            (b"-f ", Some([b'-', b'd', b' ', d])) if d.is_ascii_graphic() => Some(*d),
+            _ => return None,
+        };
+        Some(Self {
+            start,
+            end,
+            delimiter,
+        })
     }
-    input.get(from..)
+
+    // Both the input and the returned slice end on UTF-8 scalar boundaries.
+    fn select<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
+        let Self {
+            start,
+            end,
+            delimiter,
+        } = *self;
+        let mut index = 1usize;
+        let mut from = if start == 1 { 0 } else { input.len() };
+        for i in 0..input.len() {
+            let byte = *input.get(i)?;
+            let boundary = match delimiter {
+                Some(d) => byte == d,
+                None => i != 0 && byte & 0xc0 != 0x80,
+            };
+            if !boundary {
+                continue;
+            }
+            if index == end {
+                return input.get(from..i);
+            }
+            index = index.checked_add(1)?;
+            if index == start {
+                // Skip a field separator, but retain the next scalar's first byte.
+                from = i.checked_add(usize::from(delimiter.is_some()))?;
+            }
+        }
+        input.get(from..)
+    }
 }
 
 fn valid_name(name: &[u8]) -> bool {
@@ -321,7 +342,10 @@ impl Root {
             }
             if line.iter().any(|&b| b == b'|') {
                 let stage = line.rsplit(|&b| b == b'|').next()?.trim_ascii_start();
-                return shared_next(stage, b"sort head tail paste".split(|&c| c == b' '));
+                return shared_next(
+                    stage,
+                    b"sort head tail paste grep cut wc".split(|&c| c == b' '),
+                );
             }
             if command == b"cat" || command == b"sort" {
                 return shared_next(prefix, current);
@@ -581,7 +605,9 @@ impl Root {
                 let Some(file) = found.and_then(|i| files.get(i)) else {
                     return print(b"error: absent\r\n");
                 };
-                let Some(selected) = cut(unpack(&file.text), args) else {
+                let Some(selected) =
+                    Cut::parse(args).and_then(|cut| cut.select(unpack(&file.text)))
+                else {
                     return print(CUT_USAGE);
                 };
                 print(selected);

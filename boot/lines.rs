@@ -1,7 +1,75 @@
 //! Bounded filters over a mounted file table, with optional single-record output.
-use super::{number, print, unpack, valid_name, Root, TEXT_BYTES};
+use super::{number, print, unpack, valid_name, Cut, Root, TEXT_BYTES};
 
-const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\n";
+const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
+
+fn grep(rows: &mut [&[u8]], args: &[u8]) -> Option<usize> {
+    let mut words = args.splitn(2, |&b| b == b' ');
+    let (pattern, invert, exact) = match words.next()? {
+        b"-v" => (words.next()?, true, false),
+        b"-x" => (words.next()?, false, true),
+        b"--" => (words.next()?, false, false),
+        flag if flag.starts_with(b"-") => return None,
+        _ => (args, false, false),
+    };
+    if pattern.is_empty() {
+        return None;
+    }
+    let mut kept = 0usize;
+    for i in 0..rows.len() {
+        let row = *rows.get(i)?;
+        let matches = if exact {
+            row == pattern
+        } else {
+            row.windows(pattern.len()).any(|w| w == pattern)
+        };
+        if matches != invert {
+            *rows.get_mut(kept)? = row;
+            kept = kept.checked_add(1)?;
+        }
+    }
+    Some(kept)
+}
+
+// Count one logical LF per row, independent of the console's CRLF encoding.
+fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 4]) -> Option<&'a [u8]> {
+    if !matches!(mode, b"-l" | b"-w" | b"-m" | b"-c") {
+        return None;
+    }
+    let mut n = if mode == b"-w" { 0usize } else { rows.len() };
+    for &row in rows {
+        match mode {
+            b"-l" => break,
+            b"-c" => n = n.checked_add(row.len())?,
+            b"-m" => {
+                for &byte in row {
+                    if byte & 0xc0 != 0x80 {
+                        n = n.checked_add(1)?;
+                    }
+                }
+            }
+            _ => {
+                let mut space = true;
+                for &byte in row {
+                    if space && byte != b' ' {
+                        n = n.checked_add(1)?;
+                    }
+                    space = byte == b' ';
+                }
+            }
+        }
+    }
+    // At most 32 * (240 + 1) bytes.
+    let mut start = digits.len();
+    loop {
+        start = start.checked_sub(1)?;
+        *digits.get_mut(start)? = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return digits.get(start..);
+        }
+    }
+}
 
 // Move only references. Equal lines keep their original relative order.
 fn sort(rows: &mut [&[u8]], reverse: bool, unique: bool) -> Option<usize> {
@@ -39,6 +107,17 @@ fn filter<'a, 'b>(rows: &'a mut [&'b [u8]], stage: &[u8]) -> Option<&'a mut [&'b
     let args = words.next();
     let len = rows.len();
     match op {
+        b"grep" => {
+            let n = grep(rows, args?)?;
+            rows.get_mut(..n)
+        }
+        b"cut" => {
+            let cut = Cut::parse(args?)?;
+            for row in rows.iter_mut() {
+                *row = cut.select(row)?;
+            }
+            Some(rows)
+        }
         b"sort" => {
             let (reverse, unique) = match args {
                 None => (false, false),
@@ -149,9 +228,23 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     // Validate the whole pipeline before emitting even the first record.
     let initial = (op == b"sort").then_some(&b"sort"[..]);
     let mut separator = None;
-    for stage in initial.into_iter().chain(stages) {
+    let mut digits = [0; 4];
+    let mut counted;
+    let mut pipeline = initial.into_iter().chain(stages);
+    while let Some(stage) = pipeline.next() {
         if separator.is_some() {
             return print(b"error: paste must be last\r\n");
+        }
+        if let Some(mode) = stage.strip_prefix(b"wc ") {
+            if pipeline.next().is_some() {
+                return print(b"error: wc must be last\r\n");
+            }
+            let Some(value) = count(rows, mode, &mut digits) else {
+                return print(USAGE);
+            };
+            counted = [value];
+            rows = &mut counted;
+            break;
         }
         if stage == b"paste -s" {
             separator = Some(b' ');
@@ -175,7 +268,7 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
         }
         return;
     }
-    if rows.is_empty() {
+    if rows.is_empty() || (destination.is_some() && matches!(rows, [row] if row.is_empty())) {
         if destination.is_some() {
             print(b"error: empty output\r\n");
         }
