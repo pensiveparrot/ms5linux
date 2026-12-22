@@ -76,6 +76,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06
 
 - [ ] Build guest firmware, virtual devices, restricted workers, console and lifecycle controls. Boot the M2 ISO and install to a fresh dynamic disk.
+- [x] Track new host-manager disks independently of profiles. Reattach a detached disk by UUID, boot an unregistered recovery clone in a new profile and test confirmed Windows removal with unchanged source and ISO.
+- [ ] Qualify reference checks across external managers, interrupted removal and guest-side disk deletion.
 - [ ] Pass the host execution, recovery and removal suites in [TESTING.md](TESTING.md). Repeat with fixed storage.
 - [ ] Implement and qualify Linux, Windows and macOS application paths separately. Record per-version gaps and overhead.
 

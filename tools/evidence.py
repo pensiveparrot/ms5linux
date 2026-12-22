@@ -49,6 +49,7 @@ def evidence_files():
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
     yield OUT/"preset.log"
+    yield OUT/"removal.log"
     for phase in ("install", "seed", "latest", "previous", "media"):
         yield OUT/f"rescue-{phase}.log"
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
@@ -148,6 +149,11 @@ def package():
             raise ValueError(f"wrong recovered guest: {phase}")
 
     recovery = sha256(files["build/ms5linux-recovery-x86_64.iso"]).hexdigest()
+    removal = files["build/removal.log"].splitlines()
+    if (len(removal) != 3 or not re.fullmatch(rb"Reopened and removed clone [0-9a-f-]{36}", removal[0])
+            or not re.fullmatch(rb"Unchanged source SHA256 [0-9a-f]{64}", removal[1])
+            or removal[2] != f"Unchanged ISO SHA256 {recovery}".encode()):
+        raise ValueError("missing disk removal evidence")
     if files["build/recovery-media.log"].strip() != f"Unchanged recovery ISO SHA256 {recovery}".encode():
         raise ValueError("wrong recovery ISO")
     for phase, token in (("primary", versions[1]), ("latest", versions[1]),

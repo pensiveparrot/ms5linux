@@ -116,6 +116,7 @@ def preset(root, name, *args):
 
 
 def check_recovery(source, restored, tokens, ram_mib):
+    restored_hash = digest(restored)
     profile = preset(source.parent, "Restored", "--recover-from", restored, "--ram-mib", str(ram_mib))
     optical = Path(profile["iso"]["path"])
     original = digest(optical)
@@ -123,6 +124,16 @@ def check_recovery(source, restored, tokens, ram_mib):
     test = Path(profile["disk"]["path"])
     if test.samefile(restored):
         raise RuntimeError("recovery attached the original")
+    disk_id = profile["disk"]["uuid"]
+    root = source.parent
+    manager(root, "unregister", profile["id"])
+    entry = next(d for d in manager(root, "disks") if d["uuid"] == disk_id)
+    if entry["attached_to"] or entry["status"] != "available":
+        raise RuntimeError("detached recovery clone unavailable")
+    profile = preset(root, "Reopened", "--disk-id", disk_id, "--iso", optical,
+                     "--ram-mib", str(ram_mib))
+    if Path(profile["disk"]["path"]) != test:
+        raise RuntimeError("wrong disk reopened")
     control = source.with_name("second.vdi")
 
     def check(action, token=b""):
@@ -141,6 +152,20 @@ def check_recovery(source, restored, tokens, ram_mib):
             raise RuntimeError(f"media changed during {action}")
 
     check("primary", tokens[1])
+    manager(root, "unregister", profile["id"])
+    before = digest(test)
+    preview = manager(root, "delete-disk", disk_id)
+    if (preview["deleted"] or digest(test) != before or Path(preview["disk"]["path"]) != test
+            or preview["disk"]["capacity_bytes"] != 64 << 30):
+        raise RuntimeError("unexpected deletion preview")
+    result = manager(root, "delete-disk", disk_id, "--confirm", preview["confirmation"])
+    if (not result["deleted"] or test.exists() or digest(restored) != restored_hash
+            or digest(optical) != original or any(d["uuid"] == disk_id for d in manager(root, "disks"))):
+        raise RuntimeError("clone removal did not preserve unrelated media")
+    (OUT/"removal.log").write_text(
+        f"Reopened and removed clone {disk_id}\nUnchanged source SHA256 {restored_hash}\n"
+        f"Unchanged ISO SHA256 {original}\n", encoding="ascii")
+    print("PASS reopened and removed disposable clone without changing source or ISO")
     # VirtualBox EFI repairs a damaged primary header before booting the
     # DVD when the protective MBR is intact. Exercise fallback on a clone
     # missing both sectors so firmware leaves the backup GPT alone.

@@ -10,6 +10,7 @@ import stat
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
+import managed
 import vdi
 from build import OUT
 from prepare_target import provision, verified_plan
@@ -83,6 +84,7 @@ def registry(root):
         try:
             if doc["version"] != 1 or not isinstance(doc["machines"], dict):
                 raise ValueError("unsupported registry version or format")
+            managed.validate(root, doc)
             names, disks = set(), set()
             for key, item in doc["machines"].items():
                 if (str(UUID(key)) != key or item["id"] != key or item["devices"] != DEVICES
@@ -124,6 +126,8 @@ def save(root, doc, new_disk=None, builder=None):
             else:
                 image = builder(image_path, new_disk)
             new_disk["uuid"] = str(image.disk_id)
+            doc["managed_disks"][new_disk["uuid"]] = dict(
+                new_disk, file_id=managed.identity(image_path.stat()))
         stage = Path(folder)/"machines.json"
         with stage.open("x", encoding="utf8") as stream:
             json.dump(doc, stream, indent=2)
@@ -139,10 +143,19 @@ def save(root, doc, new_disk=None, builder=None):
             raise
 
 
-def disk_info(stack, path, expected=None):
+def disk_info(stack, path, expected=None, *, inventory=None):
     stream = stack.enter_context(vdi.locked(path))
     image = vdi.parse(stream)
     info = dict(path=str(path.absolute()), **image.info())
+    if inventory is not None:
+        record = inventory.get(info["uuid"])
+        if record:
+            if Path(record["path"]) != path.absolute():
+                raise ValueError("use the registered disk path or clone this disk")
+            managed.verify(record, info, os.fstat(stream.fileno()))
+            expected = record
+        elif path.resolve().name.lower().startswith(managed.PREFIX):
+            raise ValueError("managed disk belongs to another registry or was replaced")
     if expected and "target_id" in expected:
         sector = image.read(stream, 0)[:512]
         digest = sha256(sector).hexdigest()
@@ -154,9 +167,9 @@ def disk_info(stack, path, expected=None):
     return info
 
 
-def verify_media(item, stack, *, verify_iso=True):
+def verify_media(item, stack, *, verify_iso=True, inventory=None):
     if item["disk"]:
-        current = disk_info(stack, Path(item["disk"]["path"]), item["disk"])
+        current = disk_info(stack, Path(item["disk"]["path"]), item["disk"], inventory=inventory)
         for key in ("uuid", "capacity_bytes", "format"):
             if current[key] != item["disk"][key]:
                 raise ValueError("disk identity or geometry changed, review attachment")
@@ -215,6 +228,17 @@ def run(args):
         action = args.action
         if action == "list":
             return list(machines.values())
+        inventory = doc["managed_disks"]
+        if action == "disks":
+            return managed.inventory(doc)
+        if action == "delete-disk":
+            result = managed.remove(doc, args.uuid, args.confirm)
+            if result["deleted"]:
+                try:
+                    save(root, doc)
+                except OSError as error:
+                    raise OSError("disk deleted but inventory update failed") from error
+            return result
         creating = action == "create"
         if creating:
             name = args.name.strip()
@@ -236,7 +260,7 @@ def run(args):
                 resources(item["cpus"], item["ram_mib"], available=True)
                 if not item["boot_order"]:
                     raise ValueError("attach a disk or ISO before checking this profile")
-                verify_media(item, stack)
+                verify_media(item, stack, inventory=inventory)
                 return dict(machine=item, execution_available=False)
 
         if args.cpus is not None:
@@ -244,19 +268,22 @@ def run(args):
         if args.ram_mib is not None:
             item["ram_mib"] = args.ram_mib
         resources(item["cpus"], item["ram_mib"])
-        verify_media(item, stack, verify_iso=not (args.iso or args.eject))
+        verify_media(item, stack, verify_iso=not (args.iso or args.eject), inventory=inventory)
         if args.iso:
             item["iso"] = optical(args.iso)
         elif args.eject:
             item["iso"] = None
         if args.detach_disk:
             item["disk"] = None
-        if args.disk and (not item["disk"] or Path(item["disk"]["path"]) != args.disk.absolute()):
-            item["disk"] = disk_info(stack, args.disk)
+        attachment = args.disk
+        if args.disk_id is not None:
+            attachment = Path(managed.lookup(doc, args.disk_id)["path"])
+        if attachment and (not item["disk"] or Path(item["disk"]["path"]) != attachment.absolute()):
+            item["disk"] = disk_info(stack, attachment, inventory=inventory)
             if any(other["disk"] and other["disk"]["uuid"] == item["disk"]["uuid"]
                    for other in machines.values() if other["id"] != item["id"]):
                 raise ValueError("disk already attached, detach or clone it first")
-        new_disk = creating and not args.disk
+        new_disk = creating and not attachment
         builder = None
         source_report = None
         if new_disk:
@@ -266,7 +293,7 @@ def run(args):
                 size = 65536
             if not 1 <= size <= vdi.MAX_BLOCKS:
                 raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
-            target = root/(item["id"]+".vdi")
+            target = root/(managed.PREFIX + item["id"]+".vdi")
             allocated = size if fixed else 0
             if args.install_ms5 or args.recover_from:
                 allocated, builder, source_report = preset_disk(args, item, stack)
@@ -298,6 +325,10 @@ def parser():
     cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
+    actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
+    remove = actions.add_parser("delete-disk", help="review removal of an unreferenced managed VDI")
+    remove.add_argument("uuid", help="disk UUID from disks")
+    remove.add_argument("--confirm", help="permanently delete using the exact preview token")
     descriptions = dict(create="prepare a stopped machine with a new or existing disk",
                         configure="change resources, attachments and boot order",
                         show="show saved settings without accessing the media",
@@ -314,6 +345,7 @@ def parser():
         sub.add_argument("--review", action="store_true", help="preview without saving")
         disk = sub.add_mutually_exclusive_group()
         disk.add_argument("--disk", type=Path, help="attach an existing standalone VDI")
+        disk.add_argument("--disk-id", help="reattach a disk UUID from disks")
         optical = sub.add_mutually_exclusive_group()
         optical.add_argument("--iso", type=Path, help="attach read-only ISO 9660 media")
         if action == "create":

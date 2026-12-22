@@ -162,7 +162,31 @@ The manager accepts 1 through the host's logical CPU count and at least 512 MiB 
 
 A registry lock serializes updates. The tool stages and flushes new files, publishes a new disk before replacing the registry and preserves existing media on cancellation or failure. A process interruption between publications can leave an unattached VDI. Inspect it before reuse. Detaching, ejecting and unregistering never delete media. A missing disk can be disassociated by unregistering its profile. Registry updates rewrite the machine list. Optical verification reads the entire ISO. Physical host restart and power-loss durability remain unqualified.
 
-The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The latest preset drill used 2048 MiB.
+The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The removal drill also supports --ram-mib 1024 for a smaller test guest. Check preset.log for the tested value.
+
+### Managed disk inventory and removal
+
+Run `python tools/machine.py disks` to list VDIs created by this version of the manager. Use the same registry directory for all commands. The inventory reports disk UUID, path, format, virtual capacity, current file size and attached profiles. A missing, busy, replaced or invalid disk appears as unavailable. Each disk is checked under its own lock. A disk may be readable and still attached to a stopped machine.
+
+Unregistering a profile preserves its media. To reuse a detached disk, substitute the disk UUID from the inventory for DISK_UUID. The VM ID identifies a different object.
+
+~~~powershell
+python tools/machine.py disks
+python tools/machine.py create Reopened --disk-id DISK_UUID --review
+python tools/machine.py create Reopened --disk-id DISK_UUID
+python tools/machine.py check Reopened
+python tools/machine.py unregister Reopened
+~~~
+
+Use `configure NAME --disk-id DISK_UUID` to attach a disk to an existing stopped profile. Attaching the same registered disk twice is refused. New disks use the reserved ms5-managed- filename prefix and an entry in the version 1 registry's optional managed_disks map. Existing profiles continue to work. External attachments and disks created before the inventory was added remain outside manager deletion. Keep the registry private and use one manager per directory.
+
+**Permanent removal is separate and irreversible.** Back up any needed files. Power off the VM and release the disk in any external hypervisor first. The Windows manager checks its own registry and open handles. It cannot discover references held only in external configuration files. Use this prototype only on disposable media.
+
+1. Run `python tools/machine.py delete-disk DISK_UUID`. Review the full path, virtual capacity, occupied bytes and disk UUID. Stop here to cancel. The preview leaves the disk intact.
+2. Only if you intend to remove that disk, run `python tools/machine.py delete-disk DISK_UUID --confirm TOKEN` with the exact confirmation value from the preview.
+3. Check the returned deleted field and run `python tools/machine.py disks` again. Unrelated files and installation media remain intact.
+
+Each pass holds the registry lock and opens the VDI exclusively. It rejects references, hard links, an occupied journal and unexpected file identity, format, UUID or capacity. It hashes the entire host file and binds the preview to its contents, path, identity and modification time. This takes time proportional to the file size. The token is a confirmation aid for the current user. The Windows implementation marks the checked file handle for deletion before closing it. There is no fallback that unlinks by filename. Other platforms refuse deletion. If the registry update fails after deletion, an unavailable record can remain. Preserve the registry for inspection. Independent review, external hypervisor integration and power-loss qualification remain open.
 
 ## Offline disk editor
 

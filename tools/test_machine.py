@@ -46,6 +46,112 @@ class Profiles(unittest.TestCase):
         self.assertFalse(checked["execution_available"])
         self.assertEqual(checked["machine"], created)
 
+    def test_inventory_survives_detach_and_unregister(self):
+        created = self.call("create", "First", "--size-mib", 4)
+        disk = created["disk"]
+        path = Path(disk["path"])
+        vdi.write_sector(path, 100, b"x"*512)
+        self.assertEqual(self.call("disks")[0]["attached_to"], ["First"])
+        self.call("configure", "First", "--detach-disk")
+        self.assertEqual(self.call("disks")[0]["attached_to"], [])
+        self.assertEqual(self.call("disks")[0]["allocated_blocks"], 1)
+        self.call("configure", "First", "--disk-id", disk["uuid"])
+        self.call("unregister", "First")
+        self.assertEqual(self.call("list"), [])
+        reopened = self.call("create", "Second", "--disk-id", disk["uuid"])
+        self.assertEqual(reopened["disk"]["uuid"], disk["uuid"])
+        self.assertEqual(vdi.read_sector(path, 100), b"x"*512)
+        with self.assertRaises(ValueError):
+            self.call("create", "Duplicate", "--disk-id", disk["uuid"])
+        other = self.base/"other"
+        with self.assertRaisesRegex(ValueError, "another registry"):
+            machine.run(self.cli.parse_args(["--root", str(other), "create", "Alias", "--disk", str(path)]))
+
+    def test_external_and_old_disks_are_never_owned(self):
+        profile = self.call("create", "External", "--disk", self.disk, "--iso", self.iso)
+        registry = self.root/"machines.json"
+        old = json.loads(registry.read_text())
+        old.pop("managed_disks")
+        registry.write_text(json.dumps(old))
+        self.call("unregister", "External")
+        self.assertEqual(self.call("disks"), [])
+        with self.assertRaises(ValueError):
+            self.call("delete-disk", profile["disk"]["uuid"], "--confirm", "yes")
+        self.assertTrue(self.disk.exists())
+        self.assertTrue(self.iso.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle disposal")
+    def test_confirmed_deletion(self):
+        iso_before = self.iso.read_bytes()
+        for kind in ("--size-mib", "--fixed-mib"):
+            profile = self.call("create", "Guest", kind, 3, "--iso", self.iso)
+            disk = profile["disk"]
+            path = Path(disk["path"])
+            action = ("delete-disk", disk["uuid"])
+            with self.assertRaisesRegex(ValueError, "referenced"):
+                self.call(*action)
+            self.call("unregister", "Guest")
+            before = path.read_bytes()
+            preview = self.call(*action)
+            self.assertFalse(preview["deleted"])
+            self.assertEqual(preview["disk"], disk)
+            self.assertEqual(path.read_bytes(), before)
+            confirm = (*action, "--confirm", preview["confirmation"])
+            self.call("create", "Again", "--disk-id", disk["uuid"])
+            with self.assertRaisesRegex(ValueError, "referenced"):
+                self.call(*confirm)
+            self.call("unregister", "Again")
+            with vdi.locked(path), self.assertRaises(OSError):
+                self.call(*confirm)
+            alias = self.base/"alias.vdi"
+            os.link(path, alias)
+            with self.assertRaisesRegex(ValueError, "hard links"):
+                self.call(*confirm)
+            alias.unlink()
+            vdi.write_sector(path, 0, b"x"*512)
+            with self.assertRaisesRegex(ValueError, "confirmation"):
+                self.call(*confirm)
+            self.assertEqual(vdi.read_sector(path, 0), b"x"*512)
+            current = self.call(*action)
+            self.assertTrue(self.call(*action, "--confirm", current["confirmation"])["deleted"])
+            self.assertFalse(path.exists())
+            self.assertEqual(self.call("disks"), [])
+            self.assertEqual(self.iso.read_bytes(), iso_before)
+
+    def test_replaced_managed_disk(self):
+        disk = self.call("create", "First", "--size-mib", 3)["disk"]
+        path = Path(disk["path"])
+        self.call("unregister", "First")
+        original = path.with_name("original.vdi")
+        path.rename(original)
+        path.write_bytes(original.read_bytes())
+        self.assertEqual(self.call("disks")[0]["status"], "unavailable")
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.call("create", "Replaced", "--disk-id", disk["uuid"])
+        with self.assertRaises(ValueError):
+            self.call("delete-disk", disk["uuid"])
+        self.assertEqual(path.read_bytes(), original.read_bytes())
+
+    def test_unavailable_inventory_and_invalid_owner_path(self):
+        disk = self.call("create", "Test", "--size-mib", 2)["disk"]
+        self.call("unregister", "Test")
+        path = Path(disk["path"])
+        with path.open("r+b") as stream:
+            stream.seek(vdi.LOG)
+            stream.write(b"torn")
+        self.assertEqual(self.call("disks")[0]["status"], "unavailable")
+        with self.assertRaises(ValueError):
+            self.call("delete-disk", disk["uuid"])
+        with self.assertRaisesRegex(ValueError, "journal"):
+            self.call("create", "Retry", "--disk-id", disk["uuid"])
+        registry = self.root/"machines.json"
+        doc = json.loads(registry.read_text())
+        doc["managed_disks"][disk["uuid"]]["path"] = str(self.base/path.name)
+        registry.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "invalid managed disk"):
+            self.call("delete-disk", disk["uuid"])
+        self.assertTrue(path.exists())
+
     def test_install_preset_lifecycle(self):
         plan = self.call("create", "Install", "--install-ms5", "--review")["machine"]
         self.assertEqual(plan["disk"]["file_bytes"], vdi.DATA + vdi.BLOCK)
