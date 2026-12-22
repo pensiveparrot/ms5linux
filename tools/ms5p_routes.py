@@ -99,10 +99,13 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
         now = store._tick()
         if store._offline():
             return Decision("offline")
+        remaining = store._route_budget()["remaining"]
         eligible = []
         reason = "no_path"
         for route in sorted(routes, key=Route.rank):
             refusal = policy.refusal(store.node, destination, route, now)
+            if not refusal and route.cost > remaining:
+                refusal = "route_budget_exceeded"
             if not refusal:
                 eligible.append(route)
             elif reason == "no_path":
@@ -128,5 +131,7 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
                     reason = "hop_limit"
                 else:
                     packet = store._reserve(row, decode(row["data"], route.limit), now)
+                    if route.cost:
+                        db.execute("UPDATE owner SET spent=spent+?", (route.cost,))
                     return Decision("reserved", route, packet)
         return Decision(reason)

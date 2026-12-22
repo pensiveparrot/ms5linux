@@ -499,7 +499,9 @@ class Custody(unittest.TestCase):
     def test_v4_migration_preserves_rate_and_inbox(self):
         c = self.node("C")
         c.accept(DATA)
-        c.db.executescript("""DROP TRIGGER remember_remote; DROP TABLE retired;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+                            ALTER TABLE owner DROP COLUMN ceiling;
+                            DROP TABLE retired; DROP TRIGGER remember_remote;
                             PRAGMA user_version=4;""")
         c.close()
         c = self.node("C")
@@ -513,7 +515,9 @@ class Custody(unittest.TestCase):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("""DROP TRIGGER remember_remote; DROP TABLE retired;
+        c.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+                            ALTER TABLE owner DROP COLUMN ceiling;
+                            DROP TABLE retired; DROP TRIGGER remember_remote;
                             DROP TABLE admission; PRAGMA user_version=3;""")
         c.close()
         c = self.node("C")
@@ -567,13 +571,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 6)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=6")
+        b.db.execute("PRAGMA user_version=7")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")

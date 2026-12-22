@@ -126,11 +126,19 @@ The harness still drives contact order and polls for work. Link discovery, aggre
 
 Run `python tools/test_ms5p_routes.py -v` for the [host route selector](tools/ms5p_routes.py). The harness supplies up to 64 candidate routes per decision. Each path lists the next peer through the destination and excludes the local node. The harness also supplies the first link type, availability, verification status, expiry on the local monotonic clock, and path metrics. The model performs no discovery, calls, billing or network I/O.
 
-Call `dispatch(store, destination, routes, policy)` to consider one due fragment. The selector rejects unavailable, expired, unverified or revoked paths, repeated nodes and returns to the local node or message origin. These checks cannot detect every loop across changing advertisements. By default the policy permits only free, unmetered direct routes. A relay path requires explicit permission. A simulated phone link additionally requires consent for the exact next peer. The cost ceiling applies per attempt in synthetic units. It provides no cumulative spending control.
+Call `dispatch(store, destination, routes, policy)` to consider one due fragment. The selector rejects unavailable, expired, unverified or revoked paths, repeated nodes and returns to the local node or message origin. These checks cannot detect every loop across changing advertisements. By default the policy permits only free, unmetered direct routes. A relay path requires explicit permission. A simulated phone link additionally requires consent for the exact next peer. `Policy.max_cost` caps each attempt in synthetic units. A separate [route budget](#cumulative-route-budget) caps reservations across the node.
 
 For each scheduled message, prefer an eligible direct path. Then rank by lower cost, unmetered service, higher historical delivery percentage, lower queue delay and fewer hops. Resolve remaining ties deterministically. Require every fragment to fit the advertised payload and hop limits, including fragments waiting for retry. Keep an oversized message queued for a compatible path until expiry. The selector never splits protected data. A relay can hold a message during a partition without a known outgoing path.
 
 The result includes the selected route and frame on `reserved`. This commits the retry deadline without claiming transmission or custody. Other results explain a block such as `offline`, `no_path`, `dial_consent_required`, `payload_limit` or `hop_limit`. A blocked message consumes no attempt and does not prevent other eligible messages from using a contact. The harness remains responsible for passing the frame to the selected peer and returning any verified notices.
+
+### Cumulative route budget
+
+Call `store.set_route_budget(10)` to cap the node's total at ten synthetic units. With `Policy(max_cost=4)`, two four-unit reservations leave two units for all destinations combined. A third attempt can use a cheaper eligible route. If only the four-unit path remains, `dispatch` returns `route_budget_exceeded` without changing the retry schedule. A free path remains usable at zero. The default policy still permits only free attempts.
+
+`store.route_budget()` returns `spent`, `ceiling` and `remaining`. Setting the ceiling replaces the absolute limit without clearing prior spending. Lowering it below spending leaves zero available. Values range from zero through 2^63 − 1. New stores and upgrades to version 6 start at zero spent with the maximum ceiling to preserve existing route policies. Earlier databases lack cost history.
+
+Every successful `dispatch` reservation charges the advertised cost once per fragment, including retries. The charge, retry deadline and scheduling rotation commit together under the same database write lock. A lost transfer still consumes its reservation. Restart, clock epoch changes and message deletion preserve the total. The lower-level `outgoing` and `next_outgoing` helpers have no route or price and do no accounting. Use `dispatch` for cost simulations. No actual calls or payments occur.
 
 ## Operating limits and verification
 

@@ -14,6 +14,7 @@ BURST = 256
 MAX_ORIGINS = 4096
 REPLAY_WINDOW = 86400 * SECOND
 REPLAY_LIMIT = 4096
+MAX_ROUTE_COST = 2**63 - 1
 
 
 class RateLimited(ValueError):
@@ -52,15 +53,23 @@ def handle(value):
 
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 5:
+    if version == 6:
         return
-    if version not in (0, 1, 2, 3, 4):
+    if version not in (0, 1, 2, 3, 4, 5):
         raise ValueError("unsupported custody database version")
     if version < 3:
         migrate_frames(db, version)
     if version < 4:
         db.execute("CREATE TABLE admission (origin TEXT PRIMARY KEY, full_at INTEGER NOT NULL)")
         db.execute("CREATE INDEX refill ON admission(full_at)")
+    if version < 5:
+        migrate_retired(db)
+    db.execute("ALTER TABLE owner ADD COLUMN spent INTEGER NOT NULL DEFAULT 0")
+    db.execute(f"ALTER TABLE owner ADD COLUMN ceiling INTEGER NOT NULL DEFAULT {MAX_ROUTE_COST}")
+    db.execute("PRAGMA user_version=6")
+
+
+def migrate_retired(db):
     db.execute("""CREATE TABLE retired (seq INTEGER PRIMARY KEY, origin TEXT, mid BLOB,
                 tick INTEGER NOT NULL, UNIQUE (origin, mid))""")
     db.execute("CREATE INDEX retired_time ON retired(tick)")
@@ -72,7 +81,6 @@ def migrate(db):
             DELETE FROM retired WHERE seq=(SELECT min(seq) FROM retired)
                 AND (SELECT count(*) FROM retired) > {REPLAY_LIMIT};
         END""")
-    db.execute("PRAGMA user_version=5")
 
 
 def migrate_frames(db, version):
@@ -175,6 +183,23 @@ class Store:
         with self.transaction() as db:
             self._tick()
             db.execute("UPDATE owner SET offline=?", (offline,))
+
+    def set_route_budget(self, ceiling):
+        """Set an absolute cumulative ceiling. Never reset previous charges."""
+        if type(ceiling) is not int or not 0 <= ceiling <= MAX_ROUTE_COST:
+            raise ValueError("invalid route budget")
+        with self.transaction() as db:
+            self._tick()
+            db.execute("UPDATE owner SET ceiling=?", (ceiling,))
+
+    def _route_budget(self):
+        spent, ceiling = self.db.execute("SELECT spent, ceiling FROM owner").fetchone()
+        return dict(spent=spent, ceiling=ceiling, remaining=max(0, ceiling - spent))
+
+    def route_budget(self):
+        with self.transaction():
+            self._tick()
+            return self._route_budget()
 
     def _offline(self):
         return bool(self.db.execute("SELECT offline FROM owner").fetchone()[0])

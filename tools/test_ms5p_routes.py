@@ -1,7 +1,10 @@
 """Offline MS5P contact and route policy drills using synthetic link advertisements."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import sqlite3
+from threading import Barrier
 import unittest
 
 from ms5p import Frame
@@ -64,6 +67,96 @@ class Contacts(unittest.TestCase):
         self.assertEqual(approved.route, phone)
         self.assertEqual(approved.packet.frame.hops, 2)
         self.assertEqual(self.a.status("A", MID), "queued")
+
+    def test_cumulative_cost_survives_retry_restart_and_epoch_change(self):
+        paid = replace(DIRECT, cost=3)
+        policy = replace(RELAYS, max_cost=3)
+        self.a.set_route_budget(6)
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).route, paid)
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).status, "no_due_frame")
+        self.a.close()
+        self.a = self.node("A")
+        self.assertEqual(self.a.route_budget(), dict(spent=3, ceiling=6, remaining=3))
+        self.now += SECOND
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).route, paid)
+        self.now += 2*SECOND
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).status, "route_budget_exceeded")
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 2)
+        self.a.set_route_budget(1)
+        self.assertEqual(dispatch(self.a, "D", (paid, VIA), policy).route, VIA)
+        self.a.close()
+        reopened = Store(self.root/"A", "A", "boot2", clock=lambda: 0)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.route_budget(), dict(spent=6, ceiling=1, remaining=0))
+        reopened.set_route_budget(8)
+        self.assertEqual(reopened.route_budget()["remaining"], 2)
+
+    def test_each_fragment_charges_once_and_can_use_cheaper_path(self):
+        self.a.cancel(MID)
+        self.a.forget("A", MID)
+        for index in (0, 1):
+            self.a.accept(replace(DATA, frame=replace(DATA.frame, count=2, index=index)))
+        self.a.set_route_budget(5)
+        policy = replace(RELAYS, max_cost=3)
+        direct, relay = replace(DIRECT, cost=3), replace(VIA, cost=2)
+        first = dispatch(self.a, "D", (direct, relay), policy)
+        second = dispatch(self.a, "D", (direct, relay), policy)
+        self.assertEqual((first.route, first.packet.frame.index), (direct, 0))
+        self.assertEqual((second.route, second.packet.frame.index), (relay, 1))
+        self.assertEqual(self.a.route_budget(), dict(spent=5, ceiling=5, remaining=0))
+
+    def test_shared_budget_serializes_destinations(self):
+        self.a.accept(replace(DATA, destination="E", frame=replace(DATA.frame, message_id=MID[::-1])))
+        self.a.set_route_budget(4)
+        start = Barrier(2)
+
+        def reserve(destination):
+            store = Store(self.root/"A", "A", "boot1", clock=lambda: 0)
+            try:
+                route = replace(DIRECT, path=(destination,), cost=4)
+                start.wait(timeout=5)
+                return dispatch(store, destination, (route,), Policy(max_cost=4)).status
+            finally:
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reserve, ("D", "E")))
+        self.assertCountEqual(results, ["reserved", "route_budget_exceeded"])
+        self.assertEqual(self.a.route_budget()["spent"], 4)
+        self.assertEqual(self.a.db.execute("SELECT sum(attempts) FROM frames").fetchone()[0], 1)
+
+    def test_charge_failure_rolls_back_retry_and_rotation(self):
+        self.a.db.execute("""CREATE TRIGGER reject_charge BEFORE UPDATE OF spent ON owner
+                            BEGIN SELECT RAISE(ABORT, 'charge failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "charge failed"):
+            dispatch(self.a, "D", (replace(DIRECT, cost=1),), Policy(max_cost=1))
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertIsNone(self.a.db.execute("SELECT * FROM rotation").fetchone())
+        self.assertEqual(tuple(self.a.db.execute("SELECT attempts, retry_at FROM frames").fetchone()), (0, 0))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "reserved")
+
+    def test_v5_migration_preserves_retry_and_offline(self):
+        self.a.next_outgoing("D")
+        self.a.set_offline(True)
+        self.a.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+                                ALTER TABLE owner DROP COLUMN ceiling;
+                                PRAGMA user_version=5;""")
+        self.a.close()
+        self.a = self.node("A")
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "offline")
+        self.a.set_offline(False)
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "no_due_frame")
+        self.now += SECOND
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "reserved")
+
+    def test_route_budget_bounds(self):
+        for invalid in (-1, True, 1.5, 2**63):
+            with self.assertRaises(ValueError):
+                self.a.set_route_budget(invalid)
+        self.a.set_route_budget(0)
+        self.refused("route_budget_exceeded", replace(DIRECT, cost=1), policy=Policy(max_cost=1))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "reserved")
 
     def test_untrusted_and_cyclic_paths(self):
         self.refused("untrusted", replace(DIRECT, verified=False))
