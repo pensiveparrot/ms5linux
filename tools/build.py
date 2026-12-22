@@ -1,0 +1,190 @@
+"""Build the standalone development VDI with Python, rustc and LLD."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from struct import pack, pack_into, unpack_from
+from uuid import UUID
+from zlib import crc32
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "build"
+BLOCK = 1 << 20
+BLOCKS = 128
+SECTORS = BLOCKS * 2048
+ESP = 2048
+LENGTH = 96 * 2048
+
+
+def identity(data):
+    return UUID(bytes=hashlib.sha256(data).digest()[:16], version=4).bytes_le
+
+
+class Disk:
+    """Only materialize touched MiB blocks, including the backup GPT."""
+
+    def __init__(self):
+        self.blocks = {}
+
+    def put(self, sector, data):
+        offset = sector * 512
+        if sector < 0 or offset + len(data) > BLOCKS * BLOCK:
+            raise ValueError("disk bounds")
+        while data:
+            index, start = divmod(offset, BLOCK)
+            if index not in self.blocks:
+                self.blocks[index] = bytearray(BLOCK)
+            length = min(BLOCK - start, len(data))
+            self.blocks[index][start:start + length] = data[:length]
+            offset += length
+            data = data[length:]
+
+    def gpt(self):
+        mbr = bytearray(512)
+        pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
+                  bytes([255]*3), 1, SECTORS - 1)
+        mbr[510:] = b"\x55\xaa"
+        self.put(0, mbr)
+        entries = bytearray(128 * 128)
+        kind = UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
+        pack_into("<16s16sQQQ72s", entries, 0, kind.bytes_le, identity(b"ms5-esp"),
+                  ESP, ESP + LENGTH - 1, 0, "MS5 EFI".encode("utf-16le"))
+        root = ESP + LENGTH
+        pack_into("<16s16sQQQ72s", entries, 128, identity(b"ms5-type"),
+                  identity(b"ms5-marker"), root, root + 1, 0, "MS5 root".encode("utf-16le"))
+        snapshot = b"MS5FS001" + bytes(500)
+        self.put(root, (snapshot + pack("<I", crc32(snapshot))) * 2)
+        last = SECTORS - 1
+        for current, backup, table in [(1, last, 2), (last, 1, last - 32)]:
+            header = bytearray(pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 65536,
+                                    92, 0, 0, current, backup, 34, last - 33,
+                                    identity(b"ms5-disk"), table, 128, 128, crc32(entries)))
+            pack_into("<I", header, 16, crc32(header))
+            self.put(current, header)
+            self.put(table, entries)
+
+    def fat(self, payload):
+        # One sector per cluster. Clusters 2, 3, 4 are directories.
+        fat_size = 1536
+        first = ESP + 32 + 2 * fat_size
+        count = (len(payload) + 511) // 512
+        if not count or count + 3 > ESP + LENGTH - first:
+            raise ValueError("invalid EFI payload size")
+        boot = bytearray(512)
+        pack_into("<3s8sHBHBHHBHHHIIIHHIHH", boot, 0, b"\xeb\x58\x90",
+                  b"MS5LINUX", 512, 1, 32, 2, 0, 0, 248, 0, 63, 255,
+                  ESP, LENGTH, fat_size, 0, 0, 2, 1, 6)
+        pack_into("<BBBI11s8s", boot, 64, 128, 0, 41, 5, b"NO NAME    ", b"FAT32   ")
+        boot[510:] = b"\x55\xaa"
+        info = bytearray(512)
+        info[:4] = b"RRaA"
+        pack_into("<4sII", info, 484, b"rrAa", 0xffffffff, 0xffffffff)
+        info[510:] = boot[510:]
+        for offset in [0, 6]:
+            self.put(ESP + offset, boot + info)
+        chain = [0xffffff8] + [0xfffffff]*4 + list(range(6, 5 + count)) + [0xfffffff]
+        for start in (ESP + 32, ESP + 32 + fat_size):
+            self.put(start, pack(f"<{len(chain)}I", *chain))
+
+        def entry(name, cluster, size=0):
+            return pack("<11sB8xH4xHI", name.ljust(11), 32 if size else 16,
+                        cluster >> 16, cluster & 65535, size)
+
+        self.put(first, entry(b"EFI        ", 3))
+        self.put(first + 1, entry(b".", 3) + entry(b"..", 0) + entry(b"BOOT       ", 4))
+        self.put(first + 2, entry(b".", 4) + entry(b"..", 3)
+                 + entry(b"BOOTX64 EFI", 5, len(payload)))
+        self.put(first + 3, payload)
+
+    def write(self, path):
+        header = bytearray(2 * BLOCK)
+        pack_into("<64sIIIII", header, 0, b"<<< ms5linux developer disk >>>\n",
+                  0xbeda107f, 0x10001, 400, 1, 0)
+        pack_into("<IIIIIII", header, 340, BLOCK, 2*BLOCK, 0, 0, 0, 512, 0)
+        # VDI v1.1 stores disk size at byte 368.
+        pack_into("<QIIII", header, 368, BLOCK*BLOCKS, BLOCK, 0, BLOCKS, len(self.blocks))
+        pack_into("<I", header, 468, 512)
+        order = sorted(self.blocks)
+        digest = hashlib.sha256()
+        header[BLOCK:BLOCK + 4*BLOCKS] = b"\xff" * (4*BLOCKS)
+        for slot, index in enumerate(order):
+            pack_into("<I", header, BLOCK + 4*index, slot)
+            digest.update(pack("<I", index))
+            digest.update(self.blocks[index])
+        header[392:424] = identity(digest.digest()) + identity(b"mod" + digest.digest())
+        with path.open("wb") as output:
+            output.write(header)
+            for index in order:
+                output.write(self.blocks[index])
+
+
+def audit(payload, link_map):
+    pe = unpack_from("<I", payload, 60)[0]
+    if unpack_from("<II", payload, pe + 144) != (0, 0):
+        raise ValueError("unexpected imports")
+    # LLD lists public and private symbols after the Lib:Object column header.
+    rows = link_map.split("Lib:Object", 1)
+    if len(rows) != 2:
+        raise ValueError("missing LLD input inventory")
+    symbols = [row.split() for row in rows[1].splitlines() if ":" in row and not row.strip().startswith("entry point at ")]
+    if not any(row[1:2] == ["efi_main"] for row in symbols):
+        raise ValueError("missing EFI entry")
+    for row in symbols:
+        if len(row) < 4 or row[-1] != "boot.obj":
+            raise ValueError(f"unexpected link input {row[-1]}")
+
+
+def test_archive_rejection(linker, obj):
+    # Same guest object inside a static library, with no dynamic imports.
+    library = OUT/"negative.lib"
+    subprocess.run([linker, "-flavor", "link", "/lib", "/machine:x64",
+                    "/out:build/negative.lib", obj], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
+                    "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
+                    "/map:build/negative.map", "/machine:x64", "/out:build/negative.efi", library],
+                   cwd=ROOT, check=True)
+    try:
+        audit((OUT/"negative.efi").read_bytes(), (OUT/"negative.map").read_text())
+    except ValueError as error:
+        if str(error) == "unexpected link input negative:boot.obj":
+            print("PASS static archive rejected")
+            return
+        raise
+    raise RuntimeError("static archive was accepted")
+
+
+def build():
+    OUT.mkdir(exist_ok=True)
+    target = "x86_64-pc-windows-gnu"
+    base = Path(os.environ.get("RUST_TOOLCHAIN", Path.home()/".rustup"/"toolchains"/("stable-"+target)))
+    rustc = base/"bin/rustc.exe"
+    linker = base/"lib/rustlib"/target/"bin/rust-lld.exe"
+    versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
+                ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
+    obj, efi = OUT/"boot.obj", OUT/"boot.efi"
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                    "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
+                    "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
+                    "/map:build/boot.map", "/out:build/boot.efi", obj], cwd=ROOT, check=True)
+    payload = efi.read_bytes()
+    audit(payload, (OUT/"boot.map").read_text())
+    test_archive_rejection(linker, obj)
+    disk = Disk()
+    disk.gpt()
+    disk.fat(payload)
+    path = OUT/"ms5linux-x86_64.vdi"
+    disk.write(path)
+    files = [*sorted((ROOT/"boot").glob("*.rs")), Path(__file__), obj, efi, path]
+    manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI"],
+                "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
+                           for f in files}}
+    (OUT/"manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(path, manifest["sha256"]["build/" + path.name])
+
+
+if __name__ == "__main__":
+    build()

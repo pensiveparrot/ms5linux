@@ -1,6 +1,6 @@
 # ms5linux implementation specification
 
-Draft 0.3 • Proposed architecture • No implemented features
+Draft 0.3 • Proposed architecture • [Boot prototype status](BOOT.md)
 
 **Build every system component and bundled application from scratch.** For each problem, choose the best language for the workload, explore an original improvement and show why the selected solution wins. A developer new to the project must be able to trace its behavior, explain its failure modes and understand the risks. [Section 8](#8-engineering-requirements) makes these obligations part of acceptance.
 

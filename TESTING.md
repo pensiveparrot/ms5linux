@@ -1,6 +1,6 @@
 # Verification and VirtualBox release plan
 
-All items are planned. No tests have run against an OS build. A passing result applies only to the recorded build and configuration.
+The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates remain open. A passing result applies only to the recorded build and configuration.
 
 ## Deliverables
 

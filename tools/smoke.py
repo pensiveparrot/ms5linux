@@ -1,0 +1,138 @@
+"""Exercise the actual serial shell on an isolated disposable VM."""
+from pathlib import Path
+import socket
+import shutil
+from struct import unpack
+import subprocess
+import time
+import uuid
+
+OUT = Path(__file__).resolve().parents[1]/"build"
+VBOX = Path("C:/Program Files/Oracle/VirtualBox/VBoxManage.exe")
+
+
+def vbox(*args, check=True):
+    return subprocess.run([VBOX, *args], check=check, capture_output=True, text=True)
+
+
+def exercise(conn, log, phase, token):
+    deadline = time.monotonic() + 60
+
+    def receive(end, expected):
+        data = bytearray()
+        while not data.endswith(end):
+            conn.settimeout(max(0.1, deadline - time.monotonic()))
+            chunk = conn.recv(4096)
+            if not chunk:
+                raise RuntimeError("serial disconnected")
+            log.write(chunk)
+            log.flush()
+            if b"FAIL " in chunk and phase != "invalid":
+                raise RuntimeError(repr(chunk))
+            data.extend(chunk)
+        if expected not in data:
+            raise RuntimeError(repr(data[-500:]))
+
+    if phase == "invalid":
+        receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
+        return
+    receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    marker = (b"cat marker", b"\r\n" + token + b"\r\n")
+    absent = (b"cat marker", b"error: absent")
+    missing = (b"cat five", b"error: absent")
+    cases = {
+        "write": [
+            (b"pwd", b"/ (ahci)"), absent,
+            (b"write marker " + token, b"flushed"),
+            (b"write note old text", b"flushed"),
+            (b"write three 3", b"flushed"),
+            (b"write four 4", b"flushed"),
+            (b"write five 5", b"flushed"),
+            (b"write six 6", b"error: full"),
+            (b"write ../bad 0", b"error: invalid name"),
+            (b"write marker " + b"x"*100, b"error: line too long"),
+            (b"ls", b"\r\nmarker\r\nnote\r\nthree\r\nfour\r\nfive\r\n"),
+            (b"rm five", b"flushed"), missing,
+            (b"write note new text", b"flushed"), marker,
+        ],
+        "restart": [marker, missing, (b"cat note", b"\r\nnew text\r\n")],
+        "recover": [marker, missing, (b"cat note", b"\r\nold text\r\n"),
+                    (b"write note repaired", b"flushed")],
+        "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
+        "control": [absent],
+    }
+    for line, result in cases[phase]:
+        conn.sendall(line + b"\r")
+        receive(b"ms5> ", result)
+    conn.sendall(b"halt\r")
+    receive(b"MS5 halted\r\n", b"MS5 halted")
+
+
+def boot(disk, phase, token):
+    vm = "ms5-test-" + uuid.uuid4().hex
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(45)
+        port = server.getsockname()[1]
+        vbox("createvm", "--name", vm, "--basefolder", OUT, "--register")
+        try:
+            vbox("modifyvm", vm, "--firmware", "efi64", "--memory", "4096",
+                 "--cpus", "2", "--ioapic", "on", "--nic1", "none",
+                 "--graphicscontroller", "vmsvga", "--vram", "128",
+                 "--uart1", "0x3F8", "4", "--uartmode1", "tcpclient", f"127.0.0.1:{port}")
+            vbox("storagectl", vm, "--name", "SATA", "--add", "sata")
+            vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
+                 "--device", "0", "--type", "hdd", "--medium", disk)
+            vbox("startvm", vm, "--type", "headless")
+            with server.accept()[0] as conn, (OUT/f"{phase}.log").open("wb") as log:
+                exercise(conn, log, phase, token)
+            print("PASS", phase, flush=True)
+        finally:
+            vbox("controlvm", vm, "poweroff", check=False)
+            vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
+                 "--device", "0", "--medium", "none", check=False)
+            vbox("unregistervm", vm, "--delete")
+
+
+def damage(path, both):
+    # Only alter the disposable copy. Preserve the previous snapshot on recovery.
+    with path.open("r+b") as stream:
+        stream.seek(1048576 + 97 * 4)
+        slot, = unpack("<I", stream.read(4))
+        start = (slot + 2) * 1048576
+        stream.seek(start)
+        copies = [stream.read(512), stream.read(512)]
+        if not all(data.startswith(b"MS5FS001") for data in copies):
+            raise ValueError("unexpected snapshot location")
+        newest = max(range(2), key=lambda i: unpack("<I", copies[i][8:12])[0])
+        for idx in range(2) if both else [newest]:
+            stream.seek(start + idx * 512 + 100)
+            stream.write(bytes([copies[idx][100] ^ 1]))
+
+
+def run():
+    token = uuid.uuid4().hex.encode()
+    for phases in [("write", "restart", "recover", "repaired"), ("control",), ("invalid",)]:
+        disk = OUT/(uuid.uuid4().hex + ".vdi")
+        # Give each byte copy a distinct VDI identity without registering the source.
+        with (OUT/"ms5linux-x86_64.vdi").open("rb") as source, disk.open("xb+") as copy:
+            shutil.copyfileobj(source, copy)
+            copy.seek(392)
+            copy.write(uuid.uuid4().bytes_le)
+        try:
+            for phase in phases:
+                if phase in ("recover", "invalid"):
+                    damage(disk, phase == "invalid")
+                boot(disk, phase, token)
+        finally:
+            vbox("closemedium", "disk", disk, check=False)
+            disk.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except subprocess.CalledProcessError as error:
+        print(error.stderr)
+        raise

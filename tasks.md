@@ -1,17 +1,20 @@
 # ms5linux implementation tasks
 
-All tasks are open. Follow [design.md](design.md) and [requirements.md](requirements.md). Close each item with a revision, reproducible test, result and known limitations. Apply [SPEC section 8](SPEC.md#8-engineering-requirements) to each component.
+All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [design.md](design.md) and [requirements.md](requirements.md). Close each item with a revision, reproducible test, result and known limitations. Apply [SPEC section 8](SPEC.md#8-engineering-requirements) to each component.
 
 ## M0 · Build foundation — OS-01
 
 - [ ] Resolve the Nix boundary in R01, pin build tools and document the source and dependency audit.
 - [ ] Define the x86-64 boot handoff, syscall ABI, source layout and serial test harness.
-- [ ] Build the EFI image and standalone VDI writer. Compare unsigned payloads from two clean hosts.
+- [x] Build the experimental EFI image and standalone dynamic VDI writer.
+- [ ] Compare unsigned payloads from two clean hosts.
 
 ## M1 · Persistent guest — OS-01
 
 - [ ] Implement verified EFI boot, interrupts, memory protection, scheduler, user processes and shell.
-- [ ] Bring up AHCI, durable filesystem writes and shutdown. Run the cold-boot marker and untouched-copy control from [R02](REMEDIATIONS.md).
+- [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
+- [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery in the serial monitor.
+- [ ] Implement durable general filesystem writes and shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [ ] Publish the experimental VDI with exact VirtualBox settings and serial logs.
 
 ## M2 · Installation and recovery — OS-02

@@ -1,0 +1,93 @@
+#![no_std]
+#![no_main]
+
+mod disk;
+mod fs;
+mod kernel;
+mod memory;
+mod serial;
+
+use core::{arch::asm, panic::PanicInfo};
+
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! {
+    serial::print(b"FAIL panic\r\n");
+    halt()
+}
+
+fn halt() -> ! {
+    loop {
+        unsafe { asm!("cli", "hlt") }
+    }
+}
+
+// x64 UEFI table layout. Unused fields are opaque, pointer-sized slots.
+#[repr(C)]
+struct System {
+    header: [u64; 3],
+    vendor_to_stdin: [usize; 5],
+    stdout: *mut Console,
+    stderr_and_runtime: [usize; 3],
+    boot: *const Services,
+}
+
+#[repr(C)]
+struct Console {
+    reset: usize,
+    output: extern "efiapi" fn(*mut Console, *const u16) -> usize,
+}
+
+#[repr(C)]
+struct Services {
+    header: [u64; 3],
+    before_map: [usize; 4],
+    map: extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize,
+    before_exit: [usize; 21],
+    exit: extern "efiapi" fn(usize, usize) -> usize,
+}
+
+#[repr(align(16))]
+struct Map([u8; 131072]);
+static mut MAP: Map = Map([0; 131072]);
+
+#[no_mangle]
+unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize {
+    serial::init();
+    serial::print(b"MS5 EFI\r\n");
+    let console = (*system).stdout;
+    if !console.is_null() {
+        let mut line = [0u16; 64];
+        for (out, ch) in line
+            .iter_mut()
+            .zip(b"ms5linux experimental - COM1 115200 8N1\r\n")
+        {
+            *out = *ch as u16;
+        }
+        ((*console).output)(console, line.as_ptr());
+    }
+    let bs = &*(*system).boot;
+    let (mut key, mut stride, mut version) = (0, 0, 0);
+    for _ in 0..3 {
+        let mut size = 131072;
+        let map = core::ptr::addr_of_mut!(MAP.0).cast::<u8>();
+        if (bs.map)(&mut size, map, &mut key, &mut stride, &mut version) != 0
+            || stride < 40
+            || size > 131072
+            || size % stride != 0
+            || version != 1
+        {
+            serial::print(b"FAIL memory-map\r\n");
+            halt();
+        }
+        match (bs.exit)(image, key) {
+            0 => {
+                asm!("cli");
+                kernel::start(core::slice::from_raw_parts(map, size), stride);
+            }
+            0x8000000000000002 => continue, // stale map key
+            _ => break,
+        }
+    }
+    serial::print(b"FAIL exit-boot-services\r\n");
+    halt()
+}

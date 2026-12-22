@@ -6,6 +6,8 @@
 .nfs*
 .DS_Store
 
+__pycache__/
+
 # Editors, crash dumps and local configuration
 *.swp
 *.swo

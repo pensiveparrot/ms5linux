@@ -15,9 +15,9 @@ Keep the initial build useful under either decision. Pin upstream Nix on the bui
 
 **M2 evidence.** Save the decision and its exception, if any. Compare a pinned reference and guest using identical fixtures for lazy evaluation, missing inputs, derivations, store paths, archive round trips, offline imports, interrupted profile switches and garbage collection. Record unsupported expressions. Compare platform-dependent results against explicitly documented expectations. Never count a skipped operation as compatible.
 
-## R02 · No bootable image yet
+## R02 · Qualify the experimental boot image
 
-The first deliverable is a developer disk for a disposable VM. It depends on the M0 build inventory. It can proceed while R01 is open because it needs no guest package manager.
+[Prototype evidence](BOOT.md) covers only a single host and a privileged monitor. The first release deliverable is a developer disk for a disposable VM. It depends on the M0 build inventory. It can proceed while R01 is open because it needs no guest package manager.
 
 1. Build an EFI loader and kernel that report boot stages to serial. Stop with a visible diagnostic on a missing kernel or unavailable root device.
 2. Add user mode, a shell, a writable disk filesystem and flush support. Distinguish a RAM filesystem from the mounted disk in shell output.

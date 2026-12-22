@@ -2,7 +2,7 @@
 
 A design for an independently written, Linux-compatible desktop operating system. The target is a daily driver with a red and black desktop, built-in productivity tools, compatibility with Linux, Windows and macOS applications, and peer communication during Internet outages.
 
-**Specification stage.** No kernel, installer, VirtualBox disk or test results are available yet. No compatibility or safety claims have been validated.
+**Experimental boot prototype.** [Build and test the VDI](BOOT.md) in disposable VirtualBox machines only. A first-party EFI loader enters a small kernel with a serial monitor and a persistent five-file text volume. There is no user mode, general filesystem, installer, desktop or application compatibility yet.
 
 - [OS requirements](requirements.md) list proposed hardware profiles and acceptance criteria.
 - [System design](design.md) explains boot, storage, application execution and the preinstalled Virtual Machine Manager.
@@ -12,4 +12,4 @@ A design for an independently written, Linux-compatible desktop operating system
 - [MS5P protocol draft](MS5P.md) defines offline communication, transport limits and interoperability tests.
 - [Verification and VirtualBox plan](TESTING.md) defines the evidence required to ship and how to test future images.
 
-The first runnable milestone is an x86-64 UEFI guest that boots from a VDI, opens a shell and preserves a file across a cold restart. The desktop and application compatibility milestones follow separately.
+The full M1 target is an x86-64 UEFI guest that boots from a VDI, opens a shell and preserves a file across a cold restart. The desktop and application compatibility milestones follow separately.
