@@ -6,7 +6,7 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Live ISO](BOOT.md#live-iso).** Boot build/ms5linux-x86_64.iso in a disposable EFI64 VirtualBox machine without a hard disk. Try the shell and four native programs offline. Files disappear on restart.
 
-**[Experimental installer](BOOT.md#experimental-installer-iso).** A separate installer ISO writes a persistent guest to a new 64 GiB test VDI created with tools/prepare_target.py. Use disposable VirtualBox machines only. Check the target ID before confirming. It can resume a matching interrupted installation while the preparation marker survives. This prototype supports a fixed partition layout and has no account setup or general recovery tools.
+**[Experimental installer](BOOT.md#experimental-installer-iso).** A separate installer ISO writes a persistent guest to a new 64 GiB test VDI created with tools/prepare_target.py. Use disposable VirtualBox machines only. Check the target ID before confirming. For a damaged installed disk, [restore a text snapshot to a new VDI](BOOT.md#offline-file-recovery). It can resume a matching interrupted installation while the preparation marker survives. This prototype supports a fixed partition layout and has no account setup or general recovery tools.
 
 **Offline disk editor.** [Create, inspect, validate and clone standalone VDIs](BOOT.md#offline-disk-editor) on the development host using Python. Fixed and dynamic disks work without a running hypervisor. [Read, write and recover individual sectors](BOOT.md#journaled-sector-writes) on a stopped test disk. The guest manager and desktop remain planned.
 

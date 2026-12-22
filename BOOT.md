@@ -18,9 +18,10 @@ python tools/power_test.py
 python tools/machine_smoke.py
 python tools/live_smoke.py
 python tools/install_smoke.py
+python tools/rescue_smoke.py
 ~~~
 
-After all nine commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live and installer ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all ten commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live and installer ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
 The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso and build/ms5linux-installer-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
@@ -68,6 +69,21 @@ If interrupted during installation, keep the original disk and matching media to
 The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It reports failure at each of the 213 nonzero sector writes and four flushes in this build. A failed write may either persist completely or leave the original sector. The test requires an immediate stop followed by a successful retry or an already complete disk with no preparation marker. A separate check changes marker padding and requires refusal. This model does not simulate reordering or partial sectors.
 
 The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
+
+## Offline file recovery
+
+Use a trusted local build to recover text files from a powered-off standalone 128 MiB developer VDI or a 64 GiB installed VDI. Keep the original and a separate backup. Close VirtualBox and other editors. Inspect first. Substitute your own paths and choose an unused output name.
+
+~~~powershell
+python tools/rescue.py build/test-target.vdi
+python tools/rescue.py build/test-target.vdi --restore build/recovered.vdi
+~~~
+
+Inspection reports the disk UUID, capacity, matching GPT copies, valid generation numbers and file counts. An invalid snapshot appears as null. The newest valid snapshot is selected by default. To recover an earlier version separately, append --generation 1 to the restore command if inspection lists generation 1. Use a different output filename for each restore. Only the two most recent snapshots can be available. Boot the new disk alone on SATA port zero, check ls and cat, and retain the source until you verify the contents.
+
+The tool locks the source read-only and requires at least one exact GPT header and array match for the supported layout. It never follows partition offsets from the source. It checks both MS5FS002 snapshots for CRC32, reserved bytes, padding, unique valid names and printable UTF-8. Conflicting copies with equal generation numbers stop recovery. If the installation marker remains, use the matching installer instead. If neither GPT or neither snapshot is usable, preserve the source and restore from backup.
+
+The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and four bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. Extensions, unused sectors and other partition contents do not transfer. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and a guest recovery console remain open.
 
 ## Offline machine profiles
 
@@ -148,7 +164,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile, two live and fifteen installer-related VirtualBox boots passed. The experimental installer ISO SHA-256 is `d2db149cf3bf30ac182972c50b00617527d53dd6c5862347541f85bd64be455e`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile, two live, fifteen installer-related and four offline recovery VirtualBox boots passed. The experimental installer ISO SHA-256 is `d2db149cf3bf30ac182972c50b00617527d53dd6c5862347541f85bd64be455e`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

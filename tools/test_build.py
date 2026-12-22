@@ -287,6 +287,95 @@ def legacy(generation, value):
     return block
 
 
+class Rescue(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory(dir=OUT)
+        self.addCleanup(folder.cleanup)
+        self.source = Path(folder.name)/"source.vdi"
+        self.target = Path(folder.name)/"recovered.vdi"
+
+    @staticmethod
+    def snapshot(version, files):
+        raw = bytearray(snapshot_v2(files))
+        pack_into("<I", raw, 8, version)
+        pack_into("<I", raw, 508, crc32(raw[:508]+raw[512:]))
+        return bytes(raw)
+
+    def fixture(self, left, right):
+        from rescue import layout
+        disk = layout(128)
+        disk.put(ESP+LENGTH, left+right)
+        disk.write(self.source)
+
+    def test_restore_previous_without_replacing_source(self):
+        from rescue import rescue
+        from vdi import locked
+        files = [(b"doc", "café 東京".encode()), (b"x"*16, b"a"*240)]
+        self.fixture(self.snapshot(12, files), self.snapshot(13, [(b"doc", b"new")]))
+        before = self.source.read_bytes()
+        self.assertEqual(rescue(self.source)["selected"], 13)
+        with self.assertRaises(ValueError):
+            rescue(self.source, self.target, 11)
+        self.assertFalse(self.target.exists())
+        report = rescue(self.source, self.target, 12)
+        self.assertNotEqual(report["source_uuid"], report["restored_uuid"])
+        with locked(self.target) as stream:
+            stream.seek(root_offset(stream))
+            self.assertEqual(stream.read(2*SNAPSHOT), snapshot_v2(files)*2)
+        with self.assertRaises(FileExistsError):
+            rescue(self.source, self.target)
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_single_survivor_and_exhausted_generation(self):
+        from rescue import rescue
+        from vdi import write_sector
+        full = self.snapshot(0xffffffff, [(b"last", b"saved")])
+        self.fixture(full, bytes(SNAPSHOT))
+        write_sector(self.source, 128*2048-1, bytes(512))
+        result = rescue(self.source, self.target)
+        self.assertFalse(result["backup_gpt"])
+        self.assertIsNone(result["snapshots"][1])
+        self.assertEqual(result["selected"], 0xffffffff)
+        self.assertEqual(rescue(self.target)["selected"], 0)
+        write_sector(self.source, 1, bytes(512))
+        with self.assertRaisesRegex(ValueError, "GPT"):
+            rescue(self.source)
+
+    def test_conflicts_and_missing_snapshots(self):
+        from rescue import rescue
+        for left, right in ((snapshot_v2(), snapshot_v2([(b"a", b"b")])),
+                            (bytes(SNAPSHOT), bytes(SNAPSHOT))):
+            self.fixture(left, right)
+            with self.assertRaises(ValueError):
+                rescue(self.source, self.target)
+            self.assertFalse(self.target.exists())
+
+    def test_unfinished_install_and_changed_recovery_files(self):
+        import json
+        from unittest.mock import patch
+        from rescue import rescue
+        from vdi import write_sector
+        self.fixture(snapshot_v2(), snapshot_v2())
+        write_sector(self.source, 0, b"MS5NEW01".ljust(512, b"\0"))
+        with self.assertRaisesRegex(ValueError, "unfinished"):
+            rescue(self.source, self.target)
+        folder = self.source.parent
+        (folder/"live").mkdir()
+        (folder/"live/programs.bin").write_bytes(b"changed")
+        (folder/"manifest.json").write_text(json.dumps({"sha256": {"build/live/programs.bin": "0"*64}}))
+        with patch("rescue.OUT", folder), self.assertRaisesRegex(ValueError, "changed recovery"):
+            rescue(self.source, self.target)
+        self.assertFalse(self.target.exists())
+
+    def test_bad_records_with_correct_crc(self):
+        from rescue import decode
+        for files in ([(b"bad/name", b"x")], [(b"..", b"x")], [(b"a", b"x\0y")],
+                      [(b"a", b"x"), (b"a", b"y")], [(b"a", b"\xc2\x80")],
+                      [(b"a", b"\xed\xa0\x80")], [(b"a", b"\xff")]):
+            self.assertIsNone(decode(snapshot_v2(files)))
+        self.assertIsNone(decode(snapshot_v2()[:-1]+b"x"))
+
+
 class Migration(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()

@@ -46,6 +46,8 @@ def evidence_files():
     yield OUT/"install.png"
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
+    for phase in ("install", "seed", "latest", "previous", "media"):
+        yield OUT/f"rescue-{phase}.log"
     yield OUT/"live-media.log"
     for phase in ("live", "live-control"):
         yield OUT/f"{phase}.log"
@@ -123,6 +125,17 @@ def package():
                     or disk_id is not None and match[1] != disk_id):
                 raise ValueError(f"missing or mismatched installer target: {phase}")
             disk_id = match[1]
+
+    versions = re.findall(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/rescue-seed.log"])
+    if (len(versions) != 2 or versions[0] == versions[1]
+            or b"MS5 installation verified" not in files["build/rescue-install.log"]
+            or not re.fullmatch(rb"Unchanged source VDI SHA256 [0-9a-f]{64}",
+                                files["build/rescue-media.log"].strip())):
+        raise ValueError("incomplete recovery drill")
+    for phase, token in zip(("previous", "latest"), versions):
+        log = files[f"build/rescue-{phase}.log"]
+        if b"cat profile\r\n" + token + b"\r\n" not in log or b"calc 6 * 7\r\n42\r\n" not in log:
+            raise ValueError(f"wrong recovered guest: {phase}")
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:
