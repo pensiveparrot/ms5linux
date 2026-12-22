@@ -24,6 +24,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Guest storage](BOOT.md#inspect-guest-storage).** Use `df` to check free file slots and append space, `du` to list text sizes and `stat NAME` to compare current and previous file lengths.
 
+**[Read-only pipelines](BOOT.md#sort-and-limit-guest-output).** Try `ls | sort | head -n 5` or combine files with `cat first second | sort -u`. Use `previous | sort` to inspect names in the prior snapshot.
+
 **[Extract text](BOOT.md#extract-characters-and-fields).** Use `cut note -c 1-5` for the first five Unicode code points or `cut note -f 2 -d ,` for the second comma-separated field.
 
 **[Guest text editing](BOOT.md#find-and-replace-text-in-the-shell).** Search filenames and contents with `find TEXT`. Check a literal edit with `preview NAME /old/new/` and save it with `replace NAME /old/new/`.

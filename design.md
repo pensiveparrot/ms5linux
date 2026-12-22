@@ -32,6 +32,12 @@ The shell uses eight fixed 112-byte buffers on its private user stack. Seven hol
 
 The shell computes usage from the mounted MS5FS002 file table. Each occupied slot contributes its UTF-8 payload length to the used total and its remaining bytes to append capacity. Only unused slots contribute to new-file capacity. The three counts sum to 7,680 bytes. Computing them on demand avoids persistent counters and additional disk reads. File history lookups use the exact filename, since a slot can be reused after deletion.
 
+### Read-only shell pipelines
+
+The filesystem dispatcher selects one mounted snapshot and borrows up to 32 rows for the duration of a command. The 512-byte reference array keeps text and slot order intact. A source contributes names of at most 16 bytes or one row per requested file of at most 240 bytes. The parser accepts filters only on listing and file sources. It emits output after all file lookups and filters succeed.
+
+Parsing costs O(B) for B command bytes, bounded by 112. For N requested records, lookup scans at most 32 slots per name. Stable insertion sort takes O(N) comparisons for ordered input and O(N²) for random or reversed input, at most 496 comparisons for 32 rows. Each comparison reads up to L bytes per row for long shared prefixes. Deduplication adds O(NL) work. Head and tail adjust slice bounds in constant time after parsing. Each stage reuses the same O(N) storage, and output costs time proportional to bytes printed.
+
 ### Local text editing
 
 The `cut` command reads the current record without allocating a new buffer or committing a snapshot. It checks decimal bounds before scanning the validated UTF-8 payload once. Character positions advance on leading bytes. Field positions advance on ASCII separators. Both modes return a contiguous slice of the original text, including separators between selected fields.

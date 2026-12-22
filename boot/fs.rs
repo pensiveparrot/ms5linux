@@ -2,6 +2,8 @@
 //! Publish only after the inactive snapshot has been written and flushed.
 use crate::{disk::Disk, serial::print};
 
+#[path = "lines.rs"]
+mod lines;
 #[path = "profile.rs"]
 mod profile;
 
@@ -78,7 +80,7 @@ fn substitute(mut input: &[u8], expression: &[u8], output: &mut [u8]) -> Result<
 
 const CUT_USAGE: &[u8] = b"usage: cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n";
 
-fn position(digits: &[u8]) -> Option<usize> {
+fn number(digits: &[u8]) -> Option<usize> {
     let mut n = 0usize;
     for &digit in digits {
         if !digit.is_ascii_digit() {
@@ -86,7 +88,11 @@ fn position(digits: &[u8]) -> Option<usize> {
         }
         n = n.checked_mul(10)?.checked_add(usize::from(digit - b'0'))?;
     }
-    (n > 0).then_some(n)
+    (!digits.is_empty()).then_some(n)
+}
+
+fn position(digits: &[u8]) -> Option<usize> {
+    number(digits).filter(|&n| n > 0)
 }
 
 // Both the input and the returned slice end on UTF-8 scalar boundaries.
@@ -299,11 +305,21 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help clear pwd ls df du stat write cat cut rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
         let current = self.current.files.iter().map(|f| unpack(&f.name));
+        if matches!(command, b"ls" | b"cat" | b"sort" | b"previous") {
+            let prefix = line.rsplit(|&b| b == b' ').next()?;
+            if line.iter().any(|&b| b == b'|') {
+                let stage = line.rsplit(|&b| b == b'|').next()?.trim_ascii_start();
+                return shared_next(stage, b"sort head tail".split(|&c| c == b' '));
+            }
+            if command == b"cat" || command == b"sort" {
+                return shared_next(prefix, current);
+            }
+        }
         match (command, first, second) {
             (b"run" | b"pair", prefix, None) => shared_next(prefix, self.disk.apps()),
             (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak".split(|&c| c == b' ')),
@@ -328,7 +344,7 @@ impl Root {
                 shared_next(prefix, current)
             }
             (
-                b"cat" | b"cut" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
+                b"cut" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
                 | b"replace" | b"revert" | b"wc" | b"grep",
                 prefix,
                 None,
@@ -518,9 +534,12 @@ impl Root {
         if line == b"vm" || line.starts_with(b"vm ") {
             return self.profile(line);
         }
-        let history = line == b"previous"
+        let command = line
+            .split(|&b| b == b' ' || b == b'|')
+            .next()
+            .unwrap_or_default();
+        let history = command == b"previous"
             || line == b"changes"
-            || line.starts_with(b"previous ")
             || line.starts_with(b"restore ")
             || line.starts_with(b"revert ");
         if history && !self.has_previous {
@@ -534,15 +553,8 @@ impl Root {
         } else {
             &*self.current
         };
-        if line == b"ls" || line == b"previous" {
-            for file in &source.files {
-                let name = unpack(&file.name);
-                if !name.is_empty() {
-                    print(name);
-                    print(b"\r\n");
-                }
-            }
-            return;
+        if matches!(command, b"ls" | b"previous" | b"cat" | b"sort") {
+            return lines::run(source, line);
         }
         let mut parts = line.splitn(3, |&v| v == b' ');
         let op = parts.next().unwrap_or_default();
@@ -644,13 +656,6 @@ impl Root {
                 // commit replaces the entire previous table before writing.
                 buffer.copy_from_slice(&old.text);
                 (Some(index), name, unpack(&buffer))
-            }
-            (b"cat" | b"previous", None) => {
-                if let Some(file) = found.and_then(|i| source.files.get(i)) {
-                    print(unpack(&file.text));
-                    return print(b"\r\n");
-                }
-                return print(b"error: absent\r\n");
             }
             (b"cp" | b"mv" | b"restore", Some(dest)) => {
                 if !valid_name(dest) {

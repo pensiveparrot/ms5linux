@@ -150,6 +150,9 @@ def package():
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or b"cat b a b | sort\r\nz|a\r\n\xc3\xa9\r\n\xc3\xa9\r\n" not in log
+                or b"previous a | head -n 99\r\nz|a\r\n" not in log
+                or b"error: too many files\r\n" not in log
                 or b"cut draft -c 3\r\n\xf0\x9f\x8c\x8d\r\n" not in log
                 or b"cut draft -f 2-4 -d ,\r\n\xf0\x9f\x8c\x8d,,z\r\n" not in log
                 or b"cut draft -f 3 -d ,\r\n\r\n" not in log
@@ -293,6 +296,12 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"ls | sort | head -n 3\r\nalpha\r\nalpha1\r\nalpha2\r\nms5> " not in edits
+            or b"previous | sort -r\r\nalpha2\r\nalpha1\r\nms5> " not in edits
+            or b"cat alpha2 alpha1 alpha2 | sort -ru\r\nsecond\r\nfirst\r\nms5> " not in edits
+            or b"cat alpha1 | sort | rm alpha1\r\nusage: ls | sort" not in edits
+            or b"ls | sort | tail -n 3\r\nmarker\r\nnote\r\nthree\r\nms5> " not in restart):
+        raise ValueError("missing guest pipeline evidence")
     if (b"cut menu -c 4\r\n\xc3\xa9\r\n" not in edits
             or b"cut menu -c 4-2\r\nusage: cut NAME" not in edits
             or b"cut long -c 239-999\r\nc \r\n" not in restart

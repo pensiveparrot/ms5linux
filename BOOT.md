@@ -185,6 +185,30 @@ stat draft
 
 For example, a file containing only `café` with a precomposed é uses five bytes and has 235 bytes left. Use `vm space` for the virtual disks described by saved plans. Their plan records count as ordinary text files here.
 
+## Sort and limit guest output
+
+Try these commands in a fresh live session.
+
+```text
+write first plum
+write second apple
+write third plum
+ls | sort | head -n 2
+sort first second third
+cat first second third | sort -u | tail -n 1
+previous | sort -r
+```
+
+The first pipeline prints `first` and `second`. The standalone sort prints `apple`, `plum`, `plum` on separate lines. The next pipeline prints one `plum`. The previous snapshot contains only `second` and `first` in descending order.
+
+Start with `ls` for current names or `previous` for previous names. Use `cat NAME ...` for current contents in argument order, `previous NAME ...` for older contents or `sort NAME ...` for sorted current contents. Each single-line file contributes one row. Add filters from left to right.
+
+- `sort` compares raw UTF-8 bytes. Use `-r` for descending order, `-u` for distinct rows or `-ru` for both.
+- `head` and `tail` select the first or last ten rows. Use `-n COUNT` for an unsigned decimal count. Zero selects nothing and a count above the row count selects everything.
+- Tab completes filter names after a pipe, as in `ls | so` followed by Tab.
+
+The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes or output redirection yet. The pipe character in `write NAME TEXT` stays in the text. The separate `pair` command still schedules two independent programs.
+
 ## Extract characters and fields
 
 Use `cut NAME -c RANGE` to select Unicode code points or `cut NAME -f RANGE` to select fields in a guest text file. Tab completes the filename. For example, try these commands in a live session.

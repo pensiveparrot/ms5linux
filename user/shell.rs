@@ -415,6 +415,7 @@ pub extern "win64" fn shell() -> ! {
                     "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
+                    "ls, previous, cat or sort NAME ... | sort [-r|-u|-ru] | head or tail [-n COUNT]\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
                     "display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n",
