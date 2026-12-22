@@ -21,6 +21,7 @@ __pycache__/
 
 # Out-of-tree builds and Nix result links
 /build/
+/deploy/
 /out/
 /target/
 /result

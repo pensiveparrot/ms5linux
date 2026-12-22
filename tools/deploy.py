@@ -1,0 +1,121 @@
+"""Package the experimental live shell for a diskless VirtualBox playtest."""
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from live_iso import iso
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = "ms5linux-x86_64.iso"
+
+
+def live_image(build):
+    hashes = json.loads((build/"manifest.json").read_text(encoding="utf8"))["sha256"]
+
+    def verified(name):
+        data = (build/name).read_bytes()
+        if sha256(data).hexdigest() != hashes.get("build/" + name):
+            raise ValueError(f"missing or changed build input: {name}")
+        return data
+
+    payload = verified("live/boot.efi")
+    image = verified(IMAGE)
+    if b"MS5 LIVE root=ram" not in payload or b"MS5 root=ahci" in payload or image != iso(payload):
+        raise ValueError("expected the live RAM image")
+    return image
+
+
+def profile(name):
+    # Separate VM and media identities let independent playtests coexist.
+    machine, dvd = uuid4(), uuid4()
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<VirtualBox xmlns="http://www.virtualbox.org/" version="1.17-windows">
+  <Machine uuid="{{{machine}}}" name="{name}" OSType="Other_64">
+    <MediaRegistry>
+      <DVDImages><Image uuid="{{{dvd}}}" location="{IMAGE}"/></DVDImages>
+    </MediaRegistry>
+    <Hardware>
+      <CPU count="2"/>
+      <Memory RAMSize="4096"/>
+      <Firmware type="EFI64"/>
+      <Boot>
+        <Order position="1" device="DVD"/>
+        <Order position="2" device="None"/>
+        <Order position="3" device="None"/>
+        <Order position="4" device="None"/>
+      </Boot>
+      <Display controller="VMSVGA" VRAMSize="128"/>
+      <BIOS><IOAPIC enabled="true"/></BIOS>
+      <Network><Adapter slot="0" enabled="false"/></Network>
+      <AudioAdapter enabled="false"/>
+    </Hardware>
+    <StorageControllers>
+      <StorageController name="SATA" type="AHCI" PortCount="2" Bootable="true">
+        <AttachedDevice type="DVD" port="1" device="0"><Image uuid="{{{dvd}}}"/></AttachedDevice>
+      </StorageController>
+    </StorageControllers>
+  </Machine>
+</VirtualBox>
+"""
+
+
+def deploy(build, destination):
+    image = live_image(build)
+    digest = sha256(image).hexdigest()
+    name = "ms5linux-live-" + digest[:12]
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination/name
+    if target.exists():
+        raise FileExistsError(f"keep existing playtest intact: {target}")
+    with TemporaryDirectory(dir=destination) as folder:
+        stage = Path(folder)/name
+        stage.mkdir()
+        (stage/IMAGE).write_bytes(image)
+        (stage/"SHA256SUMS").write_text(f"{digest}  {IMAGE}\n", encoding="ascii")
+        (stage/(name + ".vbox")).write_text(profile(name), encoding="utf8")
+        (stage/"PLAYTEST.txt").write_text(GUIDE.format(name=name, image=IMAGE), encoding="ascii")
+        stage.rename(target)
+    return target
+
+
+GUIDE = """ms5linux | Experimental live shell for VirtualBox
+
+Keep this folder together. Open {name}.vbox in VirtualBox.
+Select the machine and click Start. If it is already registered, start
+it from VirtualBox Manager. Click inside the window to type.
+Use the Host key (normally Right Ctrl on Windows) to release input.
+
+This is a text console. At the ms5> prompt, try one command per line.
+
+    help
+    apps
+    calc 6 * 7
+    write note Hello from ms5linux
+    cat note
+    df
+    display large
+    display normal
+    vm caps
+    vm media create 8
+    vm media inspect 1
+    shutdown
+
+Expect 42 from calc and your text back from cat. The VM tools manage
+offline plans and RAM disks. They cannot start a nested OS yet.
+
+All guest changes disappear at shutdown. No hard disk or network is
+needed. Use shutdown to power off. Do not use this unsigned test image
+on physical hardware or with personal data.
+
+Manual boot alternative
+Create an Other 64-bit VM, skip unattended install, enable EFI and I/O
+APIC, select 2 CPUs, 4096 MiB RAM and VMSVGA with 128 MiB video memory.
+Disable networking. Add no hard disk. Mount {image} in
+a SATA optical drive and boot from DVD. SHA256SUMS covers the ISO.
+"""
+
+
+if __name__ == "__main__":
+    print(deploy(ROOT/"build", ROOT/"deploy"))

@@ -57,6 +57,21 @@ A mismatch reports the affected section and keys and exits unsuccessfully. A ref
 
 The lock covers the Python executable and runtime DLL, rustc, its adjacent DLLs, Rust core library and metadata, and bundled LLD. It excludes the OS, Python standard library, other system dependencies, Nix and VirtualBox. Recheck the tool origins and review the hash changes before accepting a toolchain update. These unsigned reports do not authenticate a build host.
 
+## Package a live playtest
+
+From the project root on the configured build host, run the following commands in order.
+
+~~~text
+python tools/build.py
+python tools/deploy.py
+~~~
+
+The second command prints the folder under `deploy/` named for the first 12 characters of the ISO SHA-256. It checks the live EFI and ISO against the build manifest and reconstructs the ISO from that EFI before publishing. It refuses to replace an existing playtest. Keep the whole folder together and use a writable location for VirtualBox settings. The generated files are local build outputs.
+
+Open the single `.vbox` file in that folder with VirtualBox Manager and choose **Start**. On subsequent runs select the registered machine. VirtualBox may update its settings and create logs and EFI variables beside the profile. The DVD is the only attached medium. There is no host networking or COM1 connection. The guest uses two virtual CPUs, 4096 MiB RAM and VMSVGA with 128 MiB of video memory.
+
+Click inside the window. At `ms5>`, follow `PLAYTEST.txt` and finish with `shutdown`. Files in the live shell disappear at power-off. If you need to create a VM manually, follow the live ISO instructions below using the packaged ISO. The SHA-256 in `SHA256SUMS` checks the ISO bytes. This is an unsigned experimental build.
+
 ## Live ISO
 
 To try the shell without a hard disk, create a disposable x86-64 VirtualBox VM using the EFI64 settings above. Skip unattended installation. Add build/ms5linux-x86_64.iso as a DVD on SATA port 1 and select optical boot. Leave the hard disk slot empty. The console header should show LIVE and RAM files only. The ISO has no installer, disk selector, partitioner or recovery tools.

@@ -2,6 +2,12 @@
 
 The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates remain open. A passing result applies only to the recorded build and configuration.
 
+## Local VirtualBox playtest
+
+Run `python tools/test_deploy.py` to check the portable DVD reference, EFI boot selection, image validation and preservation of existing settings. [Package the live build](BOOT.md#package-a-live-playtest) and compare the packaged ISO hash with `SHA256SUMS` and the build manifest. Copy the complete folder to a second path containing spaces before first registration. Open that copy in VirtualBox. Confirm SATA port 1 points to the copied ISO. Require no hard disk, network adapter or serial port.
+
+At the LIVE prompt use the keyboard to run the guide. Check the five programs, calculator result 42, note contents, RAM usage, text size changes and blank 8 MiB disk. Require `shutdown` to power off. Separately run `python tools/live_smoke.py` for the serial tests with and without a control disk. The portable profile does not open a serial connection.
+
 ## M0 build comparison
 
 Follow the [pinned clean rebuild procedure](BOOT.md#pinned-clean-rebuild). Compare all 22 unsigned outputs and ten format 3 link and dependency entries against the working build, then compare reports on two independently provisioned hosts from the same revision. Keep the host records separately. Fail on missing or extra entries, different tools, changed source hashes or differing output bytes. Run `python tools/test_build.py Reproduction` to check the refusal paths, including changed host binaries before compiler invocation, stale local manifests, unexpected archive or static symbol inputs, modified executables, changed packed programs, mismatched maps and incomplete reports. Reject missing or inconsistent compiler records, absolute or unlisted inputs, and a changed object hash. Confirm the MS5P program lists the shared protocol source. Check that local time rendering and CRLF differences leave the map digest unchanged. The normal power-loss diagnostic build has a different payload and stays outside this comparison.

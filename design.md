@@ -112,6 +112,10 @@ The [host custody simulation](MS5P.md#delivery-status-snapshot) commits one late
 
 The [route preview](MS5P.md#preview-a-simulated-route) checks clock continuity inside a deferred read transaction. It shares the dispatcher's policy ranking and due-fragment selection. The scheduler excludes expired messages by deadline without rewriting rows. An optional [simulated contact](MS5P.md#preview-a-resumed-transfer) restricts routes to the chosen next hop. Check local policy before reading the peer's unexpired partial index sets. Release each snapshot before opening the next, then recompute eligibility and select the earliest due missing fragment in a fresh sender snapshot. Each node uses its own clock. Only dispatch reserves a fragment, rotates priorities and charges the route budget.
 
+## Local live playtest
+
+The host packager checks the live EFI and ISO hashes and regenerates the expected optical image before publishing a directory under `deploy/`. The ISO digest identifies the build. Each new package receives independent VirtualBox machine and DVD UUIDs with a relative DVD path. Publish the staged files together and preserve existing directories because VirtualBox can write user settings there. The packaging command does not register or start a VM.
+
 ## Virtual Machine Manager
 
 ### Offline VM resource comparison

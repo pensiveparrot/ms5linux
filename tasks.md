@@ -201,6 +201,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M6 · Release qualification — OS-06, VM-01 to VM-06
 
+- [x] Package the live ISO, portable diskless VirtualBox profile, SHA-256 and keyboard playtest instructions locally. Test a relocated copy with COM1 disabled.
+
 - [ ] Repeat all mandatory workflows on each claimed profile. Publish measured hardware needs and unsupported combinations.
 - [ ] Complete migration, restore, accessibility, long-running usage and independent security reviews including VM isolation.
 - [ ] Verify signed ISO and VDI downloads on a second host. Publish manifests, test evidence and recovery instructions. Keep incomplete builds experimental.
