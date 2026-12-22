@@ -5,6 +5,7 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 from shutil import disk_usage
 import stat
 from tempfile import TemporaryDirectory
@@ -291,6 +292,38 @@ def preset_disk(args, item, stack):
     return allocated, builder, source_report
 
 
+def guest_profile(args, stack):
+    """Read a bounded MS5VM001 record. Only numeric settings and a mode cross hosts."""
+    stream = stack.enter_context(vdi.locked(args.source))
+    report, _, files = inspect_snapshots(stream, vdi.parse(stream))
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,16}", args.name) or args.name in (".", ".."):
+        raise ValueError("invalid guest profile name")
+    raw = files.get(args.name.encode("ascii"))
+    if raw is None:
+        raise ValueError("guest profile absent from newest valid snapshot")
+    match = re.fullmatch(rb"MS5VM001 ([1-9][0-9]{0,2}) ([1-9][0-9]{0,6}) "
+                         rb"(dynamic|fixed|install) ([1-9][0-9]{0,5})", raw)
+    if not match:
+        raise ValueError("invalid MS5VM001 profile")
+    cpu, ram, mode, size = int(match[1]), int(match[2]), match[3], int(match[4])
+    if (cpu > 256 or not 512 <= ram <= 1048576 or size > vdi.MAX_BLOCKS
+            or mode == b"install" and size != 65536):
+        raise ValueError("invalid guest VM settings")
+    # Use normal creation defaults and validation. Never interpret guest text
+    # as CLI flags, media paths, registry keys or device configuration.
+    create = parser().parse_args(["create", "--", args.name])
+    create.cpus, create.ram_mib = cpu, ram
+    if mode == b"install":
+        create.install_ms5 = True
+    elif mode == b"fixed":
+        create.fixed_mib = size
+    else:
+        create.size_mib = size
+    source = dict(path=str(args.source.absolute()), uuid=report["source_uuid"],
+                  generation=report["selected"], name=args.name, record=raw.decode("ascii"))
+    return create, source
+
+
 def run(args):
     root = args.root.absolute()
     with registry(root) as doc, ExitStack() as stack:
@@ -305,7 +338,11 @@ def run(args):
             return standalone_disk(root, doc, stack, args)
         if action == "delete-disk":
             return managed.remove(doc, args.uuid, args.confirm, lambda state: save(root, state))
-        creating = action == "create"
+        incoming = None
+        if action == "import-profile":
+            confirmation = args.confirm
+            args, incoming = guest_profile(args, stack)
+        creating = args.action == "create"
         if creating:
             name = args.name.strip()
             if not name or len(name) > 80 or not name.isprintable():
@@ -368,6 +405,13 @@ def run(args):
         if first in order:
             order.sort(key=lambda k: k != first)
         item["boot_order"] = order
+        if incoming is not None:
+            binding = json.dumps([str(root), incoming, item["iso"], order, DEVICES], sort_keys=True)
+            token = sha256(binding.encode()).hexdigest()
+            if confirmation is None:
+                return dict(saved=False, machine=item, source=incoming, confirmation=token)
+            if confirmation != token:
+                raise ValueError("profile or media changed, review the import again")
         if args.review:
             review = dict(saved=False, machine=item)
             if source_report is not None:
@@ -390,6 +434,10 @@ def parser():
     cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
+    incoming = actions.add_parser("import-profile", help="review a plan from a stopped ms5linux guest")
+    incoming.add_argument("source", type=Path, help="standalone ms5linux VDI")
+    incoming.add_argument("name", help="guest profile filename")
+    incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
     create = actions.add_parser("create-disk", help="create a detached managed VDI without a VM")
     create.add_argument("--size-mib", type=int, default=65536, help="virtual capacity, default 65536")

@@ -61,7 +61,9 @@ def evidence_files():
         yield OUT/f"{phase}.png"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
               "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra",
-              "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media")
+              "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
+              "import-install", "import-write", "import-restart", "import-media")
+    yield OUT/"import-install.png"
     for phase in (*phases, *MODES):
         yield OUT/f"{phase}.log"
     for stage in ("irq-timeout", *STAGES):
@@ -186,7 +188,7 @@ def package():
         raise ValueError("missing untouched control")
 
     profiles = {}
-    for prefix in ("machine", "clone", "installed", "published"):
+    for prefix in ("machine", "clone", "import", "installed", "published"):
         profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files[f"build/{prefix}-write.log"])
         if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files[f"build/{prefix}-restart.log"]:
             raise ValueError(f"missing or mismatched profile marker: {prefix}")
@@ -203,6 +205,16 @@ def package():
             or not re.fullmatch(rb"Dynamic bytes [0-9]+", media[3])
             or not 0 < int(media[3].split()[-1]) < int(media[2].split()[-1])):
         raise ValueError("missing disk conversion evidence")
+    imported = files["build/import-media.log"].splitlines()
+    install = files["build/import-install.log"]
+    if (len(imported) != 2 or not re.fullmatch(rb"Installed target [0-9a-f]{16}", imported[0])
+            or imported[1] != media[1].replace(b"fixed", b"source")
+            or b"ERASE " + imported[0].split()[-1] not in install
+            or b"MS5 installation verified" not in install
+            or b"Preview only" not in files["build/machine-write.log"]
+            or b"vm create Lab 2 1024 install 65536" not in files["build/machine-write.log"]
+            or b"MS5VM001 2 1024 install 65536" not in files["build/machine-restart.log"]):
+        raise ValueError("missing guest VM import evidence")
 
     with TemporaryDirectory(dir=OUT) as directory:
         extension = Path(directory)/"ms5linux-echo.vdi"

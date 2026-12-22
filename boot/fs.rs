@@ -2,6 +2,9 @@
 //! Publish only after the inactive snapshot has been written and flushed.
 use crate::{disk::Disk, serial::print};
 
+#[path = "profile.rs"]
+mod profile;
+
 pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= u32::from(byte);
@@ -219,6 +222,9 @@ impl Root {
     }
 
     pub fn command(&mut self, line: &[u8]) {
+        if line == b"vm" || line.starts_with(b"vm ") {
+            return self.profile(line);
+        }
         if line == b"ls" {
             for file in &self.current.files {
                 let name = unpack(&file.name);
@@ -287,7 +293,11 @@ impl Root {
             ),
             _ => return print(b"error: try help\r\n"),
         };
-        let Some(file) = target.and_then(|i| files.get_mut(i)) else {
+        self.commit(target, key, value);
+    }
+
+    fn commit(&mut self, target: Option<usize>, key: &[u8], value: &[u8]) {
+        let Some(file) = target.and_then(|i| self.current.files.get_mut(i)) else {
             return print(b"error: full\r\n");
         };
         store(&mut file.name, key);

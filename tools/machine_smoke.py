@@ -26,11 +26,33 @@ def exercise(conn, log, phase, token, vm):
 
     conn.settimeout(45)
     receive(b"ms5> ", b"MS5 user-shell abi=1 bounds=ok")
+    if phase == "machine-write":
+        for command, expected in (
+            (b"vm", b"Native VM execution unavailable"),
+            (b"vm plan Lab 2 1024 install 65536", b"Preview only"),
+            (b"vm show Lab", b"error: absent"),
+            (b"vm create Lab 0 1024 dynamic 4", b"error: invalid VM settings"),
+            (b"vm create Lab 2 511 fixed 4", b"error: invalid VM settings"),
+            (b"vm create Lab 2 1024 install 32", b"error: invalid VM settings"),
+            (b"vm create Lab 2 1024 dynamic 4294967296", b"error: invalid VM settings"),
+            (b"vm create Lab 2 1024 install 65536", b"flushed"),
+            (b"vm create Lab 1 512 fixed 2", b"error: exists"),
+            (b"vm list", b"2 1024 install 65536 boot=iso,disk"),
+            (b"vm plan Archive 1 512 fixed 2", b"fixed 2 boot=disk"),
+            (b"vm plan Thin 1 512 dynamic 8", b"dynamic 8 boot=disk"),
+        ):
+            conn.sendall(command+b"\r")
+            receive(b"ms5> ", expected)
+    if phase == "machine-restart":
+        conn.sendall(b"vm show Lab\r")
+        receive(b"ms5> ", b"2 1024 install 65536 boot=iso,disk")
+        conn.sendall(b"cat Lab\r")
+        receive(b"ms5> ", b"\r\nMS5VM001 2 1024 install 65536\r\n")
     if phase == "clone-write":
         inherited, token = token
         conn.sendall(b"cat profile\r")
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
-    if phase in ("machine-write", "clone-write", "installed-write", "published-write"):
+    if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write"):
         conn.sendall(b"write profile " + token + b"\r")
         receive(b"ms5> ", b"flushed\r\n")
     conn.sendall(b"cat profile\r")
@@ -94,6 +116,37 @@ def run():
             f"Fixed bytes {fixed['file_bytes']}\nDynamic bytes {dynamic['file_bytes']}\n",
             encoding="ascii")
         print("PASS independent fixed and dynamic guest disks, detach and unregister")
+
+        from install_smoke import exercise as install, verify_disk
+        request = ("import-profile", fixed["path"], "Lab")
+        review = manager(*request)
+        if review["saved"] or manager("list") or len(manager("disks")) != 2:
+            raise RuntimeError("import review changed the registry")
+        imported = manager(*request, "--confirm", review["confirmation"])
+        profile = manager("check", imported["id"])["machine"]
+        if (profile != imported or profile["boot_order"] != ["iso", "disk"]
+                or profile["ram_mib"] != 1024 or profile["cpus"] != 2
+                or profile["disk"]["capacity_bytes"] != 64 << 30):
+            raise RuntimeError("imported settings changed")
+        target = Path(profile["disk"]["path"])
+        optical = Path(profile["iso"]["path"])
+        label = profile["disk"]["target_id"]
+        try:
+            smoke.boot(target, "import-install", label.encode(), install, optical=optical,
+                       ram_mib=profile["ram_mib"], cpus=profile["cpus"])
+        finally:
+            smoke.vbox("closemedium", "dvd", optical, check=False)
+            smoke.vbox("closemedium", "disk", target, check=False)
+        verify_disk(target)
+        manager("configure", "Lab", "--eject")
+        marker = uuid4().hex.encode()
+        for phase in ("import-write", "import-restart"):
+            boot("Lab", profile["disk"], phase, marker)
+        if digest(Path(fixed["path"])) != saved:
+            raise RuntimeError("import changed the source guest")
+        (smoke.OUT/"import-media.log").write_text(
+            f"Installed target {label}\nUnchanged source SHA256 {saved}\n", encoding="ascii")
+        print("PASS guest profile imported, installed and cold booted")
 
 
 if __name__ == "__main__":

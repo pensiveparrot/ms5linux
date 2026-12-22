@@ -66,7 +66,7 @@ The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 34 
 
 If interrupted during installation, keep the original disk and matching media together. The same installer can resume after renewed confirmation when the marker is intact and all planned sectors are empty or match. Never recreate a marker on a used disk. Stop on any conflict and preserve the image for inspection. After the final MBR flush, remove the DVD and boot the installed disk. If the marker is missing and the disk does not boot, preserve it for inspection. Torn sectors, volatile drive caches and physical power loss remain unqualified. No general journal, package rollback, resizing or account provisioning is provided.
 
-The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It reports failure at each of the 213 nonzero sector writes and four flushes in this build. A failed write may either persist completely or leave the original sector. The test requires an immediate stop followed by a successful retry or an already complete disk with no preparation marker. A separate check changes marker padding and requires refusal. This model does not simulate reordering or partial sectors.
+The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It reports failure at each of the 220 nonzero sector writes and four flushes in this build. A failed write may either persist completely or leave the original sector. The test requires an immediate stop followed by a successful retry or an already complete disk with no preparation marker. A separate check changes marker padding and requires refusal. This model does not simulate reordering or partial sectors.
 
 The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
 
@@ -143,6 +143,35 @@ A fixed disk writes every logical block. A dynamic clone scans mapped 1 MiB bloc
 
 Clones have fresh VDI identifiers and no parent dependency. File contents, guest partition identifiers and any installer preparation marker are copied exactly. Use --install-ms5 to create a fresh installation target with a unique marker.
 
+### Guest VM plans
+
+Boot a disposable writable copy of the developer VDI, here called build/working.vdi. At the ms5linux prompt try the following commands.
+
+```text
+vm
+vm plan Lab 2 1024 install 65536
+vm create Lab 2 1024 install 65536
+vm list
+vm show Lab
+cat Lab
+shutdown
+```
+
+The preview saves nothing. Creation requires an unused filename and a free file slot. It writes one ordinary MS5FS002 file containing `MS5VM001 2 1024 install 65536`. The usual copy, rename and removal commands apply. Plans in RAM on live or recovery media disappear at shutdown. The shell cannot allocate host disks or run virtual machines.
+
+Names use 1 to 16 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. After the name supply 1 to 256 virtual CPUs, 512 to 1048576 MiB RAM, a mode and 1 to 262144 MiB disk capacity. Use decimal integers without leading zeros and single spaces. Modes `fixed` and `dynamic` request a new blank boot disk. Mode `install` requires 65536 MiB and uses the installation preset below. Host limits still apply.
+
+Once the guest is powered off and the disk released, run the first command on the host. Review the source generation, settings and media. To proceed, replace TOKEN in the second command with the returned confirmation value.
+
+```text
+python tools/machine.py import-profile build/working.vdi Lab
+python tools/machine.py import-profile build/working.vdi Lab --confirm TOKEN
+```
+
+For a name starting with a hyphen, put any confirmation option immediately after `import-profile` and use `--` before the disk path.
+
+The manager locks the source, reads the newest valid snapshot and validates the record independently. The review token binds the registry location, source path and UUID, generation, filename, record, ISO metadata, boot order and devices. It confirms a review and grants no permissions. The host chooses media paths. Review reserves no disk or machine ID. Confirmation creates a separate disk and a stopped profile with networking and shared folders disabled. The source stays unchanged.
+
 ### Installation and recovery presets
 
 Run tools/build.py first and use a trusted local build. For a disposable installation, the following preset checks the installer ISO and plan against the build manifest. It stages a new dynamic 64 GiB VDI with one allocated block and a preparation marker. Initial host usage is 3 MiB. Review creates no target ID. Creation prints the actual ID in disk.target_id.
@@ -188,7 +217,7 @@ The manager accepts 1 through the host's logical CPU count and at least 512 MiB 
 
 A registry lock serializes updates. The tool stages and verifies new disks, records their identity in the registry, publishes the disk without overwriting an existing file and saves the new machine profile last. After an interrupted operation, [check the inventory](#interrupted-profile-changes) before retrying. Detaching, ejecting and unregistering never delete media. A missing disk can be disassociated by unregistering its profile. Registry updates rewrite the machine list. Optical verification reads the entire ISO. Physical host restart and power-loss durability remain unqualified.
 
-The external profile smoke test boots disposable fixed and dynamic clones with 1024 MiB profiles. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the fixed disk marker. The dynamic disk first reads that marker in clone-write.log and retains a different value in clone-restart.log. The 128 MiB guest occupied 130 MiB fixed and 7 MiB dynamic in clone-media.log. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The removal drill also supports --ram-mib 1024 for a smaller test guest. Check preset.log for the tested value.
+The external profile smoke test boots disposable fixed and dynamic clones with 1024 MiB profiles. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the fixed disk marker. The dynamic disk first reads that marker in clone-write.log and retains a different value in clone-restart.log. The 128 MiB guest occupied 130 MiB fixed and 7 MiB dynamic in clone-media.log. The same test imports Lab from the fixed disk, installs on a fresh target and verifies a persistent marker on two disk-only boots. See import-install.log, import-write.log, import-restart.log and import-media.log. The production manager has no VirtualBox dependency. The recovery drill also creates, saves and checks installation and recovery presets in separate CLI processes. See preset.log for the actual target ID, VDI UUID and RAM used. If the host cannot spare the default 4096 MiB plus headroom, run python tools/rescue_smoke.py --ram-mib 2048 for the smaller test profile. The removal drill also supports --ram-mib 1024 for a smaller test guest. Check preset.log for the tested value.
 
 ### Managed disk inventory and removal
 
@@ -277,7 +306,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, four profile, two live, fifteen installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `3f68ffbe5bafe3693c83b50aabc2be253f51e5295802f58dbda38ef6ca8ad970`. The recovery ISO SHA-256 is `c0ff5bf2eb463d799a6b5f22150af5818a4a02b1290eea0a28542640594fa2e5`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, fifteen installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

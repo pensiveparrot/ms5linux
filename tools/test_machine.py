@@ -65,6 +65,86 @@ class Profiles(unittest.TestCase):
     def call(self, *args):
         return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
 
+    def guest(self, record):
+        from build import ESP, LENGTH, snapshot_v2
+        from rescue import layout
+        disk = layout(128)
+        disk.put(ESP + LENGTH, snapshot_v2([(b"Lab", record)]) * 2)
+        path = self.base/"guest.vdi"
+        disk.write(path)
+        return path
+
+    def test_guest_blank_disks(self):
+        for mode in ("fixed", "dynamic"):
+            source = self.guest(f"MS5VM001 3 1024 {mode} 4".encode())
+            before = source.read_bytes()
+            args = ("import-profile", source, "Lab")
+            review = self.call(*args)
+            self.assertFalse(review["saved"])
+            self.assertFalse(Path(review["machine"]["disk"]["path"]).exists())
+            self.assertFalse(self.call("list"))
+            profile = self.call(*args, "--confirm", review["confirmation"])
+            self.assertEqual((profile["cpus"], profile["ram_mib"]), (3, 1024))
+            self.assertEqual(profile["disk"]["format"], mode)
+            self.assertEqual(profile["disk"]["capacity_bytes"], 4*vdi.BLOCK)
+            self.assertFalse(profile["devices"]["network"])
+            self.assertIsNone(profile["iso"])
+            with self.assertRaisesRegex(ValueError, "already registered"):
+                self.call(*args)
+            self.call("unregister", "Lab")
+            self.assertEqual(source.read_bytes(), before)
+
+    def test_guest_install_review(self):
+        source = self.guest(b"MS5VM001 2 1024 install 65536")
+        args = ("import-profile", source, "Lab")
+        review = self.call(*args)
+        self.assertEqual(review["machine"]["boot_order"], ["iso", "disk"])
+        self.assertEqual(review["machine"]["iso"],
+                         self.call("create", "Lab", "--install-ms5", "--review")["machine"]["iso"])
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.call(*args, "--confirm", "wrong")
+        self.guest(b"MS5VM001 2 1024 fixed 4")
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.call(*args, "--confirm", review["confirmation"])
+        self.assertFalse(self.call("list"))
+        self.assertFalse(self.call("disks"))
+
+    def test_guest_review_tracks_snapshot_generation_and_deletion(self):
+        from build import ESP, LENGTH, snapshot_v2
+        from struct import pack_into
+        from zlib import crc32
+
+        record = b"MS5VM001 1 512 dynamic 4"
+        source = self.guest(record)
+        args = ("import-profile", source, "Lab")
+        token = self.call(*args)["confirmation"]
+        # Advance one copy without changing the plan or the VDI identity.
+        newer = bytearray(snapshot_v2([(b"Lab", record)]))
+        pack_into("<I", newer, 8, 1)
+        pack_into("<I", newer, 508, crc32(newer[:508] + newer[512:]))
+        vdi.write_sector(source, ESP + LENGTH, bytes(newer[:512]))
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.call(*args, "--confirm", token)
+        self.assertEqual(self.call(*args)["source"]["generation"], 1)
+        # A deleted plan must not be resurrected from the older valid copy.
+        newer[512:1024] = bytes(512)
+        pack_into("<I", newer, 508, crc32(newer[:508] + newer[512:]))
+        vdi.write_sector(source, ESP + LENGTH + 1, bytes(512))
+        vdi.write_sector(source, ESP + LENGTH, bytes(newer[:512]))
+        with self.assertRaisesRegex(ValueError, "absent"):
+            self.call(*args)
+
+    def test_guest_rejects_invalid_records_and_unavailable_resources(self):
+        for data in ("02 512 fixed 4", "1 512 install 4", "2 512 fixed 262145",
+                     "2 512 dynamic 2 --iso x", "1 512 ../iso 4", "5 512 fixed 4",
+                     "1 32768 dynamic 4", "1 511 fixed 4", "1 512 fixed 0"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.call("import-profile", self.guest(b"MS5VM001 "+data.encode()), "Lab")
+        source = self.guest(b"MS5VM001 2 512 dynamic 4")
+        with vdi.locked(source), self.assertRaises((OSError, ValueError)):
+            self.call("import-profile", source, "Lab")
+        self.assertFalse(self.call("disks"))
+
     def test_standalone_disks_without_vm_resources(self):
         with patch("machine.limits", side_effect=AssertionError("unexpected VM resource probe")):
             for kind, count in (("fixed", 4), ("dynamic", 0)):
