@@ -24,9 +24,9 @@ The keyboard translates F5 to the same event as serial Ctrl-G. At an empty promp
 
 ### Local file browser
 
-The shell handles navigation. Shell call 28 takes a zero-based selection and a writable 256-byte editor record. The kernel sorts references to at most 32 occupied file slots by name, displays five entries at a time and returns the file count. The first 16 bytes of the record identify the selection. The kernel clears the remaining bytes. Empty directories return zero. Opening the selection through call 24 rechecks the name before editing.
+The shell handles navigation. Shell call 28 takes a zero-based selection and a writable 256-byte editor record. The kernel sorts references to at most 32 occupied file slots by name, displays five entries at a time and returns the file count. The first 16 bytes of the record identify the selection. The shell puts a zero-padded literal query in the remaining bytes. The kernel validates up to 106 printable UTF-8 bytes and keeps the query intact across page changes. An empty query selects all files. Otherwise the same case-sensitive substring check as `find` selects matches in either the name or text. Empty results return zero. Opening the selection through call 24 rechecks the name before editing.
 
-The preview shows up to 68 UTF-8 bytes, ending on a scalar boundary. Browsing invalidates pending filesystem confirmations and preserves the snapshot, file order and previous versions.
+The preview shows up to 68 UTF-8 bytes, ending on a scalar boundary. If the first content match extends beyond this window, the preview starts at the match. Ellipses indicate omitted text. Browsing invalidates pending filesystem confirmations and preserves the snapshot, file order and previous versions.
 
 ### Single-line file editor
 

@@ -249,7 +249,11 @@ fn shortcut(typed: &[u8]) -> &[u8] {
     }
 }
 
-fn browse(document: &mut [u8; 256]) -> Option<(usize, usize)> {
+fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
+    document[16..].fill(0);
+    for (out, byte) in document[16..].iter_mut().zip(query) {
+        *out = *byte;
+    }
     let ptr = document.as_mut_ptr() as usize;
     let mut index = 0usize;
     loop {
@@ -606,7 +610,10 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
-            b"files" => pending = browse(&mut document),
+            b"files" => pending = browse(&mut document, b""),
+            [b'f', b'i', b'l', b'e', b's', b' ', query @ ..] => {
+                pending = browse(&mut document, query);
+            }
             [b'e', b'd', b'i', b't', b' ', name @ ..]
             | [b'n', b'e', b'w', b' ', name @ ..] if name.len() <= 16 => {
                 document[..16].fill(0);
@@ -621,13 +628,13 @@ pub extern "win64" fn shell() -> ! {
             }
             b"help" => {
                 for chunk in concat!(
-                    "menu F5/Ctrl-G   files F6/Ctrl-L\r\n",
+                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L\r\n",
                     "Arrows Home End Del Ctrl-U clear\r\n",
                     "Tab complete. Up/Down history\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
-                    "ls, previous, cat or sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head or tail [-n COUNT]\r\n",
-                    "Filters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], final wc -l|-w|-c|-m\r\n",
+                    "ls|previous|cat|sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\n",
+                    "grep [-v|-x|--] TEXT, cut, wc -l|-w|-c|-m\r\n",
                     "sed s/old/new/[g]\r\n",
                     "xargs cat|sort|du (32 names)\r\n",
                     "Fields: awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",

@@ -8,6 +8,8 @@ Run `python tools/live_smoke.py` to check the startup menu, Tab completion of `m
 
 For the local browser, create `write zebra last` and `write apple first` in an empty live VM. Press F6. Verify that `apple` appears first, press Down to preview `zebra`, then Enter to edit it. Save a change and check `previous zebra` returns `last`. Reopen the browser and press Esc to return to the prompt.
 
+With `apple` still containing `first`, run `files first`. Only `apple` should appear. Press Esc, then run `files FIRST` and expect no matches. F6 should restore both entries.
+
 Run `new note`, enter `first` and save. Check that `new note` now refuses the existing name, then run `edit note`. Append ` version` and press Enter. Reopen it and press Esc after typing extra text. Check `cat note` returns `first version` and `previous note` returns `first`. On a disposable writable VDI repeat both reads after shutdown and a cold boot.
 
 Run `python tools/test_deploy.py` to check the portable DVD reference, EFI boot selection, image validation and preservation of existing settings. [Package the live build](BOOT.md#package-a-live-playtest) and compare the packaged ISO hash with `SHA256SUMS` and the build manifest. Copy the complete folder to a second path containing spaces before first registration. Open that copy in VirtualBox. Confirm SATA port 1 points to the copied ISO. Require no hard disk, network adapter or serial port.

@@ -38,6 +38,26 @@ struct File {
     text: [u8; TEXT_BYTES],
 }
 
+impl File {
+    fn matches(&self, query: &[u8]) -> bool {
+        query.is_empty() || [unpack(&self.name), unpack(&self.text)]
+            .iter()
+            .any(|field| field.windows(query.len()).any(|w| w == query))
+    }
+}
+
+// Limit output without splitting a UTF-8 scalar.
+fn excerpt(text: &[u8], limit: usize) {
+    let mut end = text.len().min(limit);
+    while text.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+        end = end.saturating_sub(1);
+    }
+    print(text.get(..end).unwrap_or_default());
+    if end < text.len() {
+        print(b"...");
+    }
+}
+
 fn unpack(field: &[u8]) -> &[u8] {
     field.split(|&b| b == 0).next().unwrap_or_default()
 }
@@ -576,12 +596,8 @@ impl Root {
         }
         let mut any = false;
         for file in &self.current.files {
-            let name = unpack(&file.name);
-            if [name, unpack(&file.text)]
-                .iter()
-                .any(|field| field.windows(query.len()).any(|w| w == query))
-            {
-                print(name);
+            if file.matches(query) {
+                print(unpack(&file.name));
                 print(b"\r\n");
                 any = true;
             }
@@ -748,9 +764,14 @@ impl Root {
     // Sort references only. Browsing must never reorder the snapshot on disk.
     pub fn browse(&mut self, record: &mut [u8; 256], selected: usize) -> usize {
         self.review = None;
+        let (key, body) = record.split_at_mut(16);
+        let query = unpack(body);
+        if query.len() > 106 || !crate::text::valid(query) {
+            return usize::MAX;
+        }
         let mut entries = [None; 32];
         let mut count = 0usize;
-        for file in self.current.files.iter().filter(|f| f.name[0] != 0) {
+        for file in self.current.files.iter().filter(|f| f.name[0] != 0 && f.matches(query)) {
             let mut next = file;
             for slot in &mut entries {
                 match slot {
@@ -765,19 +786,28 @@ impl Root {
             }
         }
         if count == 0 {
-            print(b"No files yet. Use new NAME to create one.\r\n");
+            print(if query.is_empty() {
+                b"No files yet. Use new NAME to create one.\r\n"
+            } else {
+                b"No matching files.\r\n"
+            });
             return 0;
         }
         let Some(Some(file)) = entries.get(selected) else {
             return usize::MAX;
         };
-        store(record, &file.name);
+        store(key, &file.name);
         crate::serial::clear();
         print(b"  LOCAL FILES     ");
         decimal(selected.saturating_add(1) as u32);
         print(b" / ");
         decimal(count as u32);
-        print(b"\r\n\r\n");
+        print(b"\r\n");
+        if !query.is_empty() {
+            print(b"  Search: ");
+            excerpt(query, 26);
+        }
+        print(b"\r\n");
         let first = selected / 5 * 5;
         for item in entries.iter().skip(first).take(5) {
             let Some(row) = item else { break };
@@ -792,15 +822,19 @@ impl Root {
         }
         print(b"\r\n  Preview\r\n  ");
         let text = unpack(&file.text);
-        // Stay inside the large-text console and never split a UTF-8 scalar.
-        let mut end = text.len().min(68);
-        while text.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
-            end = end.saturating_sub(1);
+        let mut start = 0;
+        if !query.is_empty() {
+            if let Some(hit) = text.windows(query.len()).find(|w| *w == query) {
+                let offset = (hit.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+                if offset.saturating_add(query.len()) > 68 {
+                    start = offset;
+                }
+            }
         }
-        print(text.get(..end).unwrap_or_default());
-        if end < text.len() {
+        if start > 0 {
             print(b"...");
         }
+        excerpt(text.get(start..).unwrap_or_default(), 68);
         print(b"\r\n\r\n  Up/Down  Move    Left/Right  Page\r\n  Enter    Edit    Esc         Close\r\n");
         count
     }

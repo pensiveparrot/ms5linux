@@ -111,6 +111,8 @@ Full commands work too.
 
 After new note, type the next line at edit> and press Enter to create
 the file. After cat note, press F6 or type files to browse local files.
+Try files Hello to filter names and contents by exact text. Search is
+case-sensitive. Use F6 again at the prompt to see all files.
 Up and Down select a file. Left and Right move five entries. Home and
 End jump to the first and last file. Enter opens the selection for
 editing. Esc closes the browser. Use arrows, Backspace and Delete to edit.
