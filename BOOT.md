@@ -209,7 +209,25 @@ The registry and command history can contain plaintext values. Use no secrets. T
 
 ### One-time boot selection
 
-To use an installer ISO once, start with a stopped profile that already has both media attached. The following commands keep the disk first in the saved boot order. The last command consumes the override and prints the plan for an external launcher. It does not start the machine.
+Use `--boot-first` to set the saved order and `--boot-next` to select a medium for one handoff. You can set both when creating a profile or importing a guest plan. For example, review and create an installer profile that prefers the disk after its first handoff.
+
+~~~powershell
+python tools/machine.py create Work --install-ms5 --boot-first disk --boot-next iso --review
+python tools/machine.py create Work --install-ms5 --boot-first disk --boot-next iso
+python tools/machine.py check Work
+python tools/machine.py consume-boot Work
+~~~
+
+For an installer plan saved as Lab, repeat both options at confirmation. Replace TOKEN with the value from the first command.
+
+~~~powershell
+python tools/machine.py import-profile build/working.vdi Lab --boot-first disk --boot-next iso
+python tools/machine.py import-profile build/working.vdi Lab --boot-first disk --boot-next iso --confirm TOKEN
+~~~
+
+Check `next_medium` and `effective_boot_order` in the review. The import token covers the one-time choice even when it matches the saved priority. A new disk receives its UUID during publication, so its one-time binding appears in the saved profile. The installer and recovery presets require ISO priority for the first handoff.
+
+For an existing stopped profile with both media attached, use `configure`. The `consume-boot` command prints the plan for an external launcher without starting the machine.
 
 ~~~powershell
 python tools/machine.py configure Lab --boot-first disk --boot-next iso --review
@@ -219,7 +237,7 @@ python tools/machine.py consume-boot Lab
 python tools/machine.py check Lab
 ~~~
 
-Read `effective_boot_order` for this handoff and `machine.boot_order` for the persistent order. The first check and the handoff return ISO first. The second check returns disk first. Use `--boot-next disk` to prefer the disk once or `--boot-next clear` to cancel. A review and repeated checks preserve the pending choice.
+Read `effective_boot_order` for this handoff and `machine.boot_order` for the persistent order. The first check and the handoff return ISO first. The second check returns disk first. Use `--boot-next disk` to prefer the disk once or `configure Lab --boot-next clear` to cancel. A review and repeated checks preserve the pending choice.
 
 The optional `boot_next` field belongs to one registry profile. It records the medium, path and VDI UUID or ISO SHA-256. Detaching or replacing that attachment clears the choice. Failed media checks, resource checks or registry writes leave it pending. The manager commits consumption under the registry lock before returning the plan. If the caller exits after commit or launch fails, set the override again. The launcher still needs to secure the media and apply the plan. This host prototype does not edit VirtualBox NVRAM or provide guest firmware variable services.
 

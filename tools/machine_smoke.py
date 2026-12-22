@@ -246,21 +246,23 @@ def run():
                                              initial_bytes=3*vdi.BLOCK, maximum_bytes=65538*vdi.BLOCK,
                                              initial_shortfall_bytes=0)):
             raise RuntimeError("host catalog disagrees with persistent guest plans")
-        request = ("import-profile", fixed["path"], plan["name"])
+        request = ("import-profile", fixed["path"], plan["name"], "--boot-first", "disk", "--boot-next", "iso")
         review = manager(*request)
         if (review["saved"] or manager("list") or len(manager("disks")) != 2
+                or review["effective_boot_order"] != ["iso", "disk"]
+                or review["machine"]["boot_order"] != ["disk", "iso"]
                 or review["source"]["generation"] != catalog["generation"]
                 or review["machine"]["disk"]["file_bytes"] != plan["initial_bytes"]):
             raise RuntimeError("import review changed the registry")
         print("PASS guest plan discovery and import preview")
         imported = manager(*request, "--confirm", review["confirmation"])
         profile = manager("check", imported["id"])["machine"]
-        if (profile != imported or profile["boot_order"] != ["iso", "disk"]
+        if (profile != imported or profile["boot_order"] != ["disk", "iso"]
+                or profile["boot_next"]["identity"] != profile["iso"]["sha256"]
                 or profile["ram_mib"] != 1024 or profile["cpus"] != 2
                 or profile["disk"]["file_bytes"] != 3 * vdi.BLOCK
                 or profile["disk"]["capacity_bytes"] != 64 << 30):
             raise RuntimeError("imported settings changed")
-        manager("configure", "Lab", "--boot-first", "disk", "--boot-next", "iso")
         preview = manager("check", "Lab")
         plan = manager("consume-boot", "Lab")
         profile = plan["machine"]

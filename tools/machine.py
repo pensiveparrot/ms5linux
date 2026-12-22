@@ -70,6 +70,12 @@ def optical(path):
     return dict(path=str(path.absolute()), sha256=digest, read_only=True)
 
 
+def boot_order(order, first):
+    if first and first not in order:
+        raise ValueError("attach the selected boot medium first")
+    return sorted(order, key=lambda medium: medium != first)
+
+
 def boot_binding(item, medium):
     if medium not in ("iso", "disk") or not item[medium]:
         raise ValueError("attach the one-time boot medium first")
@@ -336,7 +342,7 @@ def find(machines, selector):
 
 def preset_disk(args, item, stack, inventory):
     """Plan under the registry lock. Keep source handles open through staged publication."""
-    if args.iso or args.boot_first == "disk":
+    if args.iso or (args.boot_next or args.boot_first) == "disk":
         raise ValueError("the ms5linux preset selects its own ISO and boots it first")
     kind = "recovery" if args.recover_from else "installer"
     item["iso"] = optical(OUT/f"ms5linux-{kind}-x86_64.iso")
@@ -454,9 +460,10 @@ def guest_profile(args, report, files):
     host_name = args.name if args.host_name is None else args.host_name
     create = parser().parse_args(["create", "--", host_name])
     create.cpus, create.ram_mib = cpu, ram
-    if mode == b"install" and (args.iso or args.boot_first == "disk"):
+    if mode == b"install" and (args.iso or (args.boot_next or args.boot_first) == "disk"):
         raise ValueError("installer plans select the built installer ISO and boot it first")
     create.iso, create.boot_first = args.iso, args.boot_first
+    create.boot_next = args.boot_next
     if args.disk_id is not None:
         if mode == b"install":
             raise ValueError("installer plans require a fresh target")
@@ -530,13 +537,10 @@ def run(args):
                 if not item["boot_order"]:
                     raise ValueError("attach a disk or ISO before checking this profile")
                 verify_media(item, stack, inventory=inventory)
-                order = item["boot_order"].copy()
-                if "boot_next" in item:
-                    first = item["boot_next"]["medium"]
-                    order.sort(key=lambda medium: medium != first)
-                    if action == "consume-boot":
-                        del item["boot_next"]
-                        save(root, doc)
+                order = boot_order(item["boot_order"], item.get("boot_next", {}).get("medium"))
+                if action == "consume-boot" and "boot_next" in item:
+                    del item["boot_next"]
+                    save(root, doc)
                 return dict(machine=item, effective_boot_order=order, execution_available=False)
 
         if args.cpus is not None:
@@ -585,11 +589,8 @@ def run(args):
                 allocated, builder, source_report = preset_disk(args, item, stack, inventory)
             item["disk"] = plan_disk(root, item["id"], size, fixed, allocated)
         order = [k for k in ("iso", "disk") if item[k]]
-        first = args.boot_first or next(iter(item["boot_order"]), None)
-        if args.boot_first and first not in order:
-            raise ValueError("attach the selected boot medium first")
-        if first in order:
-            order.sort(key=lambda k: k != first)
+        first = args.boot_first or next((k for k in item["boot_order"] if k in order), None)
+        order = boot_order(order, first)
         item["boot_order"] = order
         if action == "configure":
             if args.boot_next == "clear":
@@ -600,21 +601,27 @@ def run(args):
                 medium = item["boot_next"]["medium"]
                 if not item[medium] or boot_binding(item, medium) != item["boot_next"]:
                     del item["boot_next"]
+        next_medium = args.boot_next if creating else item.get("boot_next", {}).get("medium")
+        effective = boot_order(order, next_medium)
         if incoming is not None:
-            binding = json.dumps([str(root), incoming, item["name"], reuse, item["iso"], order, DEVICES],
+            binding = json.dumps([str(root), incoming, item["name"], reuse, item["iso"], order, next_medium, DEVICES],
                                  sort_keys=True)
             token = sha256(binding.encode()).hexdigest()
             if confirmation is None:
-                return dict(saved=False, machine=item, source=incoming, reuse=reuse, confirmation=token)
+                return dict(saved=False, machine=item, source=incoming, reuse=reuse, confirmation=token,
+                            next_medium=next_medium, effective_boot_order=effective)
             if confirmation != token:
                 raise ValueError("profile or media changed, review the import again")
         if args.review:
-            review = dict(saved=False, machine=item)
+            review = dict(saved=False, machine=item, next_medium=next_medium, effective_boot_order=effective)
             if source_report is not None:
                 review["clone_source"] = source_report
             return review
         if new_disk:
             publish_disk(root, doc, item["disk"], builder)
+        # A newly published VDI only now has its permanent UUID.
+        if creating and next_medium:
+            item["boot_next"] = boot_binding(item, next_medium)
         machines[item["id"]] = item
         try:
             save(root, doc)
@@ -646,6 +653,7 @@ def parser():
     incoming.add_argument("--disk-id", help="reuse a matching detached fixed or dynamic VDI by UUID")
     incoming.add_argument("--iso", type=Path, help="attach a host-selected read-only ISO to a fixed or dynamic plan")
     incoming.add_argument("--boot-first", choices=("disk", "iso"), help="prefer this attached medium")
+    incoming.add_argument("--boot-next", choices=("disk", "iso"), help="prefer this medium for one handoff")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
     space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")
@@ -692,6 +700,7 @@ def parser():
         optical = sub.add_mutually_exclusive_group()
         optical.add_argument("--iso", type=Path, help="attach read-only ISO 9660 media")
         if action == "create":
+            sub.add_argument("--boot-next", choices=("disk", "iso"), help="prefer this medium for one handoff")
             disk.add_argument("--install-ms5", action="store_true",
                               help="prepare a 64 GiB target and attach the built installer ISO")
             disk.add_argument("--resume-from", nargs=2, metavar=("VDI", "TARGET_ID"),

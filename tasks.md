@@ -94,6 +94,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Select a host ISO and boot priority when importing a fixed or dynamic plan. Reject stale media and boot order confirmations. Boot the live ISO externally and compare both disks and the ISO after shutdown.
 - [x] Import a guest plan under a chosen host name and attach a matching detached disk by UUID. Bind confirmation to disk contents and verify the original marker after cold boot.
 - [x] Preview and update an existing guest VM plan in place. Test invalid records, full file tables, restart persistence and installation from the edited plan.
+- [x] Save persistent and one-time boot choices together on creation and guest plan import. Bind new disk UUIDs after publication, check changed confirmations and exercise an ISO-first installer handoff with persistent disk priority.
 - [x] Persist a one-time boot medium per stopped host profile. Verify attachment identity, isolate choices across VMs and test interrupted consumption and an external installer boot.
 - [x] Store bounded firmware test variables per stopped profile on the host. Check namespace isolation, clone independence and interrupted updates.
 - [ ] Integrate the registry and creation wizard into the guest desktop, isolate firmware variables per VM and qualify host restart with a bootable installer ISO.

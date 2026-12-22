@@ -275,6 +275,58 @@ class Profiles(unittest.TestCase):
         self.assertFalse(self.call("list"))
         self.assertFalse(self.call("disks"))
 
+    def test_one_time_new_disk(self):
+        args = ("create", "Lab", "--size-mib", "3", "--iso", self.iso, "--boot-next", "disk")
+        review = self.call(*args, "--review")
+        self.assertEqual(review["next_medium"], "disk")
+        self.assertEqual(review["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(review["machine"]["boot_order"], ["iso", "disk"])
+        self.assertFalse(self.call("disks"))
+        self.assertFalse(self.call("list"))
+        item = self.call(*args)
+        self.assertEqual(item["boot_next"]["identity"], item["disk"]["uuid"])
+        self.assertEqual(item["boot_next"]["path"], item["disk"]["path"])
+        self.assertEqual(self.call("check", "Lab")["machine"], item)
+        self.assertEqual(self.call("consume-boot", "Lab")["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["iso", "disk"])
+
+    def test_one_time_guest_import(self):
+        source = self.guest(b"MS5VM001 1 512 dynamic 3")
+        disk = self.call("create-disk", "--size-mib", "3")
+        action = ("import-profile", source, "Lab", "--disk-id", disk["uuid"], "--iso", self.iso)
+        args = (*action, "--boot-next", "disk")
+        review = self.call(*args)
+        self.assertEqual(review["effective_boot_order"], ["disk", "iso"])
+        for changed in (action, (*action, "--boot-next", "iso"), (*args, "--boot-first", "disk")):
+            with self.assertRaisesRegex(ValueError, "review"):
+                self.call(*changed, "--confirm", review["confirmation"])
+        self.assertFalse(self.call("list"))
+        saved = self.call(*args, "--confirm", review["confirmation"])
+        self.assertEqual(saved["boot_next"]["identity"], disk["uuid"])
+        self.assertEqual(self.call("consume-boot", "Lab")["effective_boot_order"], ["disk", "iso"])
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["iso", "disk"])
+
+    def test_one_time_installer_creation(self):
+        args = ("create", "Lab", "--install-ms5", "--boot-first", "disk", "--boot-next", "iso")
+        review = self.call(*args, "--review")
+        self.assertEqual(review["effective_boot_order"], ["iso", "disk"])
+        self.assertEqual(review["machine"]["boot_order"], ["disk", "iso"])
+        self.assertFalse(self.call("disks"))
+        item = self.call(*args)
+        self.assertEqual(item["boot_next"]["identity"], item["iso"]["sha256"])
+        self.assertEqual(self.call("consume-boot", "Lab")["effective_boot_order"], ["iso", "disk"])
+        self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["disk", "iso"])
+
+    def test_one_time_reject_missing_or_conflicting_media(self):
+        source = self.guest(b"MS5VM001 1 512 install 65536")
+        for args in (("create", "Lab", "--boot-next", "iso"),
+                     ("create", "Lab", "--install-ms5", "--boot-next", "disk"),
+                     ("import-profile", source, "Lab", "--boot-next", "disk")):
+            with self.assertRaises(ValueError):
+                self.call(*args)
+        self.assertFalse(self.call("list"))
+        self.assertFalse(self.call("disks"))
+
     def test_guest_install_review(self):
         source = self.guest(b"MS5VM001 2 1024 install 65536")
         args = ("import-profile", source, "Lab")
