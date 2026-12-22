@@ -119,7 +119,7 @@ def exercise(conn, log, phase, token, vm):
         if time.monotonic() >= tick_deadline:
             raise RuntimeError("timer failed to advance across input")
     conn.sendall(b"probe\r")
-    receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
+    receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok")
     conn.sendall(b"apps\r")
     receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\n")
     if phase == "bad-app":
@@ -127,10 +127,16 @@ def exercise(conn, log, phase, token, vm):
             conn.sendall(b"calc 6 * 7\r")
             receive(b"ms5> ", b"error: program unavailable")
         conn.sendall(b"probe\r")
-        receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
+        receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok")
     else:
         conn.sendall(b"calc 6 * 7\r")
         receive(b"ms5> ", b"\r\n42\r\n")
+    if phase in ("write", "bad-app"):
+        conn.sendall(b"pair wc absent | calc 7 * 6\r" if phase == "bad-app"
+                     else b"pair calc 7 * 6 | unknown\r")
+        reply = receive(b"ms5> ", b"error: program unavailable")
+        if b"error: absent" in reply or b"\r\n42\r\n" in reply:
+            raise RuntimeError("partially loaded batch ran")
     marker = (b"cat marker", b"\r\n" + token + b"\r\n")
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
@@ -152,8 +158,12 @@ def exercise(conn, log, phase, token, vm):
             (b"write marker " + token, b"flushed"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
             marker,
-            (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13"),
+            (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok"),
             (b"write note old text", b"flushed"),
+            (b"pair | wc note", b"error: program unavailable"),
+            (b"pair wc note |", b"error: program unavailable"),
+            (b"pair calc 2 + 2", b"error: program unavailable"),
+            (b"pair wc note | wc note | wc note", b"error: program unavailable"),
             (b"run missing", b"error: program unavailable"),
             (b"run calc 8 / 2", b"\r\n4\r\n"),
             (b"wc missing", b"error: absent"),
@@ -198,6 +208,12 @@ def exercise(conn, log, phase, token, vm):
     for line, result in cases[phase]:
         conn.sendall(line + b"\r")
         receive(b"ms5> ", result)
+        if line == b"write note old text":
+            for _ in range(3):
+                conn.sendall(b"pair calc 6 * 7 | wc note\r")
+                reply = receive(b"ms5> ", b"\r\n42\r\n")
+                if b"\r\n2 words, 8 bytes\r\n" not in reply or b"error:" in reply:
+                    raise RuntimeError(repr(reply))
     if phase == "write":
         vbox("controlvm", vm, "screenshotpng", OUT/"scroll.png")
     conn.sendall(b"halt\r")

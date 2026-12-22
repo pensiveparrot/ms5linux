@@ -1,4 +1,4 @@
-//! One child address space at a time. Allocation and release are serialized
+//! One private address space per child. Allocation and release are serialized
 //! by the interrupt gates on the boot CPU. Never release the active CR3.
 use crate::{
     fs::Root,
@@ -7,15 +7,17 @@ use crate::{
 use core::ptr::{addr_of_mut, copy_nonoverlapping, write_bytes};
 
 const NX: usize = 1 << 63;
-static mut FREE: Option<[usize; 7]> = None;
+pub const SLOTS: usize = 4;
+static mut FREE: [Option<[usize; 7]>; SLOTS] = [None; SLOTS];
 static mut SUPERVISOR: *const u64 = core::ptr::null();
 
-pub unsafe fn reserve(pages: [usize; 7], pdpt: *const u64) {
-    FREE = Some(pages);
+pub unsafe fn reserve(pages: [[usize; 7]; SLOTS], pdpt: *const u64) {
+    FREE = pages.map(Some);
     SUPERVISOR = pdpt;
 }
 
 pub struct Space {
+    index: usize,
     pages: [usize; 7],
     pub entry: usize,
 }
@@ -26,12 +28,17 @@ impl Space {
     }
 
     // An early return drops the unpublished space and clears partial reads.
-    pub unsafe fn load(program: Option<(&mut Root, usize)>, args: &[u8]) -> Option<Self> {
+    pub unsafe fn load(
+        index: usize,
+        program: Option<(&mut Root, usize)>,
+        args: &[u8],
+    ) -> Option<Self> {
         if args.len() > 112 {
             return None;
         }
         let mut space = Self {
-            pages: (*addr_of_mut!(FREE)).take()?,
+            index,
+            pages: (*addr_of_mut!(FREE)).get_mut(index)?.take()?,
             entry: 0,
         };
         let [root, pdpt, pd, pt, code, constants, stack] = space.pages;
@@ -73,7 +80,10 @@ impl Drop for Space {
             for &address in &self.pages {
                 write_bytes(address as *mut u8, 0, 4096);
             }
-            FREE = Some(self.pages);
+            let Some(slot) = (*addr_of_mut!(FREE)).get_mut(self.index) else {
+                crate::halt();
+            };
+            *slot = Some(self.pages);
         }
     }
 }

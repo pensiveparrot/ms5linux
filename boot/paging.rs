@@ -1,5 +1,5 @@
 //! Bootstrap address space for the 4 GiB VirtualBox profile.
-//! Only the boot CPU runs. Consumed conventional frames are never recycled.
+//! Only the boot CPU runs. Child frames are recycled within their reserved pool.
 use core::{
     arch::{asm, x86_64::__cpuid},
     ptr::{addr_of_mut, read_unaligned},
@@ -134,8 +134,8 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
     // Reserve a bounded pool now. Only a live child owns these frames.
-    let mut pages = [0usize; 7];
-    for addr in &mut pages {
+    let mut pages = [[0usize; 7]; crate::process::SLOTS];
+    for addr in pages.iter_mut().flatten() {
         *addr = frames.table()?.as_mut_ptr() as usize;
     }
     crate::process::reserve(pages, pdpt.as_ptr());

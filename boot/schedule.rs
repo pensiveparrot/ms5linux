@@ -1,6 +1,6 @@
-//! Two fixed ring-3 slots on one CPU. Only timer ticks in user mode switch
+//! Round-robin ring-3 slots on one CPU. Only timer ticks in user mode switch
 //! contexts. All scheduler state changes run with maskable interrupts off.
-use crate::process::Space;
+use crate::process::{Space, SLOTS};
 use crate::task::{BASE, IMAGE};
 use core::{
     arch::{asm, global_asm},
@@ -30,16 +30,36 @@ const EMPTY: Context = Context {
 };
 
 static mut SHELL: Context = EMPTY;
-static mut CHILD: Context = EMPTY;
+struct Child {
+    context: Context,
+    space: Option<Space>,
+    mode: usize,
+    preempted: bool,
+    exit: usize,
+    result: usize,
+    output: [u8; 512],
+    used: usize,
+}
+
+impl Child {
+    const EMPTY_SLOT: Self = Self {
+        context: EMPTY,
+        space: None,
+        mode: 0,
+        preempted: false,
+        exit: 0,
+        result: 0,
+        output: [0; 512],
+        used: 0,
+    };
+}
+
+static mut CHILDREN: [Child; SLOTS] = [const { Child::EMPTY_SLOT }; SLOTS];
+// Zero denotes the permanently runnable shell. Children use 1..=SLOTS.
+static mut CURRENT: usize = 0;
 static mut SHELL_ROOT: usize = 0;
-static mut SPACE: Option<Space> = None;
 static mut SHELL_STACK: usize = 0;
 static mut RESTARTING: bool = false;
-static mut IN_CHILD: bool = false;
-static mut MODE: usize = 0;
-static mut PREEMPTED: bool = false;
-static mut RESULT: usize = 0;
-static mut EXIT: usize = 0;
 
 pub unsafe fn configure(shell: usize, shell_stack: usize) {
     SHELL_ROOT = shell;
@@ -62,73 +82,157 @@ unsafe fn initialize(frame: *mut Context, entry: usize) {
 }
 
 pub unsafe fn running() -> bool {
-    MODE != 0
+    (*addr_of_mut!(CHILDREN)).iter().any(|c| c.space.is_some())
 }
 pub unsafe fn child() -> bool {
-    IN_CHILD
+    CURRENT != 0
 }
 
 pub unsafe fn application() -> bool {
-    IN_CHILD && MODE == 5
+    child() && CURRENT <= SLOTS && CHILDREN[CURRENT - 1].mode == 5
 }
 
-pub unsafe fn spawn(
+// Keep each application's fragmented writes together until it exits.
+pub unsafe fn print(data: &[u8]) -> usize {
+    if !application() {
+        return usize::MAX;
+    }
+    let Some(c) = (*addr_of_mut!(CHILDREN)).get_mut(CURRENT.wrapping_sub(1)) else {
+        return usize::MAX;
+    };
+    let end = c.used.saturating_add(data.len());
+    let Some(dest) = c.output.get_mut(c.used..end) else {
+        c.exit = 255;
+        return usize::MAX;
+    };
+    copy_nonoverlapping(data.as_ptr(), dest.as_mut_ptr(), data.len());
+    c.used = end;
+    data.len()
+}
+
+// The shell submits a complete batch while interrupts are masked. A failed
+// load releases every unpublished space before the next timer can select it.
+unsafe fn reset_children() {
+    for c in &mut *addr_of_mut!(CHILDREN) {
+        *c = Child::EMPTY_SLOT;
+    }
+}
+
+unsafe fn load(
+    index: usize,
     mode: usize,
     program: Option<(&mut crate::fs::Root, usize)>,
     args: &[u8],
-) -> usize {
-    if IN_CHILD || MODE != 0 {
+) -> bool {
+    if index >= SLOTS {
+        reset_children();
+        return false;
+    }
+    let Some(space) = Space::load(index, program, args) else {
+        reset_children();
+        return false;
+    };
+    let c = &mut CHILDREN[index];
+    initialize(&mut c.context, space.entry);
+    c.mode = mode;
+    c.space = Some(space);
+    true
+}
+
+pub unsafe fn launch(root: &mut crate::fs::Root, op: usize, data: &[u8]) -> usize {
+    if child() || running() {
         return usize::MAX;
     }
-    let Some(space) = Space::load(program, args) else {
-        return usize::MAX;
+    let mut commands = data.split(|&b| b == b'|');
+    let pair = if op == 15 {
+        let first = commands.next().unwrap_or_default();
+        let Some(second) = commands.next() else {
+            return usize::MAX;
+        };
+        if commands.next().is_some() {
+            return usize::MAX;
+        }
+        [first.trim_ascii(), second.trim_ascii()]
+    } else {
+        [data, &[]]
     };
-    initialize(addr_of_mut!(CHILD), space.entry);
-    SPACE = Some(space);
-    PREEMPTED = false;
-    RESULT = 0;
-    EXIT = 0;
-    MODE = mode;
+    reset_children();
+    for (index, command) in pair.iter().take(if op == 15 { 2 } else { 1 }).enumerate() {
+        let (name, args) = if op == 9 {
+            (&b"calc"[..], data)
+        } else {
+            let mut fields = command.splitn(2, |&c| c == b' ');
+            (
+                fields.next().unwrap_or_default(),
+                fields.next().unwrap_or_default(),
+            )
+        };
+        let Some(slot) = crate::disk::lookup(name) else {
+            reset_children();
+            return usize::MAX;
+        };
+        if !load(index, 5, Some((root, slot)), args) {
+            return usize::MAX;
+        }
+    }
     0
 }
 
 pub unsafe fn operation(op: usize, arg: usize) -> usize {
-    match op {
-        5 => {
-            if IN_CHILD {
-                MODE
-            } else {
+    if child() {
+        if CURRENT > SLOTS {
+            crate::halt();
+        }
+        let c = &mut CHILDREN[CURRENT - 1];
+        return match op {
+            5 => c.mode,
+            7 => {
+                // Arm only after the worker has set its register sentinels.
+                if arg == 1 {
+                    c.preempted = false;
+                }
+                c.preempted as usize
+            }
+            8 => {
+                c.exit = if arg == 0 && c.exit == 0 { 1 } else { 255 };
                 0
             }
-        }
-        6 if !IN_CHILD && MODE == 0 && (1..=4).contains(&arg) => spawn(arg, None, &[]),
-        7 => {
-            if IN_CHILD {
-                PREEMPTED as usize
+            _ => usize::MAX,
+        };
+    }
+    match op {
+        5 => 0,
+        6 if !running() && (1..=4).contains(&arg) => {
+            reset_children();
+            if load(0, arg, None, &[]) {
+                0
             } else {
-                RESULT
+                usize::MAX
             }
         }
-        8 if IN_CHILD => {
-            EXIT = if arg == 0 { 1 } else { 255 };
+        7 if arg < SLOTS => CHILDREN[arg].result,
+        14 if !running() => {
+            reset_children();
+            for i in 0..SLOTS {
+                if !load(i, i + 1, None, &[]) {
+                    return usize::MAX;
+                }
+            }
             0
         }
         _ => usize::MAX,
     }
 }
 
-// Discard a faulted worker. If the shell faults, cancel any outstanding
-// worker and restart the shell without remounting storage.
+// A shell fault cancels its entire batch without remounting storage.
 unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
-    if fault != 0 && !IN_CHILD {
+    if fault != 0 && !child() {
         if RESTARTING {
             crate::serial::print(b"FAIL shell-restart-loop\r\n");
             crate::halt();
         }
         RESTARTING = true;
-        MODE = 0;
-        RESULT = 0;
-        SPACE = None;
+        reset_children();
         write_bytes(SHELL_STACK as *mut u8, 0, 4096);
         initialize(
             frame,
@@ -141,32 +245,50 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         });
         return;
     }
-    if MODE == 0 {
-        return;
+    let previous = CURRENT;
+    if previous > SLOTS {
+        crate::halt();
     }
-    let root = if IN_CHILD {
-        if fault != 0 || EXIT != 0 {
-            RESULT = if fault != 0 { fault } else { EXIT };
-            MODE = 0;
-        } else {
-            copy_nonoverlapping(frame, addr_of_mut!(CHILD), 1);
-            PREEMPTED = true;
+    let slots = &mut *addr_of_mut!(CHILDREN);
+    if previous == 0 {
+        if !slots.iter().any(|c| c.space.is_some()) {
+            return;
         }
-        copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
-        SHELL_ROOT
-    } else {
         copy_nonoverlapping(frame, addr_of_mut!(SHELL), 1);
-        copy_nonoverlapping(addr_of_mut!(CHILD), frame, 1);
-        let Some(space) = &*addr_of_mut!(SPACE) else {
-            crate::halt();
-        };
-        space.root()
-    };
-    IN_CHILD = !IN_CHILD;
+    } else {
+        let c = &mut slots[previous - 1];
+        if fault != 0 || c.exit != 0 {
+            c.result = if fault != 0 { fault } else { c.exit };
+            if c.result == 1 && c.used != 0 {
+                if let Some(bytes) = c.output.get(..c.used) {
+                    crate::serial::print(bytes);
+                }
+            }
+        } else {
+            copy_nonoverlapping(frame, &mut c.context, 1);
+            c.preempted = true;
+        }
+    }
+
+    // Visit higher slots, then wrap to the shell. Skip finished slots.
+    let mut root = SHELL_ROOT;
+    CURRENT = 0;
+    for i in previous..SLOTS {
+        let c = &slots[i];
+        if let Some(space) = &c.space {
+            CURRENT = i + 1;
+            root = space.root();
+            copy_nonoverlapping(&c.context, frame, 1);
+            break;
+        }
+    }
+    if CURRENT == 0 {
+        copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
+    }
     asm!("mov cr3, {}",in(reg) root,options(nostack));
-    // Release only after switching back to the permanent shell tables.
-    if MODE == 0 {
-        SPACE = None;
+    // Never release the active page tables.
+    if previous != 0 && slots[previous - 1].result != 0 {
+        slots[previous - 1].space = None;
     }
 }
 

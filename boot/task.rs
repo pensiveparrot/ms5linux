@@ -1,4 +1,4 @@
-//! Two ring-3 tasks and one boot CPU. Interrupt gates keep kernel calls serialized.
+//! Ring-3 tasks and one boot CPU. Interrupt gates keep kernel calls serialized.
 use crate::{fs::Root, serial};
 use core::{
     arch::{asm, global_asm},
@@ -52,7 +52,7 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
-    if (5..=8).contains(&op) {
+    if (5..=8).contains(&op) || op == 14 {
         return crate::schedule::operation(op, ptr);
     }
     if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::application()) {
@@ -93,7 +93,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             }
             0
         }
-        1 | 2 | 9 | 10 => {
+        1 | 2 | 9 | 10 | 15 => {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
@@ -107,23 +107,14 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // This task cannot change mappings or execute during this call.
             let data = core::slice::from_raw_parts(ptr as *const u8, len);
             if op == 1 {
+                if crate::schedule::child() {
+                    return crate::schedule::print(data);
+                }
                 serial::print(data);
             } else if data.iter().all(|c| (32..=126).contains(c)) {
                 if let Some(root) = &mut *addr_of_mut!(ROOT) {
-                    if op == 9 || op == 10 {
-                        let (name, args) = if op == 9 {
-                            (&b"calc"[..], data)
-                        } else {
-                            let mut fields = data.splitn(2, |&c| c == b' ');
-                            (
-                                fields.next().unwrap_or_default(),
-                                fields.next().unwrap_or_default(),
-                            )
-                        };
-                        let Some(slot) = crate::disk::lookup(name) else {
-                            return usize::MAX;
-                        };
-                        return crate::schedule::spawn(5, Some((root, slot)), args);
+                    if matches!(op, 9 | 10 | 15) {
+                        return crate::schedule::launch(root, op, data);
                     }
                     root.command(data);
                 } else {

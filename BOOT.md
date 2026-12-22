@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs either a diagnostic worker or one of three separately compiled programs loaded from disk. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the three-entry disk catalog. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -21,7 +21,7 @@ The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmw
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `3f9297b36fd8a134a72a8764e759fcbe4e7197ef5751d7388bb53e66d13c3d00`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `4b70cf9dff0bd9fcf73eef54ae9d01f082bfd5f8079c4939a03b6fe233d9ade0`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -31,7 +31,7 @@ Two successive builds produced VDI SHA-256 `3f9297b36fd8a134a72a8764e759fcbe4e71
 - **shutdown.log** records a fresh overwrite and final flush. Before cleanup the harness requires VirtualBox to report power-off. **reboot.log** verifies the overwrite and the original marker in another VM.
 - **control.log** shows absence on an independent copy of the pristine image. It also records PS/2 editing, listing and calculation, followed by a clear-screen check.
 - **prompt.png** and **console.png** show the prompt and keyboard session. A fresh VM with COM1 disabled repeats the commands. The harness requires byte-identical **local-prompt.png** and **local.png** screenshots. The harness compares two clear-screen captures separated by a wrapped help command. **wrap.png** and **scroll.png** show line wrapping and the end of the file capacity test.
-- **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot. Both text programs launch and read a new file.
+- **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses all four slots. A paired launch with the damaged calculator in the second slot fails before the first program can print. Both text programs launch and read a new file.
 - **invalid.log** shows FAIL root-fs before the prompt after corruption of both snapshots.
 
 ## Implementation and review notes
@@ -42,7 +42,7 @@ Rust provides bounded slices and direct access to the EFI calling convention and
 
 boot/main.rs takes the UEFI memory map into a 128 KiB static buffer and retries stale keys up to three times. It exits boot services, disables maskable interrupts and passes the map and stride to boot/paging.rs. The unsigned image requires x86-64 NX support and four-level paging.
 
-The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for permanent page tables, three for the shell and seven for the reusable child pool. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
+The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 conventional frames between 1 MiB and 4 GiB for permanent page tables, three for the shell and 28 for the reusable child pool. The boot CPU identity maps the low 4 GiB with supervisor-only 4 KiB pages. Code is read-only and executable. Remaining mapped pages are writable and non-executable. Page zero and the page below the 64 KiB kernel stack are absent. This broad identity map includes reserved regions. It is specific to this VM and provides no isolation between kernel components.
 
 The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
 
@@ -61,31 +61,33 @@ tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissio
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
 - **0** polls COM1 then the keyboard. When both are empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
-- **1** prints a byte string and returns its length.
+- **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
 - **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.
-- **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only while the slot is free.
-- **7** returns the worker result to the shell. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it.
+- **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only when all children are idle.
+- **7** returns the result for the zero-based slot in RDX to the shell. Slots 0 through 3 retain results until the next batch. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it. A child passes 1 in RDX to reset that indicator.
 - **8** requests child exit on the next timer tick. RDX zero means success.
 - **9** launches the calculator with printable arguments from the shell. Zero indicates successful launch. Call 7 reports completion.
 - **10** launches a named application from the build catalog. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
 - **11** lists the catalog for the shell. Listing does not verify disk contents.
 - **12** clears the local console and sends terminal clear and home sequences to COM1. Only the shell can request this.
-- **13** requests a final disk flush and S5 power-off. Only the shell can request this. The shell waits for its single child before accepting another command. There is no multi-session shutdown protocol.
+- **13** requests a final disk flush and S5 power-off. Only the shell can request this. The shell waits for all launched children before accepting another command. There is no multi-session shutdown protocol.
+- **14** starts all four diagnostic modes as a batch. Only the idle shell can start a batch.
+- **15** loads two catalog commands separated by one vertical bar. Both programs must load successfully before either runs. The shell waits for both results.
 
-Calls 1, 2, 9 and 10 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
+Calls 1, 2, 9, 10 and 15 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
 
 ### Scheduling and fault recovery
 
-boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. With both slots active it alternates tasks, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and at most one child. The child pool has fixed capacity. Extended state such as AVX and per-task TLS is unsupported.
+boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. It visits the shell and occupied child slots in round-robin order, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and up to four children. The child pool has fixed capacity. Extended state such as AVX and per-task TLS is unsupported.
 
-Run **probe** to start four workers in sequence. Each checks that its stack starts clear, stores a distinct value at the same address used by the shell and waits for a timer preemption. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
+Run **probe** to start four workers together. Each checks that its stack starts clear and stores a distinct value at the same address used by the shell. It loads the mode number into R12 and XMM15 before waiting for timer preemption. Each worker verifies both register values and its own stack word after resuming. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
 
-Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
+Run **probe-restart** to launch a diagnostic batch and immediately trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels all outstanding workers, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
 
 ### Applications and child lifetime
 
@@ -104,11 +106,13 @@ run calc 6 * 7
 
 Expect two words and ten bytes, the line `red dragon` and the answer 42. The shell accepts direct commands and the explicit `run` form. The word counter splits on ASCII spaces. Search matches a case-sensitive literal substring and prints the entire stored line. Both programs receive a snapshot of the first named file. Missing input produces an absent-file error. Neither program can modify storage.
 
+Try `pair calc 6 * 7 | wc saved` to run two independent programs. The bar separates commands. Each receives its own arguments and file snapshot. The shell accepts the next command after both finish. The kernel buffers up to 512 bytes per application and displays each successful result together on exit. Output order depends on completion. Faults or overflow discard that application's output. The smoke test repeats a successful pair three times, rejects malformed pairs and checks that a missing or damaged second program prevents the first from running.
+
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
 The builder packs calc, wc and grep into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198740. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
 
-boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
+boot/process.rs lends each child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches to another address space before clearing all seven frames and returning them to the pool. Shell restart cancels the batch. This design bounds memory use and supports repeated launches without a general physical allocator.
 
 ### Persistent storage
 

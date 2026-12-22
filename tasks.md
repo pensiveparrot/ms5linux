@@ -21,7 +21,9 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Cut VirtualBox power before and after both MS5FS002 flushes. Check generation recovery and unrelated file contents on cold boot.
 - [x] Flush SATA on shell shutdown, request ACPI S5, verify VM power-off and read back the last overwrite on restart.
 - [ ] Test physical power loss and qualify migration from independently created previous-release disks.
-- [ ] Generalize executable loading beyond the build catalog and extend frame allocation, register isolation and fault recovery beyond the single child slot.
+- [x] Schedule four children on one CPU. Recycle private frames per slot and check stack, R12 and XMM15 preservation across preemption and independent fault handling.
+- [x] Start two catalog applications together, report separate results and cancel incomplete launches before execution.
+- [ ] Generalize executable loading beyond the build catalog, allocate frames dynamically and support extended register state and per-task TLS.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [ ] Implement verified EFI boot and device interrupts. Replace polled input and test more keyboard layouts and display modes.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
