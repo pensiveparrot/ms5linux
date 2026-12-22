@@ -4,6 +4,7 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **Specification stage.** No kernel, installer, VirtualBox disk or test results are available yet. No compatibility or safety claims have been validated.
 
+- [Limitations and remediation plan](REMEDIATIONS.md) tracks open decisions, practical fallbacks and evidence needed for each milestone.
 - [Implementation specification](SPEC.md) covers the kernel, applications, package management, installer and release plan.
 - [MS5P protocol draft](MS5P.md) defines offline communication, transport limits and interoperability tests.
 - [Verification and VirtualBox plan](TESTING.md) defines the evidence required to ship and how to test future images.
