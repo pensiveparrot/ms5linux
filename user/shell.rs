@@ -159,10 +159,11 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS ticks probe probe-restart halt\r\n")
+                print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS ticks probe probe-restart halt\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
+            b"clear" => {call(12,0,0);}
             b"apps" => {call(11,0,0);}
             [b'r',b'u',b'n',b' ',args @ ..] => launch(args),
             cmd @ ([b'c',b'a',b'l',b'c',b' ',..] | [b'w',b'c',b' ',..] | [b'g',b'r',b'e',b'p',b' ',..]) => launch(cmd),

@@ -71,6 +71,10 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // so the suspended syscall frame on IST2 remains intact.
             asm!("sti", "hlt", "cli");
         },
+        12 => {
+            serial::clear();
+            0
+        }
         11 => {
             for name in crate::disk::apps() {
                 serial::print(name);

@@ -6,6 +6,17 @@ pub extern "win64" fn start() -> ! {
         crate::traps::install();
     }
     print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
+    let keyboard = crate::keyboard::init();
+    print(if keyboard {
+        b"MS5 keyboard=ps2\r\n"
+    } else {
+        b"MS5 keyboard=unavailable\r\n"
+    });
+    if crate::console::init() {
+        print(b"MS5 framebuffer=ready\r\n");
+    } else {
+        print(b"MS5 framebuffer=unavailable\r\n");
+    }
     let Some(disk) = (unsafe { crate::disk::Disk::mount() }) else {
         print(b"FAIL root-ahci\r\n");
         crate::halt();

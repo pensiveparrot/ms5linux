@@ -16,7 +16,29 @@ def vbox(*args, check=True):
     return subprocess.run([VBOX, *args], check=check, capture_output=True, text=True)
 
 
-def exercise(conn, log, phase, token):
+def keyboard_demo(vm):
+    # Use scan codes for backspace, D and Enter after a deliberate typo.
+    vbox("controlvm", vm, "keyboardputstring", "pwz")
+    vbox("controlvm", vm, "keyboardputscancode", "0e", "8e", "20", "a0", "1c", "9c")
+    for text in ("apps", "calc 6 * 7"):
+        vbox("controlvm", vm, "keyboardputstring", text)
+        vbox("controlvm", vm, "keyboardputscancode", "1c", "9c")
+
+
+def wait_screen(vm, reference, capture):
+    expected = (OUT/reference).read_bytes()
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        result = vbox("controlvm", vm, "screenshotpng", OUT/capture, check=False)
+        if result.returncode and "screen shot: 0x0" in result.stderr:
+            continue  # firmware has not enabled the display yet
+        result.check_returncode()
+        if (OUT/capture).read_bytes() == expected:
+            return
+    raise RuntimeError(f"{capture} did not match {reference}")
+
+
+def exercise(conn, log, phase, token, vm):
     deadline = time.monotonic() + 60
 
     def receive(end, expected):
@@ -32,7 +54,8 @@ def exercise(conn, log, phase, token):
                 raise RuntimeError(repr(chunk))
             data.extend(chunk)
         if expected == b"MS5 KERNEL boot-services=off":
-            for stage in (b"MS5 trap-14 write-protection=ok",
+            for stage in (b"MS5 framebuffer=ready", b"MS5 keyboard=ps2",
+                          b"MS5 trap-14 write-protection=ok",
                           b"MS5 trap-14 guard=ok nx=ok",
                           b"MS5 paging=owned stack=guarded text=rx data=nx"):
                 if stage not in data:
@@ -48,6 +71,23 @@ def exercise(conn, log, phase, token):
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
     receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    if phase == "control":
+        vbox("controlvm", vm, "screenshotpng", OUT/"prompt.png")
+        keyboard_demo(vm)
+        # A single socket read can contain all three keyboard exchanges.
+        demo = receive(b"42\r\nms5> ", b"/ (ahci)")
+        if b"calc\r\nwc\r\ngrep" not in demo:
+            raise RuntimeError("keyboard catalog output missing")
+        vbox("controlvm", vm, "screenshotpng", OUT/"console.png")
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
+        vbox("controlvm", vm, "screenshotpng", OUT/"clear.png")
+        conn.sendall(b"help\r")
+        receive(b"ms5> ", b"probe-restart halt")
+        vbox("controlvm", vm, "screenshotpng", OUT/"wrap.png")
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
+        wait_screen(vm, "clear.png", "cleared-again.png")
     def ticks():
         conn.sendall(b"ticks\r")
         output = receive(b"ms5> ", b"ticks\r\n")
@@ -56,8 +96,11 @@ def exercise(conn, log, phase, token):
     first = ticks()
     conn.sendall(b"pwz\x08d\r")
     receive(b"ms5> ", b"/ (ahci)")
-    if ticks() <= first:
-        raise RuntimeError("timer failed to advance across input")
+    # The edit may complete within a single APIC interval.
+    tick_deadline = time.monotonic() + 2
+    while ticks() <= first:
+        if time.monotonic() >= tick_deadline:
+            raise RuntimeError("timer failed to advance across input")
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
     conn.sendall(b"apps\r")
@@ -137,6 +180,8 @@ def exercise(conn, log, phase, token):
     for line, result in cases[phase]:
         conn.sendall(line + b"\r")
         receive(b"ms5> ", result)
+    if phase == "write":
+        vbox("controlvm", vm, "screenshotpng", OUT/"scroll.png")
     conn.sendall(b"halt\r")
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
@@ -157,9 +202,17 @@ def boot(disk, phase, token):
             vbox("storagectl", vm, "--name", "SATA", "--add", "sata")
             vbox("storageattach", vm, "--storagectl", "SATA", "--port", "0",
                  "--device", "0", "--type", "hdd", "--medium", disk)
+            if phase == "local":
+                vbox("modifyvm", vm, "--uart1", "off")
             vbox("startvm", vm, "--type", "headless")
+            if phase == "local":
+                wait_screen(vm, "prompt.png", "local-prompt.png")
+                keyboard_demo(vm)
+                wait_screen(vm, "console.png", "local.png")
+                print("PASS local display and keyboard without COM1", flush=True)
+                return
             with server.accept()[0] as conn, (OUT/f"{phase}.log").open("wb") as log:
-                exercise(conn, log, phase, token)
+                exercise(conn, log, phase, token, vm)
             print("PASS", phase, flush=True)
         finally:
             vbox("controlvm", vm, "poweroff", check=False)
@@ -215,9 +268,8 @@ def migrated_boot():
 
 
 def run():
-    migrated_boot()
     token = uuid.uuid4().hex.encode()
-    for phases in [("write", "restart", "recover", "repaired"), ("control",), ("bad-app",), ("invalid",)]:
+    for phases in [("control", "local"), ("write", "restart", "recover", "repaired"), ("bad-app",), ("invalid",)]:
         disk = OUT/(uuid.uuid4().hex + ".vdi")
         # Give each byte copy a distinct VDI identity without registering the source.
         with (OUT/"ms5linux-x86_64.vdi").open("rb") as source, disk.open("xb+") as copy:
@@ -232,6 +284,7 @@ def run():
         finally:
             vbox("closemedium", "disk", disk, check=False)
             disk.unlink(missing_ok=True)
+    migrated_boot()
 
 
 if __name__ == "__main__":

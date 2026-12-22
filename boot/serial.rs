@@ -10,13 +10,34 @@ fn read(reg: u16) -> u8 {
     value
 }
 
+static mut PRESENT: bool = false;
+
 pub fn init() {
+    if read(5) == 0xff {
+        return;
+    }
+    unsafe {
+        PRESENT = true;
+    }
     for (reg, value) in [(1, 0), (3, 128), (0, 1), (1, 0), (3, 3), (2, 7), (4, 3)] {
         send(reg, value);
     }
 }
 
 pub fn print(bytes: &[u8]) {
+    crate::console::output(bytes);
+    transmit(bytes);
+}
+
+pub fn clear() {
+    crate::console::clear();
+    transmit(b"\x1b[2J\x1b[H");
+}
+
+fn transmit(bytes: &[u8]) {
+    if !unsafe { PRESENT } {
+        return;
+    }
     for &byte in bytes {
         for _ in 0..100000 {
             if read(5) & 32 != 0 {
@@ -28,5 +49,11 @@ pub fn print(bytes: &[u8]) {
 }
 
 pub fn poll() -> Option<u8> {
-    (read(5) & 1 != 0).then(|| read(0))
+    if !unsafe { PRESENT } {
+        return crate::keyboard::poll();
+    }
+    let status = read(5);
+    (status != 0xff && status & 1 != 0)
+        .then(|| read(0))
+        .or_else(crate::keyboard::poll)
 }

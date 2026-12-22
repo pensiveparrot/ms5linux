@@ -8,6 +8,10 @@ For M1 publish the experimental VDI and applicable evidence only. From M2 onward
 
 Produce the VDI from the same offline closure as the ISO. Partition a blank virtual drive, install the bootloader and system, reset first-boot state, shut down cleanly and export without snapshot parents or host paths. Verify the exported download on a second host. Provide an optional OVA only after testing import.
 
+## Current console check
+
+Run the [boot prototype suite](BOOT.md) on the Windows test profile. In a disposable EFI VM with PS/2 input, check that a corrected command, an application list and a calculation appear on both the framebuffer and COM1. Repeat with the UART disabled and compare both screenshots. Test scrolling and clear separately. This test covers the text console at the firmware resolution. Desktop workflows remain open.
+
 ## Future VirtualBox quick start
 
 These are proposed settings for the first x86-64 build. Publish the exact tested VirtualBox and host versions with each release.

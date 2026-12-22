@@ -14,18 +14,19 @@ python tools/test_build.py
 python tools/smoke.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `6513e0cd8f8f062ba5086019767ed6c2dab22b8edd429e8dfe5e22ad33b33134`. Eight VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `eef057e1e80309139a4d577a5ed61422057ece4460d206b0be1efd434faf937d`. Nine VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
-- **control.log** shows absence on an independent copy of the pristine image.
+- **control.log** shows absence on an independent copy of the pristine image. It also records PS/2 editing, listing and calculation, followed by a clear-screen check.
+- **prompt.png** and **console.png** show the prompt and keyboard session. A fresh VM with COM1 disabled repeats the commands. The harness requires byte-identical **local-prompt.png** and **local.png** screenshots. The harness compares two clear-screen captures separated by a wrapped help command. **wrap.png** and **scroll.png** show line wrapping and the end of the file capacity test.
 - **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot. Both text programs launch and read a new file.
 - **invalid.log** shows FAIL root-fs before the prompt after corruption of both snapshots.
 
@@ -41,13 +42,21 @@ The bootstrap allocator trusts disjoint firmware descriptors. It takes 2,056 con
 
 The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
 
+### Local console
+
+boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The tested VirtualBox mode was 1024 by 768. Earlier boot faults still require serial diagnostics.
+
+boot/font.rs defines original glyphs for printable ASCII. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
+
+boot/keyboard.rs polls translated PS/2 scan codes for a US keyboard. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards, hotplug and interrupt-driven input remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
+
 ### User tasks and prototype ABI 1
 
 tools/build.py links user/shell.rs at 4 GiB, checks section bounds and permissions, and embeds two pages plus the entry offset. Relative to that base, offset 0x1000 maps user code RX, 0x2000 maps constants read-only and 0x4000 maps a writable non-executable stack. The intervening guard and all other user pages are absent. Low identity mappings remain supervisor-only. Each task has a separate page-table root and private stack at the same virtual address. Only the supervisor mappings are shared. Each task has private code and constants. boot/task.rs enters user mode through IRETQ with interrupts enabled, IOPL zero and Win64 stack alignment.
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
-- **0** waits for one COM1 byte. When the FIFO is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
+- **0** polls COM1 then the keyboard. When both are empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** prints a byte string and returns its length.
 - **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
@@ -58,7 +67,8 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **8** requests child exit on the next timer tick. RDX zero means success.
 - **9** launches the calculator with printable arguments from the shell. Zero indicates successful launch. Call 7 reports completion.
 - **10** launches a named application from the build catalog. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
-- **11** lists the catalog on COM1 for the shell. Listing does not verify disk contents.
+- **11** lists the catalog for the shell. Listing does not verify disk contents.
+- **12** clears the local console and sends terminal clear and home sequences to COM1. Only the shell can request this.
 
 Calls 1, 2, 9 and 10 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
 

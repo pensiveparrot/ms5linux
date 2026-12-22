@@ -20,7 +20,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Expand text storage to 32 files, flush records before publishing a generation, test capacity, recover from data-sector damage and boot an upgraded v1 fixture.
 - [ ] Test power loss at each flush boundary and qualify migration from independently created previous-release disks.
 - [ ] Generalize executable loading beyond the build catalog and extend frame allocation, register isolation and fault recovery beyond the single child slot.
-- [ ] Implement verified EFI boot and device interrupts.
+- [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
+- [ ] Implement verified EFI boot and device interrupts. Replace polled input and test more keyboard layouts and display modes.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [ ] Implement durable general filesystem writes and shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.

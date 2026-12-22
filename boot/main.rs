@@ -1,9 +1,12 @@
 #![no_std]
 #![no_main]
 
+mod console;
 mod disk;
+mod font;
 mod fs;
 mod kernel;
+mod keyboard;
 mod memory;
 mod paging;
 mod process;
@@ -49,6 +52,8 @@ struct Services {
     map: extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize,
     before_exit: [usize; 21],
     exit: extern "efiapi" fn(usize, usize) -> usize,
+    before_locate: [usize; 10],
+    locate: console::Locate,
 }
 
 #[repr(align(16))]
@@ -71,6 +76,7 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize
         ((*console).output)(console, line.as_ptr());
     }
     let bs = &*(*system).boot;
+    console::discover(bs.locate);
     let (mut key, mut stride, mut version) = (0, 0, 0);
     for _ in 0..3 {
         let mut size = 131072;

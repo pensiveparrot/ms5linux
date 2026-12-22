@@ -1,0 +1,286 @@
+//! UEFI supplies geometry only. After ExitBootServices we render into the
+//! linear framebuffer directly, using the existing low 4 GiB identity map.
+use crate::font;
+use core::ptr::{addr_of_mut, null_mut, write_volatile};
+
+#[repr(C)]
+pub struct Graphics {
+    methods: [usize; 3],
+    mode: *const Mode,
+}
+#[repr(C)]
+struct Mode {
+    max: u32,
+    active: u32,
+    info: *const Info,
+    info_size: usize,
+    base: u64,
+    bytes: usize,
+}
+#[repr(C)]
+struct Info {
+    version: u32,
+    width: u32,
+    height: u32,
+    format: u32,
+    masks: [u32; 4],
+    stride: u32,
+}
+
+pub type Locate = extern "efiapi" fn(*const u32, *mut u8, *mut *mut Graphics) -> usize;
+
+const BG: u32 = 0x100f13;
+const PANEL: u32 = 0x211d24;
+const FG: u32 = 0xeeeaf0;
+const RED: u32 = 0xff4759;
+const MUTED: u32 = 0xbcb3bf;
+const WIDTH: usize = 12;
+const HEIGHT: usize = 20;
+
+struct Screen {
+    base: *mut u32,
+    stride: usize,
+    rgb: bool,
+    width: usize,
+    height: usize,
+    cols: usize,
+    rows: usize,
+    x: usize,
+    y: usize,
+}
+static mut SCREEN: Option<Screen> = None;
+static mut CELLS: [u8; 160 * 80] = [b' '; 160 * 80];
+
+// Called once during EFI boot, before the final firmware memory map.
+pub unsafe fn discover(locate: Locate) {
+    let guid = [0x9042a9de, 0x4a3823dc, 0xde7afb96, 0x6a5180d0];
+    let mut gop = null_mut();
+    if locate(guid.as_ptr(), null_mut(), &mut gop) != 0 || gop.is_null() {
+        return;
+    }
+    let Some(mode) = (*gop).mode.as_ref() else {
+        return;
+    };
+    if mode.info_size < core::mem::size_of::<Info>() {
+        return;
+    }
+    let Some(info) = mode.info.as_ref() else {
+        return;
+    };
+    let (w, h, s) = (
+        info.width as usize,
+        info.height as usize,
+        info.stride as usize,
+    );
+    if !(640..=4096).contains(&w)
+        || !(400..=2160).contains(&h)
+        || !(w..=8192).contains(&s)
+        || info.format > 1
+        || mode.base < 4096
+        || mode.base & 3 != 0
+        || mode.bytes < s * h * 4
+        || mode.base.saturating_add(mode.bytes as u64) > 1 << 32
+    {
+        return;
+    }
+    SCREEN = Some(Screen {
+        base: mode.base as *mut u32,
+        stride: s,
+        rgb: info.format == 0,
+        width: w,
+        height: h,
+        cols: ((w - 48) / WIDTH).min(160),
+        rows: ((h - 118) / HEIGHT).min(80),
+        x: 0,
+        y: 0,
+    });
+}
+
+impl Screen {
+    fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        if x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
+            return;
+        }
+        let pixel = if self.rgb {
+            color.swap_bytes() >> 8
+        } else {
+            color
+        };
+        for row in y..y.wrapping_add(h) {
+            let first = row.wrapping_mul(self.stride).wrapping_add(x);
+            for col in 0..w {
+                unsafe {
+                    write_volatile(self.base.add(first.wrapping_add(col)), pixel);
+                }
+            }
+        }
+    }
+
+    fn glyph(&self, x: usize, y: usize, ch: u8, color: u32) {
+        for (row, bits) in (0usize..8).zip(font::rows(ch)) {
+            for col in 0..5usize {
+                if bits & (16 >> col) != 0 {
+                    self.rect(
+                        x.saturating_add(col * 2),
+                        y.saturating_add(row * 2),
+                        2,
+                        2,
+                        color,
+                    );
+                }
+            }
+        }
+    }
+
+    fn label(&self, mut x: usize, y: usize, text: &[u8], color: u32) {
+        for &ch in text {
+            self.glyph(x, y, ch, color);
+            x = x.saturating_add(WIDTH);
+        }
+    }
+
+    fn frame(&self) {
+        self.rect(0, 0, self.width, self.height, BG);
+        self.rect(0, 0, self.width, 58, PANEL);
+        self.rect(0, 56, self.width, 2, RED);
+        self.rect(24, 15, 28, 26, RED);
+        self.glyph(33, 21, b'M', BG);
+        self.label(66, 21, b"ms5linux", FG);
+        self.label(184, 21, b"/  Console", MUTED);
+        self.label(self.width.saturating_sub(156), 21, b"x86-64 UEFI", MUTED);
+        let foot = self.height.saturating_sub(38);
+        self.rect(0, foot, self.width, 38, PANEL);
+        self.label(
+            24,
+            foot.saturating_add(12),
+            b"help  Commands     apps  Programs",
+            MUTED,
+        );
+        self.label(
+            self.width.saturating_sub(168),
+            foot.saturating_add(12),
+            b"EXPERIMENTAL",
+            RED,
+        );
+    }
+
+    fn paint(&self, x: usize, y: usize, ch: u8) {
+        let left = x.saturating_mul(WIDTH).saturating_add(24);
+        let top = y.saturating_mul(HEIGHT).saturating_add(72);
+        self.rect(left, top, WIDTH, HEIGHT, BG);
+        self.glyph(left, top, ch, FG);
+    }
+
+    fn newline(&mut self) {
+        self.x = 0;
+        if self.y.saturating_add(1) < self.rows {
+            self.y = self.y.saturating_add(1);
+            return;
+        }
+        // Retain characters rather than reading slow device memory on scroll.
+        unsafe {
+            let cells = addr_of_mut!(CELLS).cast::<u8>();
+            for y in 0..self.rows {
+                for x in 0..self.cols {
+                    let cell = cells.add(y.wrapping_mul(160).wrapping_add(x));
+                    let next = if y.saturating_add(1) < self.rows {
+                        *cell.add(160)
+                    } else {
+                        b' '
+                    };
+                    if *cell != next {
+                        *cell = next;
+                        self.paint(x, y, next);
+                    }
+                }
+            }
+        }
+    }
+
+    fn output(&mut self, bytes: &[u8]) {
+        self.cursor(BG);
+        for &ch in bytes {
+            match ch {
+                13 => self.x = 0,
+                10 => self.newline(),
+                8 => {
+                    if self.x == 0 && self.y > 0 {
+                        self.y = self.y.saturating_sub(1);
+                        self.x = self.cols;
+                    }
+                    self.x = self.x.saturating_sub(1);
+                }
+                32..=126 => {
+                    // Delay wrapping until another printable character arrives.
+                    if self.x == self.cols {
+                        self.newline();
+                    }
+                    unsafe {
+                        *addr_of_mut!(CELLS)
+                            .cast::<u8>()
+                            .add(self.y.wrapping_mul(160).wrapping_add(self.x)) = ch;
+                    }
+                    self.paint(self.x, self.y, ch);
+                    self.x = self.x.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        self.cursor(RED);
+    }
+
+    fn cursor(&self, color: u32) {
+        self.rect(
+            self.x
+                .min(self.cols.saturating_sub(1))
+                .saturating_mul(WIDTH)
+                .saturating_add(24),
+            self.y.saturating_mul(HEIGHT).saturating_add(88),
+            10,
+            2,
+            color,
+        );
+    }
+}
+
+static mut ACTIVE: bool = false;
+
+pub fn clear() {
+    unsafe {
+        if !ACTIVE {
+            return;
+        }
+        ACTIVE = false;
+        if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
+            (*addr_of_mut!(CELLS)).fill(b' ');
+            screen.x = 0;
+            screen.y = 0;
+            screen.frame();
+        }
+        ACTIVE = true;
+    }
+}
+pub fn init() -> bool {
+    unsafe {
+        let Some(screen) = &*addr_of_mut!(SCREEN) else {
+            return false;
+        };
+        screen.frame();
+        ACTIVE = true;
+    }
+    true
+}
+
+pub fn output(bytes: &[u8]) {
+    // Nested diagnostics retain the serial sink, never reenter the renderer.
+    unsafe {
+        if !ACTIVE {
+            return;
+        }
+        ACTIVE = false;
+        if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
+            screen.output(bytes);
+        }
+        ACTIVE = true;
+    }
+}
