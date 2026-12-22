@@ -28,6 +28,8 @@ The shell handles navigation. Shell call 28 takes a zero-based selection and a w
 
 The preview shows up to 68 UTF-8 bytes, ending on a scalar boundary. If the first content match extends beyond this window, the preview starts at the match. Ellipses indicate omitted text. Browsing invalidates pending filesystem confirmations and preserves the snapshot, file order and previous versions.
 
+The reader uses the same filtered order and record as the browser. Calls 29 and 30 select a current file by index and render its full contents or look up the same name in the previous snapshot. The previous view is read-only. Navigating between views neither commits a snapshot nor updates the search.
+
 ### Single-line file editor
 
 Shell calls 24 and 25 open and save an existing file. Calls 26 and 27 start and save a new file. Both paths use a 256-byte record entirely within the private stack page. Creation checks for a free slot and an unused name at both steps. It commits only on save. The first 16 bytes hold the zero-padded name. The remaining 240 bytes hold UTF-8 text. Open returns its byte count. Save takes the new count, validates the text and uses the ordinary snapshot commit only for changed contents. Both operations invalidate pending filesystem previews.

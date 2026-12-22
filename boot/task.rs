@@ -109,7 +109,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         },
         18 => crate::frames::free(),
         23 => cfg!(live) as usize, // Shell-only boot mode query.
-        24..=28 => {
+        24..=30 => {
             // A writable editor record must fit entirely in the private stack page.
             if !(BASE + 16384..=BASE + 20480 - 256).contains(&ptr) || len > 240 {
                 return usize::MAX;
@@ -118,8 +118,8 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 return usize::MAX;
             };
             let record = &mut *(ptr as *mut [u8; 256]);
-            if op == 28 {
-                return root.browse(record, len);
+            if op >= 28 {
+                return root.browse(record, len, op);
             }
             root.edit_record(record, op >= 26, matches!(op, 25 | 27).then_some(len))
         }

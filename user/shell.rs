@@ -255,9 +255,13 @@ fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
         *out = *byte;
     }
     let ptr = document.as_mut_ptr() as usize;
+    const LIST: usize = 28;
+    const CURRENT: usize = 29;
+    const PREVIOUS: usize = 30;
+    let mut view = LIST;
     let mut index = 0usize;
     loop {
-        let count = call(28, ptr, index);
+        let count = call(view, ptr, index);
         if !(1..=32).contains(&count) {
             return None;
         }
@@ -270,7 +274,15 @@ fn browse(document: &mut [u8; 256], query: &[u8]) -> Option<(usize, usize)> {
                 14 => if index == last { 0 } else { index.saturating_add(1) },
                 2 => index.saturating_sub(5),
                 6 => index.saturating_add(5).min(last),
-                10 | 13 => {
+                32 => {
+                    view = if view == LIST { CURRENT } else { LIST };
+                    break;
+                }
+                9 if view != LIST => {
+                    view = if view == CURRENT { PREVIOUS } else { CURRENT };
+                    break;
+                }
+                10 | 13 if view != PREVIOUS => {
                     let size = call(24, ptr, 0);
                     return (size <= 240).then_some((size, 25));
                 }

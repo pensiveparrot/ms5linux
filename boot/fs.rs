@@ -762,7 +762,7 @@ impl Root {
     }
 
     // Sort references only. Browsing must never reorder the snapshot on disk.
-    pub fn browse(&mut self, record: &mut [u8; 256], selected: usize) -> usize {
+    pub fn browse(&mut self, record: &mut [u8; 256], selected: usize, view: usize) -> usize {
         self.review = None;
         let (key, body) = record.split_at_mut(16);
         let query = unpack(body);
@@ -798,6 +798,34 @@ impl Root {
         };
         store(key, &file.name);
         crate::serial::clear();
+        if view != 28 {
+            let name = unpack(&file.name);
+            let previous = view == 30;
+            print(if previous { b"  PREVIOUS    " } else { b"  CURRENT     " });
+            print(name);
+            print(b"\r\n\r\n");
+            let text = if previous {
+                if self.has_previous { Self::file_bytes(self.previous, name) } else { None }
+            } else {
+                Some(unpack(&file.text))
+            };
+            if let Some(bytes) = text {
+                decimal(bytes.len() as u32);
+                print(b" bytes\r\n\r\n");
+                print(bytes);
+            } else if self.has_previous {
+                print(b"Not in the previous snapshot.");
+            } else {
+                print(b"No previous snapshot.");
+            }
+            print(b"\r\n\r\n  Space  List     Up/Down  Move\r\n");
+            print(if previous {
+                b"  Tab    Current  Esc      Close\r\n"
+            } else {
+                b"  Tab    Previous Enter    Edit\r\n"
+            });
+            return count;
+        }
         print(b"  LOCAL FILES     ");
         decimal(selected.saturating_add(1) as u32);
         print(b" / ");
@@ -835,7 +863,7 @@ impl Root {
             print(b"...");
         }
         excerpt(text.get(start..).unwrap_or_default(), 68);
-        print(b"\r\n\r\n  Up/Down  Move    Left/Right  Page\r\n  Enter    Edit    Esc         Close\r\n");
+        print(b"\r\n\r\n  Up/Down  Move   Left/Right  Page\r\n  Space  Read   Enter  Edit   Esc  Exit\r\n");
         count
     }
 

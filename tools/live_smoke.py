@@ -162,6 +162,11 @@ def exercise(conn, log, phase, token, vm):
         (b"files\r\x1b[F\x1b[B\x1b[B\r!", b"saved in RAM only"),
         (b"cat bee", b"\r\nitem-bee!\r\n"),
         (b"previous bee", b"\r\nitem-bee\r\n"),
+        (b"files item-\r\x1b[B \x07", b"CURRENT     bee\r\n\r\n9 bytes\r\n\r\nitem-bee!"),
+        # Enter cannot open an old version for editing. Space restores the filtered list.
+        (b"files item-\r\x1b[B \t\r \x07", b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n"),
+        (b"files item-\r\x1b[B \t \x07", b"Space  List     Up/Down  Move\r\n"
+         b"  Tab    Current  Esc      Close\r\n\x1b[2J\x1b[H  LOCAL FILES     2 / 6\r\n  Search: item-"),
         (b"files ITEM", b"No matching files."),
         (b"files item-\r\x1b[C\x07", b"Search: item-\r\n> fox"),
         (b"files o\r\x1b[B\x07", b"LOCAL FILES     2 / 2\r\n  Search: o"),
@@ -177,6 +182,8 @@ def exercise(conn, log, phase, token, vm):
         (b"new memoir\r", b"error: expected nonempty text"),
         (b"ne\t memoir\rcaf\xc3\xa9", b"saved in RAM only"),
         (b"new memoir", b"error: exists"),
+        (b"files memoir\r \t\x07", b"Not in the previous snapshot."),
+        (b"files memoir\r \t\t\r", b"unchanged"),
         (b"ed\t mem\t\r\x1b[D!", b"saved in RAM only"),
         (b"cat memoir", b"\r\ncaf!\xc3\xa9\r\n"),
         (b"edit memoir\r\x10\t", b"unchanged"),
@@ -189,6 +196,7 @@ def exercise(conn, log, phase, token, vm):
         (b"files\r\x07", b"Preview\r\n  " + b"x" * 68 + b"...\r\n"),
         (b"files memoir\r\x07", b"Search: memoir\r\n> memoir"),
         (b"files \xc3\xa9y\r\x07", b"Preview\r\n  ...\xc3\xa9" + b"y" * 66 + b"..."),
+        (b"files memoir\r \x07", b"240 bytes\r\n\r\n" + full_note + b"\r\n"),
         (b"edit memoir\ry", b"error: line too long"),
         (b"cat memoir", b"\r\n" + full_note + b"\r\n"),
         (b"edit memoir\r\x08ok", b"saved in RAM only"),

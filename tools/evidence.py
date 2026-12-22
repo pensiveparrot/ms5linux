@@ -366,6 +366,8 @@ def package():
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"LOCAL FILES     6 / 6\r\n\r\n> fox" not in log
                 or b"cat bee\r\nitem-bee!\r\n" not in log
+                or b"CURRENT     bee\r\n\r\n9 bytes\r\n\r\nitem-bee!" not in log
+                or b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n" not in log
                 or b"Search: dog saved\r\n> dog" not in log
                 or b"Preview\r\n  ...\xc3\xa9" + b"y" * 66 + b"..." not in log
                 or b"edit> shutdown!\r\ncanceled\r\n" not in log

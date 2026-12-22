@@ -358,6 +358,8 @@ At an empty prompt press F6 or type `files`. Over COM1 use Ctrl-L. The browser l
 
 Use `files TEXT` to search file names and contents for a case-sensitive substring. For example, `files morning walk` treats the space literally. The search accepts up to 106 UTF-8 bytes. Only matches appear in the list. A long preview jumps to the first matching text when needed. Enter opens the entire file. Close the browser and press F6 at the prompt to clear the filter.
 
+Press Space on a selection to read up to 240 bytes without opening the editor. Up and Down move through the results. Tab switches between the current file and the same name in the previous filesystem snapshot. This snapshot reflects the last filesystem change, which could have affected a different file. The reader reports when the snapshot or name is missing. Enter opens only the current version for editing. Space returns to the list with the filter and selection intact.
+
 ## Edit a note
 
 Start with `new note`, type `Hello` at the editor prompt and press Enter. The shell checks for an existing file when opening and saving. Canceling a new note leaves no file. Type `edit note` and press Enter to open its existing contents. The cursor starts at the end. Use Home, End, arrows, Delete and Backspace, or Ctrl-U to clear the line. Press Enter to save. Esc on the keyboard or Ctrl-G over serial cancels immediately. Use `cat note` to read the result. A changed save makes the old file available through `previous note` until the next filesystem change.
@@ -1593,7 +1595,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **23** reports live mode to the shell.
 - **24 and 25** open and save an existing note. **26 and 27** start and save a new note. Only the shell may use these calls. The entire 256-byte record must fit in its private stack page. The name occupies 16 zero-padded bytes. Open returns the text length. Save takes the text length in R8. The filesystem reports the commit outcome on the console.
 
-- **28** draws a page of local files for the shell. R8 holds the zero-based index. RDX points to the same stack record as call 24. The first 16 bytes receive the selected name. The remainder holds the zero-padded search text between calls. Returns the number of files, zero for an empty volume or all ones on rejection.
+- **28** draws a page of local files for the shell. Calls **29** and **30** show the full current or previous contents for that selection. R8 holds the zero-based index. RDX points to the same stack record as call 24. The first 16 bytes receive the selected name. The remainder holds the zero-padded search text between calls. Returns the number of files, zero for an empty volume or all ones on rejection.
 
 Calls 1, 2, 9, 10, 15, 21 and 22 require nonempty buffers wholly inside the constants or stack page. Shell calls 1 and 21 accept up to 240 bytes. The others, including application output, accept up to 112 bytes per call. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
