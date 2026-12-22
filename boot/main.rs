@@ -7,8 +7,10 @@ mod font;
 mod frames;
 mod fs;
 mod input;
-#[cfg(installer)]
+#[cfg(any(installer, recovery))]
 mod install;
+#[cfg(all(recovery, any(installer, not(live))))]
+compile_error!("recovery requires the RAM-only live backend and excludes installation");
 mod irq;
 mod kernel;
 mod keyboard;
@@ -96,6 +98,8 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize
     let bs = &*(*system).boot;
     #[cfg(installer)]
     install::run(&*system, bs);
+    #[cfg(recovery)]
+    install::recover(&*system, bs);
     console::discover(bs.locate);
     power::init((*system).config, (*system).config_count);
     let (mut key, mut stride, mut version) = (0, 0, 0);

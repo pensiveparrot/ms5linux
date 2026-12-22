@@ -36,6 +36,8 @@ def evidence_files():
     yield OUT/"ms5linux-x86_64.vdi"
     yield OUT/"ms5linux-x86_64.iso"
     yield OUT/"ms5linux-installer-x86_64.iso"
+    yield OUT/"ms5linux-recovery-x86_64.iso"
+    yield OUT/"recovery/gpt.bin"
     yield OUT/"installer/plan.bin"
     yield OUT/"install-media.log"
     for phase in ("install", "install-clean", "install-wrong-id", "install-cancel", "install-occupied", "install-ambiguous",
@@ -48,6 +50,8 @@ def evidence_files():
     yield OUT/"install-clean.png"
     for phase in ("install", "seed", "latest", "previous", "media"):
         yield OUT/f"rescue-{phase}.log"
+    for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
+        yield OUT/f"recovery-{phase}.log"
     yield OUT/"live-media.log"
     for phase in ("live", "live-control"):
         yield OUT/f"{phase}.log"
@@ -136,6 +140,27 @@ def package():
         log = files[f"build/rescue-{phase}.log"]
         if b"cat profile\r\n" + token + b"\r\n" not in log or b"calc 6 * 7\r\n42\r\n" not in log:
             raise ValueError(f"wrong recovered guest: {phase}")
+
+    recovery = sha256(files["build/ms5linux-recovery-x86_64.iso"]).hexdigest()
+    if files["build/recovery-media.log"].strip() != f"Unchanged recovery ISO SHA256 {recovery}".encode():
+        raise ValueError("wrong recovery ISO")
+    for phase, token in (("primary", versions[1]), ("latest", versions[1]),
+                         ("previous", versions[0]), ("single", versions[0])):
+        log = files[f"build/recovery-{phase}.log"]
+        if ((b"Using backup GPT" in log) != (phase != "primary")
+                or b"cat profile\r\n" + token + b"\r\n" not in log
+                or b"calc 6 * 7\r\n42\r\n" not in log
+                or b"cat profile\r\ntemporary\r\n" not in log
+                or b"sata=00000000" not in log
+                or b"MS5 shutdown discarding RAM files" not in log):
+            raise ValueError(f"incomplete recovery session: {phase}")
+    for phase, expected in (("cancel", b"MS5 recovery cancelled"),
+                            ("ambiguous", b"STOP attach one installed"),
+                            ("gpt", b"STOP no matching GPT"),
+                            ("invalid", b"STOP unreadable or conflicting snapshots")):
+        log = files[f"build/recovery-{phase}.log"]
+        if expected not in log or b"Snapshot copied to RAM" in log:
+            raise ValueError(f"missing recovery refusal: {phase}")
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:

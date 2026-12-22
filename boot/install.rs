@@ -1,4 +1,4 @@
-//! Opt-in EFI installer for disposable, explicitly provisioned VirtualBox disks.
+//! EFI block discovery for the separate installer and read-only recovery media.
 use crate::{Services, System};
 use core::ptr::{addr_of_mut, null_mut};
 
@@ -8,7 +8,9 @@ mod check;
 
 const BLOCK_IO: [u32; 4] = [0x964e5b21, 0x11d26459, 0xa000398e, 0x3b7269c9];
 const SECTORS: u64 = 64 * 1024 * 2048;
+#[cfg(installer)]
 const PLAN: &[u8] = include_bytes!("../build/installer/plan.bin");
+#[cfg(installer)]
 const _: () = assert!(PLAN.len() > 0 && PLAN.len() % 520 == 0);
 
 #[repr(C)]
@@ -55,9 +57,10 @@ impl Target {
         if lba >= SECTORS || ((*self.io).read)(self.io, self.media, lba, 512, buf.cast()) != 0 {
             return None;
         }
-        Some(*buf)
+        Some(buf.read_volatile())
     }
 
+    #[cfg(installer)]
     unsafe fn write(&self, lba: u64, bytes: &[u8]) -> Option<()> {
         let buf = addr_of_mut!(BUFFER.0);
         if lba >= SECTORS || bytes.len() != 512 {
@@ -71,6 +74,7 @@ impl Target {
     }
 
     // Verify persisted contents before consuming the preparation marker.
+    #[cfg(installer)]
     unsafe fn verify_payload(&self) -> Option<()> {
         for record in PLAN.chunks_exact(520) {
             let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
@@ -82,6 +86,7 @@ impl Target {
     }
 
     // Each pass accepts only empty sectors or exact data from this build.
+    #[cfg(installer)]
     unsafe fn apply(&self, write: bool) -> Option<()> {
         for record in PLAN.chunks_exact(520) {
             let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
@@ -181,6 +186,13 @@ unsafe fn discover(bs: &Services, checksum: &[u8; 4]) -> Option<Target> {
             checksum: *checksum,
         };
         let sector = target.read(0)?;
+        if cfg!(recovery) {
+            if found.is_some() || sector.starts_with(b"MS5NEW01") {
+                return None;
+            }
+            found = Some(target);
+            continue;
+        }
         if !sector.starts_with(b"MS5NEW01") {
             continue;
         }
@@ -208,8 +220,7 @@ unsafe fn show(system: &System, message: &[u8]) {
     }
 }
 
-unsafe fn confirm(system: &System, label: &[u8; 16]) -> bool {
-    let mut expected = b"ERASE ".iter().chain(label);
+unsafe fn keypress(system: &System) -> Option<u8> {
     loop {
         let mut key = [0u16; 2];
         // Firmware multiplexes PS/2 and COM1. Direct UART polling here
@@ -221,10 +232,91 @@ unsafe fn confirm(system: &System, label: &[u8; 16]) -> bool {
                 continue;
             }
             if key[1] > 127 {
-                return false;
+                return None;
             }
             key[1] as u8
         } else {
+            return None;
+        };
+        return Some(byte);
+    }
+}
+
+#[cfg(recovery)]
+unsafe fn generation(system: &System, mut value: u32) {
+    let mut digits = [0u8; 10];
+    let mut start = digits.len();
+    for digit in digits.iter_mut().rev() {
+        *digit = b'0' + (value % 10) as u8;
+        start -= 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    show(system, digits.get(start..).unwrap_or_default());
+    show(system, b"\r\n");
+}
+
+#[cfg(recovery)]
+unsafe fn matching_gpt(target: &Target, backup: bool) -> bool {
+    const GPT: &[u8; 66 * 512] = include_bytes!("../build/recovery/gpt.bin");
+    let (first, expected) = if backup {
+        (SECTORS - 33, &GPT[33 * 512..])
+    } else {
+        (1, &GPT[..33 * 512])
+    };
+    (first..).zip(expected.chunks_exact(512)).all(|(lba, sector)| {
+        target.read(lba).as_ref().map(|s| s.as_slice()) == Some(sector)
+    })
+}
+
+#[cfg(recovery)]
+pub unsafe fn recover(system: &System, bs: &Services) {
+    show(system, b"MS5 recovery - disk read only, edits in RAM\r\n");
+    let Some(target) = discover(bs, &[0; 4]) else {
+        show(system, b"STOP attach one installed 64 GiB disk\r\n");
+        crate::halt()
+    };
+    if !matching_gpt(&target, false) {
+        if !matching_gpt(&target, true) {
+            show(system, b"STOP no matching GPT\r\n");
+            crate::halt()
+        }
+        show(system, b"Using backup GPT\r\n");
+    }
+    let result = crate::fs::recover(
+        |offset| target.read(198656u64.checked_add(offset)?),
+        |latest, previous| {
+            show(system, b"1 Latest generation ");
+            generation(system, latest);
+            if let Some(version) = previous {
+                show(system, b"2 Previous generation ");
+                generation(system, version);
+            }
+            show(system, b"Choose a listed number. Esc cancels.\r\n");
+            match keypress(system) {
+                Some(b'1') => Some(false),
+                Some(b'2') if previous.is_some() => Some(true),
+                _ => {
+                    show(system, b"MS5 recovery cancelled\r\n");
+                    crate::halt()
+                }
+            }
+        },
+    );
+    if result.is_none() {
+        show(system, b"STOP unreadable or conflicting snapshots\r\n");
+        crate::halt()
+    }
+    show(system, b"Snapshot copied to RAM\r\n");
+}
+
+#[cfg(installer)]
+unsafe fn confirm(system: &System, label: &[u8; 16]) -> bool {
+    let mut expected = b"ERASE ".iter().chain(label);
+    loop {
+        let Some(byte) = keypress(system) else {
             return false;
         };
         if byte == 13 {
@@ -237,6 +329,7 @@ unsafe fn confirm(system: &System, label: &[u8; 16]) -> bool {
     }
 }
 
+#[cfg(installer)]
 pub unsafe fn run(system: &System, bs: &Services) -> ! {
     show(
         system,

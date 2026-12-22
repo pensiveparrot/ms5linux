@@ -56,7 +56,7 @@ const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<I
 
 // Static mount buffers keep both images off the kernel stack.
 static mut FIRST: Image = [[0; 512]; 17];
-#[cfg(not(live))]
+#[cfg(any(not(live), recovery))]
 static mut SECOND: Image = [[0; 512]; 17];
 
 impl Snapshot {
@@ -74,7 +74,7 @@ impl Snapshot {
         (!crc).to_le_bytes()
     }
 
-    #[cfg(not(live))]
+    #[cfg(any(not(live), recovery))]
     fn valid(&self) -> bool {
         if &self.magic != MAGIC
             || self.checksum != self.crc()
@@ -110,6 +110,46 @@ impl Snapshot {
     }
 }
 
+// Load both copies before leaving firmware. Only the selected RAM copy
+// survives as the live root. No disk handle crosses the handoff.
+#[cfg(recovery)]
+pub unsafe fn recover(
+    mut read: impl FnMut(u64) -> Option<[u8; 512]>,
+    choose: impl FnOnce(u32, Option<u32>) -> Option<bool>,
+) -> Option<()> {
+    let first = core::ptr::addr_of_mut!(FIRST);
+    let second = core::ptr::addr_of_mut!(SECOND);
+    for (i, sector) in (*first).iter_mut().chain((*second).iter_mut()).enumerate() {
+        *sector = read(i as u64)?;
+    }
+    let a = &*first.cast::<Snapshot>();
+    let b = &*second.cast::<Snapshot>();
+    let (newest, older) = match (a.valid(), b.valid()) {
+        (false, false) => return None,
+        (true, false) => (a, None),
+        (false, true) => (b, None),
+        (true, true) if a.version() == b.version() => {
+            if a.bytes() != b.bytes() {
+                return None;
+            }
+            (a, None)
+        }
+        (true, true) if a.version() > b.version() => (a, Some(b)),
+        (true, true) => (b, Some(a)),
+    };
+    let selected = if choose(newest.version(), older.map(Snapshot::version))? {
+        older?
+    } else {
+        newest
+    };
+    if core::ptr::eq(selected, b) {
+        first.copy_from_nonoverlapping(second, 1);
+    }
+    // RAM edits have their own counter even if the source exhausted its range.
+    (*first.cast::<Snapshot>()).generation = [0; 4];
+    Some(())
+}
+
 pub struct Root {
     pub(crate) disk: Disk,
     current: &'static mut Snapshot,
@@ -142,7 +182,7 @@ impl Root {
     // Safety: called once by the boot CPU before any task can access the buffers.
     #[cfg(live)]
     pub unsafe fn mount(disk: Disk) -> Option<Self> {
-        // FIRST starts zeroed. No persistent volume is read or initialized.
+        // FIRST starts zeroed or contains a verified recovery copy.
         let current = &mut *core::ptr::addr_of_mut!(FIRST).cast::<Snapshot>();
         current.magic = *MAGIC;
         current.checksum = current.crc();

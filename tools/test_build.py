@@ -79,6 +79,26 @@ class Installer(unittest.TestCase):
 
 
 class LiveOptical(unittest.TestCase):
+    def test_recovery_media(self):
+        from live_iso import iso
+        from struct import iter_unpack
+        firmware = (OUT/"recovery/boot.efi").read_bytes()
+        optical = (OUT/"ms5linux-recovery-x86_64.iso").read_bytes()
+        self.assertEqual(optical, iso(firmware, recovery=True))
+        self.assertEqual(optical[16*2048+40:16*2048+72].rstrip(), b"MS5RECOVERY")
+        plan = (OUT/"installer/plan.bin").read_bytes()
+        sectors = dict(iter_unpack("<Q512s", plan))
+        last = (64 << 21)-1
+        gpt = b"".join(sectors[i] for i in (*range(1, 34), *range(last-32, last+1)))
+        self.assertEqual(gpt, (OUT/"recovery/gpt.bin").read_bytes())
+        self.assertIn(gpt, firmware)
+        self.assertIn((OUT/"live/programs.bin").read_bytes(), firmware)
+        self.assertIn(b"MS5 LIVE root=ram", firmware)
+        self.assertNotIn(b"MS5 root=ahci", firmware)
+        self.assertNotIn(plan, firmware)
+        with self.assertRaises(ValueError):
+            iso(firmware, recovery=True, installer=True)
+
     def test_catalog_and_firmware(self):
         data = (OUT/"ms5linux-x86_64.iso").read_bytes()
 

@@ -333,6 +333,21 @@ def build(power_test=False):
         setup_iso = OUT/"ms5linux-installer-x86_64.iso"
         setup_iso.write_bytes(iso(setup, installer=True))
         files.extend([plan, install_obj, install_efi, setup_iso])
+        recovery = OUT/"recovery"
+        recovery.mkdir(exist_ok=True)
+        gpt = recovery/"gpt.bin"
+        reference = Disk(65536)
+        reference.gpt(program)
+        gpt.write_bytes(reference.blocks[0][512:34*512] + reference.blocks[65535][-33*512:])
+        rec_obj, rec_efi, rescue = compile_efi(rustc, linker, recovery,
+                                             ["--cfg", "live", "--cfg", "recovery"])
+        if (gpt.read_bytes() not in rescue or b"MS5 LIVE root=ram" not in rescue
+                or b"MS5 root=ahci" in rescue or plan.read_bytes() in rescue):
+            raise ValueError("unexpected recovery configuration")
+        recovery_iso = OUT/"ms5linux-recovery-x86_64.iso"
+        recovery_iso.write_bytes(iso(rescue, recovery=True))
+        files.extend([gpt, rec_obj, rec_efi, recovery_iso])
+        print(recovery_iso, hashlib.sha256(recovery_iso.read_bytes()).hexdigest())
         print(setup_iso, hashlib.sha256(setup_iso.read_bytes()).hexdigest())
         print(optical, hashlib.sha256(optical.read_bytes()).hexdigest())
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
@@ -341,6 +356,7 @@ def build(power_test=False):
     if not power_test:
         manifest["guest"].append("ISO/EFI/BOOT/BOOTX64.EFI with embedded MS5APP02 programs")
         manifest["guest"].append("Installer ISO with 64 GiB sparse installation plan")
+        manifest["guest"].append("Recovery ISO with read-only snapshot selection and RAM root")
     (dest/"manifest.json").write_text(json.dumps(manifest, indent=2))
     print(path, manifest["sha256"][path.relative_to(ROOT).as_posix()])
     return path
