@@ -237,6 +237,10 @@ print(report["status"], report["projected"])
 
 Only routes starting at B participate. The sender checks permission and funds before inspecting B. An offline sender, an unapproved phone call or a disabled relay prevents the peer query. The report can return `peer_offline`, `fragment_conflict` or `no_due_frame` if no suitable fragment is ready.
 
+With an explicit contact, preview and dispatch also check the peer's [shared custody quotas](#shared-custody-quotas). A new message can be blocked by `peer_quota_full` when no remote slot is available, or `peer_origin_quota_full` when this origin has reached its limit across destinations. The selector skips blocked messages and looks for another eligible fragment. Skipping a message consumes no retry attempt, route budget or bandwidth.
+
+A matching partial message already occupies a slot. A completed message can still return a lost notice when the peer is full. Preview treats expired slots as reclaimable without modifying the peer. The snapshot reserves no storage. A competing admission or policy change can still cause refusal after dispatch. Without an explicit contact, routing has no peer quota information.
+
 On `ready`, `projected.index` is the zero-based fragment selected for the next attempt. `peer_partial_parts` counts indices in the peer's matching, unexpired partial set and `total_parts` gives the message's fragment count. For example, if B holds fragments 0 and 2 of 3, the projection selects 1 when it is due. Zero partial parts can also mean the peer has already completed the message. Dispatch may retry a fragment to recover a lost receipt.
 
 The preview reads each store separately and rechecks the sender after the peer snapshot. Neither database changes. The result reserves no funds and gives no delivery guarantee. A later dispatch checks both stores again.

@@ -53,6 +53,11 @@ def handle(value):
     return value
 
 
+def remote_slots(capacity, used, local):
+    """Keep one slot for local submissions until the first local message is retained."""
+    return max(0, capacity - used - int(local == 0))
+
+
 def check_quotas(capacity, per_origin):
     if type(capacity) is not int or type(per_origin) is not int or not 1 <= per_origin <= capacity <= 4096:
         raise ValueError("invalid custody quotas")
@@ -412,9 +417,9 @@ class Store:
         self.db.execute("DELETE FROM messages WHERE state='expired'")
         total, used, local = self.db.execute("""SELECT count(*), count(*) FILTER (WHERE origin=?),
             count(*) FILTER (WHERE origin=?) FROM messages""", (origin, self.node)).fetchone()
-        reserve = int(origin != self.node and local == 0)
         capacity, per_origin = self.db.execute("SELECT capacity,per_origin FROM owner").fetchone()
-        if total >= capacity - reserve or used >= per_origin:
+        available = capacity - total if origin == self.node else remote_slots(capacity, total, local)
+        if available <= 0 or used >= per_origin:
             raise ValueError("custody quota exhausted")
 
     def missing(self, origin, mid):
@@ -608,7 +613,7 @@ def delivery_snapshot(db):
     free = max(0, capacity - used)
     quotas = dict(capacity=capacity, per_origin=per_origin, used=used,
                   reclaimable=len(messages) - used, local_available=max(0, min(free, per_origin - local)),
-                  remote_pool=max(0, free - int(local == 0)))
+                  remote_pool=remote_slots(capacity, used, local))
     return dict(node=node, epoch=epoch, as_of_ns=now, offline=bool(offline),
                 relay_limit=relay_limit, quotas=quotas, messages=messages)
 

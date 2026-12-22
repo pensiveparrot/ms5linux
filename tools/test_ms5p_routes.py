@@ -325,6 +325,69 @@ class Contacts(unittest.TestCase):
             self.a.accept(part)
         return parts
 
+    def test_peer_quota_refusal_preserves_retry_bandwidth_and_budget(self):
+        d = self.node("D", capacity=1, per_origin=1)
+        paid = replace(DIRECT, cost=3)
+        policy = Policy(max_cost=3)
+        self.a.set_bandwidth(100)
+        before = self.a.bandwidth()
+        report = preview(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(report["status"], "peer_quota_full")
+        self.assertIsNone(report["projected"])
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy, contact=d).status, report["status"])
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(self.a.bandwidth(), before)
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
+        # A route alone makes no claim about peer storage.
+        self.assertEqual(preview(self.a, "D", (paid,), policy)["status"], "ready")
+        d.set_quotas(2, 1)
+        self.assertEqual(preview(self.a, "D", (paid,), policy, contact=d)["status"], "ready")
+        d.set_quotas(1, 1)
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy, contact=d).status, "peer_quota_full")
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+
+    def test_peer_origin_quota_counts_other_destinations_and_skips_blocked_work(self):
+        b = self.node("B", relay=True, capacity=4, per_origin=1)
+        b.accept(replace(DATA, destination="E", frame=replace(DATA.frame, message_id=MID[::-1])))
+        report = preview(self.a, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(report["status"], "peer_origin_quota_full")
+        self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=b).status, report["status"])
+        sender = self.node("A", relay=True)
+        sender.accept(replace(DATA, origin="F", frame=replace(DATA.frame, priority=2)))
+        report = preview(sender, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(report["projected"]["origin"], "F")
+        packet = dispatch(sender, "D", (VIA,), RELAYS, contact=b).packet
+        self.assertEqual(packet.origin, "F")
+        self.assertEqual(b.accept(packet).kind, "custody")
+
+    def test_peer_quota_allows_partial_completion_and_lost_receipt(self):
+        parts = self.fragments(2)
+        d = self.node("D", capacity=2, per_origin=1)
+        d.accept(parts[0])
+        d.set_quotas(1, 1)
+        report = preview(self.a, "D", (DIRECT,), contact=d)
+        self.assertEqual(report["projected"]["index"], 1)
+        packet = dispatch(self.a, "D", (DIRECT,), contact=d).packet
+        self.assertEqual(d.accept(packet).kind, "receipt")
+        self.now = 2*SECOND
+        retry = dispatch(self.a, "D", (DIRECT,), contact=d)
+        self.assertEqual(retry.status, "reserved")
+        self.assertEqual(d.accept(retry.packet).kind, "receipt")
+        self.assertEqual(len(d.inbox()), 1)
+
+    def test_peer_quota_preview_projects_expiry_without_changing_peer(self):
+        b = self.node("B", relay=True, capacity=2, per_origin=1)
+        b.accept(replace(DATA, origin="F", destination="E", frame=replace(DATA.frame, lifetime=1)))
+        self.now = SECOND-1
+        self.assertEqual(preview(self.a, "D", (VIA,), RELAYS, contact=b)["status"], "peer_quota_full")
+        self.now = SECOND
+        b.db.execute("PRAGMA query_only=ON")
+        self.assertEqual(preview(self.a, "D", (VIA,), RELAYS, contact=b)["status"], "ready")
+        self.assertEqual(b.db.execute("SELECT state FROM messages").fetchone()[0], "queued")
+        b.db.execute("PRAGMA query_only=OFF")
+        packet = dispatch(self.a, "D", (VIA,), RELAYS, contact=b).packet
+        self.assertEqual(b.accept(packet).kind, "custody")
+
     def test_peer_relay_limit_skips_whole_message_before_charging(self):
         b = self.node("B", relay=True)
         b.set_relay_limit(2)

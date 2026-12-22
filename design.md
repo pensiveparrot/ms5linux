@@ -96,6 +96,8 @@ The freestanding Rust sender borrows payload slices. The Python reference builds
 
 Keep [message quotas](MS5P.md#shared-custody-quotas) on the owner row. Read both limits inside the transaction that reclaims expired messages and admits a new ID. Preserve one slot for the local node when it has no retained messages. Policy changes share the writer lock with admission. Completing a partial assembly and replaying a matching fragment use the existing slot. Report quota usage from the same snapshot as delivery state.
 
+After consent checks, capture peer message occupancy and fragment inventory in one transaction. Count retained messages across all destinations, excluding records that would expire at the peer's current tick. Use the same local reservation rule as admission. Keep full origin identifiers and matching retained keys inside the selector. A new ID needs both a remote slot and origin capacity. Existing transfers can continue even after quotas shrink. Release the peer snapshot before reserving a sender attempt and recheck admission at the receiver.
+
 Store one [relay payload ceiling](MS5P.md#relay-payload-limit) per simulated node. Read the next hop's ceiling with its partial inventory after checking consent. Use the largest payload across the sender's complete message when selecting a path. A relay repeats the check against the incoming fragment and the largest stored part in its own admission transaction. Preserve prior custody on policy changes and recheck the ceiling before forwarding. The ceiling is independent of the outgoing bandwidth bucket, which counts encoded bytes.
 
 ## MS5P delivery reporting

@@ -139,6 +139,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Run the three-node R05 outage drill against temporary stores and serial DATA frames. Record restart, loss, expiry, unavailable links, contact times, goodput and costs in the evidence package.
 - [x] Run R05 relay and recipient admission in child processes. Verify partial restart, final-fragment rollback, custody recovery and a single inbox copy after abrupt exits.
 - [x] Persist shared MS5P custody quotas and report available slots. Check the local reserve, policy changes, partial completion, rollback and version 9 migration.
+- [x] Check peer custody quotas before charging a simulated transfer. Test cross-destination limits, fallback, partial completion, lost receipts and read-only expiry.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
