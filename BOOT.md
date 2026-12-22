@@ -17,11 +17,12 @@ python tools/smoke.py
 python tools/power_test.py
 python tools/machine_smoke.py
 python tools/live_smoke.py
+python tools/install_smoke.py
 ~~~
 
-After all eight commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, the live ISO, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all nine commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live and installer ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
-The builder replaces build/ms5linux-x86_64.vdi and build/ms5linux-x86_64.iso. Keep both pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
+The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso and build/ms5linux-installer-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
 
@@ -43,6 +44,28 @@ The shell reports saved in RAM only. Expect three words, 14 bytes and the answer
 The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads four embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot in memory and retains the 32-file and 240-byte limits. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
 
 tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside a 4 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
+
+## Experimental installer ISO
+
+Only use fresh disposable VirtualBox disks on the tested EFI64 profile. This installer writes partitions. Do not attach personal data, shared disks or physical drives. For a session without disk writes, use the separate live ISO above.
+
+1. Build the media. From the repository root run the following command once for each new test target. The helper requires the matching build manifest, plan and installer ISO. It refuses existing paths and prints a random 16-character target ID.
+
+~~~powershell
+python tools/prepare_target.py build/test-target.vdi
+~~~
+
+2. Create a disposable EFI64 VM with two vCPUs, 4096 MiB RAM and no network. Attach test-target.vdi at SATA port zero and ms5linux-installer-x86_64.iso as the DVD at SATA port one. Select DVD boot and skip unattended installation.
+3. Compare the displayed ID with the helper output. To cancel press Esc. To proceed type uppercase ERASE, a space and the exact ID, then Enter. Any mismatch cancels immediately. Confirmation uses the firmware keyboard or COM1. There is no default selection for unmarked disks.
+4. Wait for the installation verified message. Power off the VM, disconnect the ISO and boot from the installed VDI. Write a file, run shutdown and start the VM again. Verify the file with cat. The installed guest has the persistent prototype shell and four programs, with no login or desktop.
+
+The first-party installer uses UEFI Block I/O before exiting firmware. The helper creates a new dynamic 64 GiB VDI with a preparation record in sector zero. It binds the target to this build's sector plan using CRC32. Firmware requires one matching non-removable writable whole disk with 512-byte sectors. The installer compares the handle, protocol address, media ID and preparation ID after confirmation, then checks planned sectors again. Only zero sectors and exact matches can precede a write outside the preparation sector. This is an opt-in test fixture. The marker and CRC provide no authentication and the installer does not scan every unallocated sector, detect encryption or support arbitrary disks.
+
+The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 34 KiB of application records. The rest remains unpartitioned. The disk still holds at most 32 text files. The kernel and applications come from the persistent build. A sparse plan stores one 64-bit LBA and 512 data bytes per record, including explicit zeros for both GPT tables, file data and the root. Each changed sector is read back. The installer flushes the payload before writing the backup and primary GPT headers, flushes again before replacing the preparation marker with the protective MBR, then flushes the completed disk.
+
+If interrupted before GPT publication, keep the original disk and matching media together. The same installer can resume after renewed confirmation when the marker is intact and all planned sectors are empty or match. Never recreate a marker on a used disk. Stop on any conflict and preserve the image for inspection. Torn sectors, interruptions during GPT publication and physical power loss remain unqualified. No general journal, generation rollback, resizing, account provisioning or recovery environment is provided.
+
+The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
 
 ## Offline machine profiles
 
@@ -123,8 +146,9 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile and two live VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `5af37817119b752b812575bcd6f4f49093652ca3525764d190e42e5078056e24`. The live ISO SHA-256 also matched across builds at `616cc7e60e9486c049febaedbb562e572129aca87551db82994f975c17f4f742`. Thirteen base, three extension, ten diagnostic storage, two profile, two live and nine installer-related VirtualBox boots passed. The experimental installer ISO SHA-256 is `e206b7d56f0e3e8929bc8cb41b1dae57550ad1e7acf1c18d62106355140c58ca`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
+- **install-clean.log** records keyboard confirmation. **install-cut.log** and **install.log** cover interrupted installation and retry. **installed-write.log** and **installed-restart.log** track the installed guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.

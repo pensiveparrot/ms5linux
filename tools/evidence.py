@@ -34,6 +34,15 @@ def evidence_files():
     yield ROOT/"BOOT.md"
     yield OUT/"ms5linux-x86_64.vdi"
     yield OUT/"ms5linux-x86_64.iso"
+    yield OUT/"ms5linux-installer-x86_64.iso"
+    yield OUT/"installer/plan.bin"
+    yield OUT/"install-media.log"
+    for phase in ("install", "install-clean", "install-wrong-id", "install-cancel", "install-occupied", "install-ambiguous",
+                  "install-cut", "installed-write", "installed-restart"):
+        yield OUT/f"{phase}.log"
+    yield OUT/"install.png"
+    yield OUT/"install-cancel.png"
+    yield OUT/"install-clean.png"
     yield OUT/"live-media.log"
     for phase in ("live", "live-control"):
         yield OUT/f"{phase}.log"
@@ -80,6 +89,28 @@ def package():
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"MS5 shutdown discarding RAM files" not in log):
             raise ValueError(f"missing live session evidence: {phase}")
+
+    setup = sha256(files["build/ms5linux-installer-x86_64.iso"]).hexdigest()
+    media = files["build/install-media.log"].splitlines()
+    if (len(media) != 2 or media[0] != f"Installer SHA256 {setup}".encode()
+            or not re.fullmatch(rb"Unchanged control VDI SHA256 [0-9a-f]{64}", media[1])):
+        raise ValueError("wrong installer evidence")
+    for phase, expected in (("install-cancel", b"MS5 installation cancelled"),
+                            ("install-wrong-id", b"MS5 installation cancelled"),
+                            ("install-clean", b"MS5 installation verified"),
+                            ("install-occupied", b"STOP conflicting target"),
+                            ("install-ambiguous", b"STOP no unique prepared"),
+                            ("install-cut", b"CUT installer data flushed"),
+                            ("install", b"MS5 installation verified")):
+        if expected not in files[f"build/{phase}.log"]:
+            raise ValueError(f"incomplete installer evidence: {phase}")
+    disk_id = re.search(rb"Target 64 GiB ID ([0-9a-f]{16})", files["build/install.log"])
+    if not disk_id or any(b"ERASE " + disk_id[1] not in files[f"build/{phase}.log"]
+                          for phase in ("install-cut", "install")):
+        raise ValueError("missing or mismatched installer target")
+    saved = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/installed-write.log"])
+    if not saved or b"cat profile\r\n" + saved[1] + b"\r\n" not in files["build/installed-restart.log"]:
+        raise ValueError("installed disk did not retain its marker")
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:

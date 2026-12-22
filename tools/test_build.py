@@ -13,6 +13,58 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class Installer(unittest.TestCase):
+    def test_target_creation_is_exclusive(self):
+        from prepare_target import prepare
+        from vdi import read_sector, inspect_disk
+        with TemporaryDirectory(dir=OUT) as folder:
+            path = Path(folder)/"target.vdi"
+            label = prepare(path)
+            self.assertEqual(inspect_disk(path)["capacity_bytes"], 64 << 30)
+            marker = read_sector(path, 0)
+            self.assertEqual(marker[:24], b"MS5NEW01" + label.encode())
+            self.assertEqual(unpack_from("<I", marker, 24)[0], crc32((OUT/"installer/plan.bin").read_bytes()))
+            before = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                prepare(path)
+            self.assertEqual(before, path.read_bytes())
+
+    def test_plan_and_dual_gpt(self):
+        from live_iso import iso
+        payload = (OUT/"installer/boot.efi").read_bytes()
+        plan = (OUT/"installer/plan.bin").read_bytes()
+        self.assertIn(plan, payload)
+        self.assertNotIn(b"CUT installer data flushed", payload)
+        self.assertEqual(iso(payload, installer=True), (OUT/"ms5linux-installer-x86_64.iso").read_bytes())
+        self.assertEqual(len(plan) % 520, 0)
+        sectors = dict(unpack_from("<Q512s", plan, i) for i in range(0, len(plan), 520))
+        self.assertEqual(len(sectors)*520, len(plan))
+        last = (64 << 21)-1
+        self.assertEqual(max(sectors), last)
+        self.assertEqual(list(sectors)[-3:], [last, 1, 0])
+        self.assertEqual(sectors[0][-2:], b"\x55\xaa")
+        self.assertEqual(unpack_from("<I", sectors[0], 458)[0], last)
+        for lba, backup, table in ((1, last, 2), (last, 1, last-32)):
+            header = bytearray(sectors[lba][:92])
+            self.assertEqual(header[:8], b"EFI PART")
+            checksum, = unpack_from("<I", header, 16)
+            pack_into("<I", header, 16, 0)
+            self.assertEqual(crc32(header), checksum)
+            self.assertEqual(unpack_from("<QQQQ", header, 24), (lba, backup, 34, last-33))
+            self.assertEqual(unpack_from("<Q", header, 72)[0], table)
+            entries = b"".join(sectors[s] for s in range(table, table+32))
+            self.assertEqual(crc32(entries), unpack_from("<I", header, 88)[0])
+        self.assertEqual(sectors[2], sectors[last-32])
+        root = 198656
+        self.assertEqual(b"".join(sectors[i] for i in range(root, root+34)), snapshot_v2()*2)
+        self.assertEqual(b"".join(sectors[i] for i in range(root+34, root+34+17*len(PROGRAMS))),
+                         (OUT/"live/programs.bin").read_bytes())
+        efi = (OUT/"boot.efi").read_bytes()
+        first = 2048 + 32 + 2*1536 + 3
+        image = b"".join(sectors[first+i] for i in range((len(efi)+511)//512))
+        self.assertEqual(image[:len(efi)], efi)
+
+
 class LiveOptical(unittest.TestCase):
     def test_catalog_and_firmware(self):
         data = (OUT/"ms5linux-x86_64.iso").read_bytes()

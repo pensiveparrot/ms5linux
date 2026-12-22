@@ -43,12 +43,13 @@ def identity(data):
 class Disk:
     """Only materialize touched MiB blocks, including the backup GPT."""
 
-    def __init__(self):
+    def __init__(self, blocks=BLOCKS):
+        self.sectors = blocks * (BLOCK // 512)
         self.blocks = {}
 
     def put(self, sector, data):
         offset = sector * 512
-        if sector < 0 or offset + len(data) > BLOCKS * BLOCK:
+        if sector < 0 or offset + len(data) > self.sectors * 512:
             raise ValueError("disk bounds")
         while data:
             index, start = divmod(offset, BLOCK)
@@ -62,7 +63,7 @@ class Disk:
     def gpt(self, program):
         mbr = bytearray(512)
         pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
-                  bytes([255]*3), 1, SECTORS - 1)
+                  bytes([255]*3), 1, self.sectors - 1)
         mbr[510:] = b"\x55\xaa"
         self.put(0, mbr)
         entries = bytearray(128 * 128)
@@ -76,7 +77,7 @@ class Disk:
                   identity(b"ms5-apps"), root + ROOT_SECTORS, root + ROOT_SECTORS - 1 + len(program)//512, 1 << 60, "MS5 apps".encode("utf-16le"))
         self.put(root + ROOT_SECTORS, program)
         self.put(root, snapshot_v2() * 2)
-        last = SECTORS - 1
+        last = self.sectors - 1
         for current, backup, table in [(1, last, 2), (last, 1, last - 32)]:
             header = bytearray(pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 65536,
                                     92, 0, 0, current, backup, 34, last - 33,
@@ -124,7 +125,7 @@ class Disk:
             digest.update(pack("<I", index))
             digest.update(self.blocks[index])
         ids = identity(digest.digest()) + identity(b"mod" + digest.digest())
-        publish(path, BLOCKS, self.blocks, self.blocks.__getitem__, ids=ids, replace=not exclusive)
+        publish(path, self.sectors // 2048, self.blocks, self.blocks.__getitem__, ids=ids, replace=not exclusive)
 
 
 def audit(payload, link_map):
@@ -253,6 +254,31 @@ def compile_efi(rustc, linker, dest, flags):
     return obj, efi, payload
 
 
+def installation_plan(payload, program):
+    """Sparse 64 GiB layout. Publish the protective MBR over the marker last."""
+    disk = Disk(65536)
+    disk.gpt(program)
+    disk.fat(payload)
+    records = {}
+    for block, data in disk.blocks.items():
+        for offset in range(0, BLOCK, 512):
+            sector = data[offset:offset+512]
+            lba = block*2048 + offset//512
+            # Include empty sectors inside the GPT tables, boot executable,
+            # application records and root so stale bytes cannot enter them.
+            boot = ESP + 32 + 2*1536
+            root = ESP + LENGTH
+            if (any(sector) or lba < 34 or lba >= disk.sectors-33
+                    or boot <= lba < boot + 3 + (len(payload)+511)//512
+                    or root <= lba < root + ROOT_SECTORS + len(program)//512):
+                records[lba] = sector
+    # Flush data before advertising it through either GPT header. LBA zero
+    # retains the provisioning marker until the final full-sector write.
+    publish = [disk.sectors-1, 1, 0]
+    order = sorted(records.keys() - set(publish)) + publish
+    return b"".join(pack("<Q", lba) + records[lba] for lba in order)
+
+
 def build(power_test=False):
     OUT.mkdir(exist_ok=True)
     rustc, linker = toolchain()
@@ -297,12 +323,22 @@ def build(power_test=False):
         optical = OUT/"ms5linux-x86_64.iso"
         optical.write_bytes(iso(live_payload))
         files.extend([ROOT/"tools/live_iso.py", live/"programs.bin", live_obj, live_efi, optical])
+        installer = OUT/"installer"
+        installer.mkdir(exist_ok=True)
+        plan = installer/"plan.bin"
+        plan.write_bytes(installation_plan(payload, program))
+        install_obj, install_efi, setup = compile_efi(rustc, linker, installer, ["--cfg", "installer"])
+        setup_iso = OUT/"ms5linux-installer-x86_64.iso"
+        setup_iso.write_bytes(iso(setup, installer=True))
+        files.extend([plan, install_obj, install_efi, setup_iso])
+        print(setup_iso, hashlib.sha256(setup_iso.read_bytes()).hexdigest())
         print(optical, hashlib.sha256(optical.read_bytes()).hexdigest())
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
     if not power_test:
         manifest["guest"].append("ISO/EFI/BOOT/BOOTX64.EFI with embedded MS5APP02 programs")
+        manifest["guest"].append("Installer ISO with 64 GiB sparse installation plan")
     (dest/"manifest.json").write_text(json.dumps(manifest, indent=2))
     print(path, manifest["sha256"][path.relative_to(ROOT).as_posix()])
     return path

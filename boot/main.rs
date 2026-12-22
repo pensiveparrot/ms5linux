@@ -7,6 +7,8 @@ mod font;
 mod frames;
 mod fs;
 mod input;
+#[cfg(installer)]
+mod install;
 mod irq;
 mod kernel;
 mod keyboard;
@@ -38,7 +40,9 @@ fn halt() -> ! {
 #[repr(C)]
 struct System {
     header: [u64; 3],
-    vendor_to_stdin: [usize; 5],
+    vendor_to_stdin: [usize; 3],
+    stdin: *mut usize,
+    stdout_handle: usize,
     stdout: *mut Console,
     stderr_and_runtime: [usize; 3],
     boot: *const Services,
@@ -57,7 +61,11 @@ struct Services {
     header: [u64; 3],
     before_map: [usize; 4],
     map: extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize,
-    before_exit: [usize; 21],
+    before_protocol: [usize; 11],
+    protocol: extern "efiapi" fn(usize, *const u32, *mut *mut u8) -> usize,
+    before_handles: [usize; 2],
+    handles: extern "efiapi" fn(u32, *const u32, usize, *mut usize, *mut usize) -> usize,
+    before_exit: [usize; 6],
     exit: extern "efiapi" fn(usize, usize) -> usize,
     before_locate: [usize; 10],
     locate: console::Locate,
@@ -68,6 +76,7 @@ struct Map([u8; 131072]);
 static mut MAP: Map = Map([0; 131072]);
 
 #[no_mangle]
+#[cfg_attr(installer, allow(unreachable_code))]
 unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize {
     serial::init();
     serial::print(b"MS5 EFI\r\n");
@@ -82,7 +91,11 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const System) -> usize
         }
         ((*console).output)(console, line.as_ptr());
     }
+    #[cfg(installer)]
+    let _ = image;
     let bs = &*(*system).boot;
+    #[cfg(installer)]
+    install::run(&*system, bs);
     console::discover(bs.locate);
     power::init((*system).config, (*system).config_count);
     let (mut key, mut stride, mut version) = (0, 0, 0);

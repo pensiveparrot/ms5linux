@@ -53,7 +53,7 @@ def record(name, sector, size, directory=False):
             + bytes([len(name)]) + name).ljust(length, b"\0")
 
 
-def iso(payload):
+def iso(payload, *, installer=False):
     esp = fat12(payload)
     total = IMAGE + len(esp)//SECTOR
     result = bytearray(total*SECTOR)
@@ -67,7 +67,7 @@ def iso(payload):
     primary = bytearray(SECTOR)
     primary[:7] = b"\x01CD001\x01"
     primary[8:40] = b"MS5LINUX".ljust(32)
-    primary[40:72] = b"MS5LIVE".ljust(32)
+    primary[40:72] = (b"MS5INSTALL" if installer else b"MS5LIVE").ljust(32)
     primary[80:88] = both(total)
     primary[120:132] = both(1, 2)*2 + both(SECTOR, 2)
     primary[132:140] = both(10)
@@ -83,6 +83,8 @@ def iso(payload):
     for sector, endian in ((19, "<"), (20, ">")):
         put(sector, pack(endian+"BBIH2x", 1, 0, 21, 1))
     notice = b"ms5linux experimental live session. Files in RAM are lost on restart.\r\n"
+    if installer:
+        notice = b"Experimental ms5linux installer for prepared disposable VirtualBox disks only.\r\n"
     put(21, root + record(b"\1", 21, SECTOR, True)
         + record(b"BOOT.CAT;1", CATALOG, SECTOR)
         + record(b"EFI.IMG;1", IMAGE, len(esp))

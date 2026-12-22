@@ -1,0 +1,239 @@
+//! Opt-in EFI installer for disposable, explicitly provisioned VirtualBox disks.
+use crate::{Services, System};
+use core::ptr::{addr_of_mut, null_mut};
+
+const BLOCK_IO: [u32; 4] = [0x964e5b21, 0x11d26459, 0xa000398e, 0x3b7269c9];
+const SECTORS: u64 = 64 * 1024 * 2048;
+const PLAN: &[u8] = include_bytes!("../build/installer/plan.bin");
+const _: () = assert!(PLAN.len() > 0 && PLAN.len() % 520 == 0);
+
+#[repr(C)]
+struct Media {
+    id: u32,
+    removable: u8,
+    present: u8,
+    partition: u8,
+    read_only: u8,
+    caching: u8,
+    size: u32,
+    align: u32,
+    last: u64,
+}
+
+type Transfer = extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> usize;
+
+#[repr(C)]
+struct BlockIo {
+    revision: u64,
+    media: *const Media,
+    reset: usize,
+    read: Transfer,
+    write: Transfer,
+    flush: extern "efiapi" fn(*mut BlockIo) -> usize,
+}
+
+#[repr(align(4096))]
+struct Buffer([u8; 512]);
+static mut BUFFER: Buffer = Buffer([0; 512]);
+
+#[derive(PartialEq)]
+struct Target {
+    handle: usize,
+    io: *mut BlockIo,
+    media: u32,
+    label: [u8; 16],
+}
+
+impl Target {
+    unsafe fn read(&self, lba: u64) -> Option<[u8; 512]> {
+        let buf = addr_of_mut!(BUFFER.0);
+        if lba >= SECTORS || ((*self.io).read)(self.io, self.media, lba, 512, buf.cast()) != 0 {
+            return None;
+        }
+        Some(*buf)
+    }
+
+    unsafe fn write(&self, lba: u64, bytes: &[u8]) -> Option<()> {
+        let buf = addr_of_mut!(BUFFER.0);
+        if lba >= SECTORS || bytes.len() != 512 {
+            return None;
+        }
+        (*buf).copy_from_slice(bytes);
+        if ((*self.io).write)(self.io, self.media, lba, 512, buf.cast()) != 0 {
+            return None;
+        }
+        Some(())
+    }
+
+    // Each pass accepts only empty sectors or exact data from this build.
+    unsafe fn apply(&self, write: bool) -> Option<()> {
+        for record in PLAN.chunks_exact(520) {
+            let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+            let expected = record.get(8..)?;
+            if write && lba == SECTORS - 1 {
+                if ((*self.io).flush)(self.io) != 0 {
+                    return None;
+                }
+                #[cfg(install_cut)]
+                {
+                    crate::serial::print(b"CUT installer data flushed\r\n");
+                    crate::halt()
+                }
+            }
+            let current = self.read(lba)?;
+            if lba != 0 {
+                if current == expected {
+                    continue;
+                }
+                if current.iter().any(|&b| b != 0) {
+                    return None;
+                }
+            } else if current.get(8..24)? != self.label || !current.starts_with(b"MS5NEW01") {
+                return None;
+            }
+            if write {
+                if lba == 0 && ((*self.io).flush)(self.io) != 0 {
+                    return None;
+                }
+                self.write(lba, expected)?;
+                if self.read(lba)? != expected {
+                    return None;
+                }
+            }
+        }
+        if write && ((*self.io).flush)(self.io) != 0 {
+            return None;
+        }
+        Some(())
+    }
+}
+
+unsafe fn discover(bs: &Services, checksum: &[u8; 4]) -> Option<Target> {
+    let mut handles = [0usize; 64];
+    let mut bytes = core::mem::size_of_val(&handles);
+    if (bs.handles)(2, BLOCK_IO.as_ptr(), 0, &mut bytes, handles.as_mut_ptr()) != 0 {
+        return None;
+    }
+    let mut found = None;
+    for &handle in handles.get(..bytes / 8)? {
+        let mut ptr = null_mut();
+        if (bs.protocol)(handle, BLOCK_IO.as_ptr(), &mut ptr) != 0 {
+            return None;
+        }
+        let io = ptr.cast::<BlockIo>();
+        let m = io.as_ref()?.media.as_ref()?;
+        if m.partition != 0
+            || m.removable != 0
+            || m.present == 0
+            || m.size != 512
+            || m.last != SECTORS - 1
+        {
+            continue;
+        }
+        if m.align > 4096 {
+            return None;
+        }
+        let mut target = Target {
+            handle,
+            io,
+            media: m.id,
+            label: [0; 16],
+        };
+        let sector = target.read(0)?;
+        if !sector.starts_with(b"MS5NEW01") {
+            continue;
+        }
+        if found.is_some()
+            || m.read_only != 0
+            || &sector[24..28] != checksum
+            || sector[28..].iter().any(|&b| b != 0)
+            || !sector[8..24].iter().all(u8::is_ascii_hexdigit)
+        {
+            return None;
+        }
+        target.label = sector[8..24].try_into().ok()?;
+        found = Some(target);
+    }
+    found
+}
+
+unsafe fn show(system: &System, message: &[u8]) {
+    if let Some(console) = system.stdout.as_ref() {
+        let mut text = [0u16; 128];
+        for (out, &byte) in text.iter_mut().take(127).zip(message) {
+            *out = byte as u16;
+        }
+        (console.output)(system.stdout, text.as_ptr());
+    }
+}
+
+unsafe fn confirm(system: &System, label: &[u8; 16]) -> bool {
+    let mut expected = b"ERASE ".iter().chain(label);
+    loop {
+        let mut key = [0u16; 2];
+        // Firmware multiplexes PS/2 and COM1. Direct UART polling here
+        // would reorder input already buffered by the EFI console.
+        let byte = if !system.stdin.is_null() {
+            let read: extern "efiapi" fn(*mut usize, *mut u16) -> usize =
+                core::mem::transmute(*system.stdin.add(1));
+            if read(system.stdin, key.as_mut_ptr()) != 0 {
+                continue;
+            }
+            if key[1] > 127 {
+                return false;
+            }
+            key[1] as u8
+        } else {
+            return false;
+        };
+        if byte == 13 {
+            return expected.next().is_none();
+        }
+        if expected.next() != Some(&byte) {
+            return false;
+        }
+        show(system, &[byte]);
+    }
+}
+
+pub unsafe fn run(system: &System, bs: &Services) -> ! {
+    show(
+        system,
+        b"MS5 experimental installer - disposable VirtualBox targets only\r\n",
+    );
+    let checksum = (!crate::fs::crc_update(u32::MAX, PLAN)).to_le_bytes();
+    let Some(target) = discover(bs, &checksum) else {
+        show(system, b"STOP no unique prepared 64 GiB disk\r\n");
+        crate::halt()
+    };
+    if target.apply(false).is_none() {
+        show(system, b"STOP conflicting target data\r\n");
+        crate::halt()
+    }
+    show(system, b"Target 64 GiB ID ");
+    show(system, &target.label);
+    show(
+        system,
+        b"\r\nErase prepared disk. Back up first. GPT: 96 MiB EFI, 17 KiB root, 34 KiB apps.\r\n",
+    );
+    show(
+        system,
+        b"Type ERASE followed by a space and the ID, then Enter. Esc cancels.\r\n",
+    );
+    if !confirm(system, &target.label) {
+        show(system, b"\r\nMS5 installation cancelled\r\n");
+    } else if discover(bs, &checksum).as_ref() != Some(&target) || target.apply(false).is_none() {
+        show(system, b"\r\nSTOP target changed\r\n");
+    } else if target.apply(true).is_none() {
+        show(
+            system,
+            b"\r\nSTOP write or verification failed. Preserve disk for inspection.\r\n",
+        );
+    } else {
+        show(
+            system,
+            b"\r\nMS5 installation verified. Power off, remove ISO, then boot SATA port zero.\r\n",
+        );
+    }
+    crate::halt()
+}
