@@ -70,6 +70,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M4 · Workstation and VM setup — OS-04, VM-03
 
+- [x] Implement MS5P draft framing in freestanding Rust and a Python host reference. Check shared byte vectors, serial boundaries, relay budgets and bounded in-memory DATA assembly on the host.
+- [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
 - [x] Create and review stopped machine profiles on the development host. Save CPU, RAM, VDI identity, read-only ISO and boot order. Test cancellation, process restart, media changes and two external boots.

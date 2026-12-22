@@ -1,6 +1,6 @@
 # MS5P • peer networking during outages
 
-Protocol design draft 0.1. Experimental. No implementation or interoperability evidence.
+Protocol design draft 0.1. Experimental. Rust and Python framing prototypes share test vectors. Guest sockets, authenticated transport, persistent custody and network interoperability remain open.
 
 ## Service model
 
@@ -39,6 +39,34 @@ All unsigned integers use network byte order. One datagram contains one frame. S
 Message types 1 through 8 represent HELLO, CAPABILITIES, ROUTE, DATA, HOP_ACK, RECEIPT, CANCEL and ERROR. Start with a 1,024-byte maximum payload, 256 fragments, eight hops and 24-hour lifetime. Negotiate smaller payloads for slow links. Cap reassembled size at 256 KiB. Split larger files into independently resumable objects with an authenticated manifest. Reject zero fragment counts and indices outside the declared count.
 
 The next draft must freeze payload schemas, protected field coverage, negotiation, error codes and canonical encodings before independent implementations can interoperate. Keep mutable relay metadata separate from immutable sender and destination bindings. Never accept a relay acknowledgment as recipient proof.
+
+### Framing prototype
+
+Run `python tools/test_ms5p.py` with the development toolchain. The [freestanding Rust library](protocol/ms5p/lib.rs) uses caller-owned buffers and borrowed payloads. The [Python reference](tools/ms5p.py) uses a separate network-order struct definition. Both are tested on the development host. Neither is linked into the bootable images.
+
+The current test profile counts only protected payload bytes against a negotiated limit of 1 through 1024. The largest datagram is 1062 bytes. Serial adds a four-byte unsigned big-endian length counting the header and payload, for a maximum of 1066 bytes on the stream. The framing layer permits empty payloads and preserves the priority byte. Type-specific validation is pending. Reject every nonzero flag, unknown type, invalid fragment range, zero lifetime and values above the draft limits.
+
+For serial input, keep an incomplete record and retry with more bytes. The Rust parser returns the untouched suffix after one record. The Python reader consumes one record from a blocking stream and raises EOFError on truncation. Discard the stream on framing errors. Both check the prefix before waiting for a header and check the header before waiting for a payload. Never use an unverified length to size a receive buffer.
+
+The Rust relay helper accepts a monotonic custody duration. It charges fractional seconds as whole seconds, decrements hops and refuses expiry or an oversized outgoing fragment. A frame with zero remaining hops can be parsed for local handling. A relay must check the outgoing limit before accepting custody. The prototype cannot re-fragment protected data.
+
+For DATA, each in-memory assembly has one caller-supplied sender key, one message ID and up to 256 borrowed payloads. The caller must verify sender identity and enforce per-peer quotas. Matching retries leave the original bytes and deadline intact. Reject conflicting payloads at the same index. Newly accepted fragments can shorten the deadline. Use one monotonic clock for all calls and discard incomplete assemblies on restart. Only a complete, unexpired set can be copied in order into the output buffer. The result still needs authentication before inbox use. No state here establishes custody or delivery.
+
+### Shared framing vectors
+
+These synthetic byte strings test framing only. The payloads have no cryptographic or receipt semantics. Spaces separate fields.
+
+- [DATA datagram](protocol/ms5p/data.bin), fragment 255 of 256 with eight remaining hops and 86400 seconds.
+
+~~~text
+4d533550 01 04 0000 00000005 00112233445566778899aabbccddeeff 08 02 00ff 0100 00015180 00ff804d35
+~~~
+
+- [Serial RECEIPT](protocol/ms5p/receipt.serial), a 40-byte frame after its prefix with one second remaining and zero hops.
+
+~~~text
+00000028 4d533550 01 06 0000 00000002 ffeeddccbbaa99887766554433221100 00 01 0000 0001 00000001 dead
+~~~
 
 ## Delivery state machine
 
