@@ -683,6 +683,64 @@ class Rescue(unittest.TestCase):
         self.assertEqual(exchange(self.target, "limit", copy)["nonzero_sectors"], 11)
         self.assertTrue(compare(disk, copy)["equal"])
 
+    def test_ramdisk_compact_roundtrip(self):
+        from ramdisk import exchange
+        from vdi import BLOCK, compare, publish, write_sector
+        disk = self.source.with_name("sparse.vdi")
+        copy = self.source.with_name("copy.vdi")
+        block = bytearray(BLOCK)
+        for i in range(64):
+            start = i*512 + (i % 16)*32
+            block[start:start+32] = bytes([i+1])*32
+        publish(disk, 1, [0], lambda _: bytes(block))
+        empty = self.snapshot(0, [])
+        self.fixture(empty, empty)
+        report = exchange(self.source, "data", self.target, source=disk)
+        self.assertEqual(report["archive_files"], 14)
+        self.assertEqual(exchange(self.target, "data", copy)["nonzero_sectors"], 64)
+        self.assertTrue(compare(disk, copy)["equal"])
+        write_sector(disk, 64, bytes([1])*512)
+        with self.assertRaisesRegex(ValueError, "64 nonzero"):
+            exchange(self.source, "data", disk.with_name("extra.vdi"), source=disk, review=True)
+
+    def test_ramdisk_explicit_compact_import(self):
+        from ramdisk import exchange
+        from vdi import create, compare, write_sector
+        empty = self.snapshot(0, [])
+        self.fixture(empty, empty)
+        disk = self.source.with_name("small.vdi")
+        copy = self.source.with_name("copy.vdi")
+        create(disk, 1)
+        write_sector(disk, 2047, b"A" + bytes(510) + b"B")
+        plan = exchange(self.source, "tiny", self.target, source=disk, review=True)
+        self.assertEqual(plan["archive_files"], 3)
+        saved = exchange(self.source, "tiny", self.target, source=disk, compact=True)
+        self.assertEqual(saved["archive_files"], 1)
+        exchange(self.target, "tiny", copy)
+        self.assertTrue(compare(disk, copy)["equal"])
+
+    def test_ramdisk_compact_validation(self):
+        from base64 import b64encode
+        from struct import pack
+        from zlib import crc32
+        from ramdisk import decode
+
+        def archive(record, count=1):
+            body = b64encode(record)
+            header = pack("<IBHB", 2048, count, len(body), 0)
+            return b"MS5RAM02" + b64encode(header + pack("<I", crc32(header + body))) + body
+
+        key = pack("<IH", 0, 1)
+        record = key + bytes([1])*32 + bytes(1)
+        good = archive(record)
+        self.assertEqual(decode({b"x": good}, b"x")[1], 1)
+        for bad in (archive(bytes(6)), archive(key), archive(key + bytes(33)),
+                    archive(record[:-1] + b"x"), archive(record + bytes(3)),
+                    archive(record*2, 2), archive(pack("<IH", 2048, 1) + record[6:]),
+                    good[:-1] + b"B"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                decode({b"x": bad}, b"x")
+
     def test_ramdisk_rejections(self):
         from ramdisk import exchange
         from vdi import create, locked, write_sector
@@ -699,7 +757,7 @@ class Rescue(unittest.TestCase):
             exchange(self.source, "test", self.target, source=disk)
         for sector in range(1, 12):
             write_sector(disk, sector, bytes([sector])*512)
-        with self.assertRaisesRegex(ValueError, "11 nonzero"):
+        with self.assertRaisesRegex(ValueError, "exceeds 32 file slots"):
             exchange(self.source, "test", self.target, source=disk)
         self.assertFalse(self.target.exists())
         with self.assertRaises(FileExistsError):

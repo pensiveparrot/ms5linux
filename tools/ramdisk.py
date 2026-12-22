@@ -1,4 +1,4 @@
-"""Exchange MS5RAM01 archives and standalone VDIs on a powered-off guest."""
+"""Exchange guest RAM disk archives and standalone VDIs on a powered-off guest."""
 import argparse
 from base64 import b64decode, b64encode
 import json
@@ -13,6 +13,8 @@ from rescue import inspect_snapshots, valid_name
 import vdi
 
 MAGIC = b"MS5RAM01"
+COMPACT = b"MS5RAM02"
+MAX_SECTORS = 64
 SECTORS = vdi.BLOCK // 512
 LIMIT = (32 * 240 - 20) // 688
 
@@ -21,34 +23,77 @@ def part(name, index):
     return name if not index else name + f".{index:02}".encode()
 
 
+def pack_sector(raw):
+    groups = [raw[i:i+32] for i in range(4, 516, 32)]
+    mask = sum(1 << i for i, group in enumerate(groups) if any(group))
+    data = b"".join(group for group in groups if any(group))
+    return raw[:4] + pack("<H", mask) + data + bytes(-len(data) % 3)
+
+
+def records(body, count, compact):
+    if b"=" in body:
+        raise ValueError("unexpected archive padding")
+    raw = b64decode(body, validate=True)
+    for _ in range(count):
+        if not compact:
+            if len(raw) < 516:
+                raise ValueError("invalid archive sector length")
+            yield unpack("<I512s", raw[:516])
+            raw = raw[516:]
+            continue
+        if len(raw) < 6:
+            raise ValueError("truncated compact record")
+        lba, mask = unpack("<IH", raw[:6])
+        length = mask.bit_count() * 32
+        end = 6 + length + (-length % 3)
+        if not mask or len(raw) < end or any(raw[6+length:end]):
+            raise ValueError("invalid compact sector mask, length or padding")
+        groups = iter(raw[i:i+32] for i in range(6, 6+length, 32))
+        sector = bytearray(512)
+        for i in range(16):
+            if mask & (1 << i):
+                group = next(groups)
+                if not any(group):
+                    raise ValueError("empty compact group")
+                sector[i*32:i*32+32] = group
+        yield lba, sector
+        raw = raw[end:]
+    if raw:
+        raise ValueError("trailing archive data")
+
+
 def decode(files, name):
     first = files.get(name, b"")
-    if not first.startswith(MAGIC) or len(first) < 20:
-        raise ValueError("missing or invalid MS5RAM01 archive")
-    header = b64decode(first[8:20], validate=True)
-    if len(header) != 9:
+    if not first.startswith((MAGIC, COMPACT)):
+        raise ValueError("missing or invalid RAM disk archive")
+    compact = first.startswith(COMPACT)
+    start = 24 if compact else 20
+    header = b64decode(first[8:start], validate=True)
+    if len(header) != (12 if compact else 9):
         raise ValueError("invalid archive header")
-    sectors, count, checksum = unpack("<IBI", header)
+    if compact:
+        sectors, count, size, reserved, checksum = unpack("<IBHBI", header)
+        if reserved or size > 32*240-start:
+            raise ValueError("invalid compact archive header")
+    else:
+        sectors, count, checksum = unpack("<IBI", header)
+        size = count * 688
     blocks, remainder = divmod(sectors, SECTORS)
-    if remainder or not 1 <= blocks <= vdi.MAX_BLOCKS or count > LIMIT:
+    if remainder or not 1 <= blocks <= vdi.MAX_BLOCKS or count > (MAX_SECTORS if compact else LIMIT):
         raise ValueError("invalid archive capacity or sector count")
-    length = 20 + count * 688
+    length = start + size
     pieces = []
     for index, offset in enumerate(range(0, length, 240)):
         piece = files.get(part(name, index), b"")
         if len(piece) != min(240, length-offset):
             raise ValueError(f"missing or malformed archive part {index}")
         pieces.append(piece)
-    body = b"".join(pieces)[20:]
-    if crc32(header[:5] + body) != checksum:
+    body = b"".join(pieces)[start:]
+    if crc32(header[:-4] + body) != checksum:
         raise ValueError("archive checksum mismatch")
     disk = Disk(blocks)
     seen = set()
-    for offset in range(0, len(body), 688):
-        raw = b64decode(body[offset:offset+688], validate=True)
-        if len(raw) != 516:
-            raise ValueError("invalid archive sector length")
-        lba, data = unpack("<I512s", raw)
+    for lba, data in records(body, count, compact):
         if lba >= sectors or lba in seen or not any(data):
             raise ValueError("invalid or duplicate archive sector")
         disk.put(lba, data)
@@ -56,7 +101,7 @@ def decode(files, name):
     return disk, count
 
 
-def encode(stream, image, name):
+def encode(stream, image, name, compact=False):
     records = []
     for index, slot in enumerate(image.slots):
         if slot >= vdi.FREE - 1:
@@ -67,20 +112,28 @@ def encode(stream, image, name):
         for offset in range(0, vdi.BLOCK, 512):
             data = block[offset:offset+512]
             if any(data):
-                if len(records) == LIMIT:
-                    raise ValueError("guest supports at most 11 nonzero sectors")
+                if len(records) == MAX_SECTORS:
+                    raise ValueError("guest supports at most 64 nonzero sectors")
                 records.append(pack("<I", index*SECTORS + offset//512) + data)
-    body = b64encode(b"".join(records))
+    compact = compact or len(records) > LIMIT
+    body = b64encode(b"".join(map(pack_sector, records) if compact else records))
     header = pack("<IB", len(image.slots)*SECTORS, len(records))
-    archive = MAGIC + b64encode(header + pack("<I", crc32(header + body))) + body
+    if compact:
+        if len(body) > 32*240-24:
+            raise ValueError("archive exceeds 32 file slots")
+        header += pack("<HB", len(body), 0)
+    magic = COMPACT if compact else MAGIC
+    archive = magic + b64encode(header + pack("<I", crc32(header + body))) + body
     parts = {part(name, i): archive[pos:pos+240] for i, pos in enumerate(range(0, len(archive), 240))}
     return parts, len(records)
 
 
-def exchange(guest, archive, target, *, source=None, generation=None, fixed=False, review=False):
+def exchange(guest, archive, target, *, source=None, generation=None, fixed=False, review=False, compact=False):
     name = archive.encode("ascii")
     if len(name) > 13 or not valid_name(name):
         raise ValueError("choose an archive filename of 1 to 13 valid characters")
+    if compact and source is None:
+        raise ValueError("--compact applies only to imports")
     if fixed and source is not None:
         raise ValueError("--fixed applies only to exported disks")
     vdi.check_path(target)
@@ -96,7 +149,7 @@ def exchange(guest, archive, target, *, source=None, generation=None, fixed=Fals
         else:
             with vdi.locked(source) as media:
                 disk = vdi.parse(media)
-                parts, count = encode(media, disk, name)
+                parts, count = encode(media, disk, name, compact)
             if files.keys() & parts.keys():
                 raise ValueError("archive filename exists")
             if len(files) + len(parts) > 32:
@@ -128,7 +181,8 @@ if __name__ == "__main__":
         sub.add_argument("guest", type=Path, help="stopped ms5linux guest VDI")
         sub.add_argument("archive", help="guest archive base filename")
         if action == "import":
-            sub.add_argument("source", type=Path, help="standalone VDI with up to 11 nonzero sectors")
+            sub.add_argument("--compact", action="store_true", help="omit zero groups even on small disks")
+            sub.add_argument("source", type=Path, help="standalone VDI with up to 64 nonzero sectors")
         else:
             sub.add_argument("--fixed", action="store_true", help="materialize the full disk capacity")
         sub.add_argument("target", type=Path, help="unused output VDI path")

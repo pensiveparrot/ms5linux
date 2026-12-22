@@ -647,7 +647,9 @@ vm media
 
 Restore creates an independent detached disk with a fresh ID. Use that ID to [attach it to an empty drive](#move-a-ram-disk-between-stopped-handles). Subsequent writes change only the RAM copy. Save again under a new name to keep a separate copy or update the existing archive as described below.
 
-An archive occupies one file for a blank disk, three for one nonzero sector, 24 for eight and 32 for eleven. **Only disks with at most 11 nonzero sectors can be saved.** An 11-sector archive requires the entire file table. Check `df` for free slots before saving. A larger RAM disk stays usable in memory after a refused save. If an archive fills all 32 slots, export it to a separate VDI on the host before freeing slots. To work with the disk inside the guest, restore it to RAM first and verify its detached ID before removing the saved archive to make room for a VM plan. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
+By default, a blank disk uses one file, one nonzero sector uses three files, eight use 24 and eleven use all 32. For 12 to 64 nonzero sectors the shell automatically skips empty 32-byte groups. Use `vm media save 1 backup compact` to request this format for smaller disks too. A disk with one occupied group in each of 64 sectors uses 14 files. Dense data can exceed the 7,680-byte limit even in compact mode. Updates keep compact archives compact.
+
+Check `df` for free slots before saving. A larger RAM disk stays usable in memory after a refused save. If an archive fills all 32 slots, export it to a separate VDI on the host before freeing slots. To work with the disk inside the guest, restore it to RAM first and verify its detached ID before removing the saved archive to make room for a VM plan. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
 
 ### Update a saved RAM disk
 
@@ -669,7 +671,7 @@ To recover the old disk immediately after an update, run `vm media restore backu
 
 ### List and remove saved RAM disks
 
-Run `vm media archives` for the current filesystem snapshot or `vm media archives previous` for the preceding snapshot. The shell checks files beginning with `MS5RAM01` and reports each valid archive's capacity in MiB, nonzero sectors and file count. Invalid candidates are listed separately. A missing header cannot be discovered this way. Use `ls` to look for orphaned parts.
+Run `vm media archives` for the current filesystem snapshot or `vm media archives previous` for the preceding snapshot. The shell checks files beginning with `MS5RAM01` or `MS5RAM02` and reports each valid archive's capacity in MiB, nonzero sectors and file count. Invalid candidates are listed separately. A missing header cannot be discovered this way. Use `ls` to look for orphaned parts.
 
 To remove a saved archive, preview the exact filenames first. For example, run `vm media remove backup`. Check every listed name. To proceed, type `vm media remove backup confirm` as the next filesystem command. Any intervening filesystem command cancels the preview.
 
@@ -689,7 +691,7 @@ python tools/ramdisk.py import build/working.vdi imported build/data.vdi build/r
 
 Export creates a standalone dynamic VDI containing the archived sectors at their original addresses. Other sectors read as zero. Add `--fixed` to both export commands to allocate the entire capacity. A large fixed export can require up to 256 GiB plus metadata. The archive supplies only disk contents. It does not install a bootloader.
 
-Import reads a fixed or dynamic VDI containing at most 11 nonzero 512-byte sectors. It creates a **new bootable ms5linux guest** with the selected guest files plus the archive, local boot and application binaries and two identical generation-zero snapshots. This starts a new history. Boot the rebuilt guest and run `vm media restore imported`. Use `vm media compare` with the IDs of the restored original and imported disks to check equality.
+Import reads a fixed or dynamic VDI containing up to 64 nonzero 512-byte sectors if the archive fits. Add `--compact` to the import command to skip empty groups for smaller disks. Use `--review` to check the file count without creating an image. It creates a **new bootable ms5linux guest** with the selected guest files plus the archive, local boot and application binaries and two identical generation-zero snapshots. This starts a new history. Boot the rebuilt guest and run `vm media restore imported`. Use `vm media compare` with the IDs of the restored original and imported disks to check equality.
 
 Both commands select the newest valid guest snapshot by default. Use `--generation N` to select a specific valid snapshot. Review validates the inputs and estimates the output file length and space shortfall without writing. Actual conversion repeats the checks. The JSON capacity and file length describe the output VDI. Neither command edits its inputs.
 

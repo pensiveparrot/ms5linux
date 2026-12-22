@@ -4,6 +4,10 @@ use super::{Scratch, Status, SECTOR};
 use crate::fs::{crc_update, decimal, print, store, unpack, valid_name, Review, Root, Snapshot, TEXT_BYTES};
 
 const MAGIC: &[u8; 8] = b"MS5RAM01";
+const COMPACT: &[u8; 8] = b"MS5RAM02";
+const PACKED_HEADER: usize = 24;
+const GROUP: usize = 32;
+const TOO_LARGE: &[u8] = b"error: archive exceeds 32 file slots\r\n";
 const HEADER: usize = 20;
 const RECORD: usize = 688; // Base64 of little-endian LBA and 512 bytes.
 const ARCHIVE_LIMIT: usize = (32 * TEXT_BYTES - HEADER) / RECORD;
@@ -48,12 +52,97 @@ fn checksum(header: &[u8; 9], records: &[u8]) -> u32 {
 }
 
 impl Scratch {
-    fn archive(&self, workspace: &mut [u8]) -> Result<usize, &'static [u8]> {
-        let count = self.occupied();
-        if count > ARCHIVE_LIMIT {
-            return Err(b"error: archive holds at most 11 nonzero sectors\r\n");
+    // Each record starts with a little-endian LBA and a 16-bit occupancy
+    // mask. Concatenate the occupied groups and zero-pad to a Base64 triple.
+    fn pack(&self, workspace: &mut [u8]) -> Result<usize, &'static [u8]> {
+        let (prefix, body) = workspace.split_at_mut_checked(PACKED_HEADER).ok_or(INVALID)?;
+        let mut used = 0usize;
+        for &lba in self.keys.iter().flatten() {
+            let mut sector = [0; SECTOR];
+            self.read(lba, &mut sector)?;
+            let mut mask = 0u16;
+            let mut data = [0; 513];
+            let mut slots = data.chunks_exact_mut(GROUP);
+            for (i, group) in (0..16).zip(sector.chunks_exact(GROUP)) {
+                if group.iter().any(|&b| b != 0) {
+                    mask |= 1 << i;
+                    slots.next().ok_or(INVALID)?.copy_from_slice(group);
+                }
+            }
+            let triples = (mask.count_ones() as usize * GROUP + 2) / 3;
+            let end = used.saturating_add(8 + triples * 4);
+            let record = body.get_mut(used..end).ok_or(TOO_LARGE)?;
+            let (key, payload) = record.split_at_mut_checked(8).ok_or(INVALID)?;
+            let mut fields = [0; 6];
+            fields[..4].copy_from_slice(&lba.to_le_bytes());
+            fields[4..].copy_from_slice(&mask.to_le_bytes());
+            encode(&fields, key);
+            encode(&data, payload);
+            used = end;
         }
+        let mut header = [0; 12];
+        header[..4].copy_from_slice(&self.sectors.to_le_bytes());
+        header[4] = self.occupied() as u8;
+        header[5..7].copy_from_slice(&(used as u16).to_le_bytes());
+        let crc = !crc_update(crc_update(u32::MAX, &header[..8]), body.get(..used).ok_or(INVALID)?);
+        header[8..].copy_from_slice(&crc.to_le_bytes());
+        let (magic, fields) = prefix.split_at_mut_checked(8).ok_or(INVALID)?;
+        magic.copy_from_slice(COMPACT);
+        encode(&header, fields);
+        Ok(PACKED_HEADER.saturating_add(used))
+    }
+
+    fn unpack_compact(header: &[u8; 12], mut body: &[u8]) -> Result<Self, &'static [u8]> {
+        let sectors = u32::from_le_bytes(header[..4].try_into().map_err(|_| INVALID)?);
+        let crc = !crc_update(crc_update(u32::MAX, &header[..8]), body);
+        if !(2048..=536870912).contains(&sectors) || sectors % 2048 != 0
+            || header[7] != 0 || header[8..] != crc.to_le_bytes()
+        {
+            return Err(INVALID);
+        }
+        let mut disk = Self::blank(sectors);
+        for _ in 0..header[4] {
+            let (key, rest) = body.split_at_checked(8).ok_or(INVALID)?;
+            let mut fields = [0; 6];
+            decode(key, &mut fields)?;
+            let lba = u32::from_le_bytes(fields[..4].try_into().map_err(|_| INVALID)?);
+            let mask = u16::from_le_bytes([fields[4], fields[5]]);
+            if mask == 0 || lba >= sectors || disk.keys.contains(&Some(lba)) {
+                return Err(INVALID);
+            }
+            let length = mask.count_ones() as usize * GROUP;
+            let (payload, tail) = rest.split_at_checked((length + 2) / 3 * 4).ok_or(INVALID)?;
+            body = tail;
+            let mut data = [0; 513];
+            decode(payload, &mut data)?;
+            if data.get(length..).ok_or(INVALID)?.iter().any(|&b| b != 0) {
+                return Err(INVALID);
+            }
+            let mut sector = [0; SECTOR];
+            let mut slots = data.chunks_exact(GROUP);
+            for (i, group) in (0..16).zip(sector.chunks_exact_mut(GROUP)) {
+                if mask & (1 << i) != 0 {
+                    let src = slots.next().ok_or(INVALID)?;
+                    if src.iter().all(|&b| b == 0) {
+                        return Err(INVALID);
+                    }
+                    group.copy_from_slice(src);
+                }
+            }
+            disk.write(lba, &sector)?;
+        }
+        if !body.is_empty() {
+            return Err(INVALID);
+        }
+        Ok(disk)
+    }
+
+    fn archive(&self, workspace: &mut [u8], compact: bool) -> Result<usize, &'static [u8]> {
+        let count = self.occupied();
         workspace.fill(0);
+        if compact || count > ARCHIVE_LIMIT {
+            return self.pack(workspace);
+        }
         let size = HEADER.saturating_add(count.saturating_mul(RECORD));
         let output = workspace.get_mut(..size).ok_or(INVALID)?;
         let (prefix, records) = output.split_at_mut_checked(HEADER).ok_or(INVALID)?;
@@ -103,13 +192,22 @@ fn read_archive(snapshot: &Snapshot, workspace: &mut [u8], name: &[u8])
         return Err(BAD_NAME);
     }
     let first = Root::file_bytes(snapshot, name).ok_or(&b"error: absent\r\n"[..])?;
+    let mut packed = [0; 12];
     let mut header = [0; 9];
-    decode(first.strip_prefix(MAGIC).and_then(|s| s.get(..12)).ok_or(INVALID)?, &mut header)?;
-    let count = header[4] as usize;
-    if count > ARCHIVE_LIMIT {
-        return Err(INVALID);
-    }
-    let size = HEADER + count * RECORD;
+    let size = if let Some(fields) = first.strip_prefix(COMPACT) {
+        decode(fields.get(..16).ok_or(INVALID)?, &mut packed)?;
+        if packed[4] as usize > super::SLOTS {
+            return Err(INVALID);
+        }
+        PACKED_HEADER + u16::from_le_bytes([packed[5], packed[6]]) as usize
+    } else {
+        decode(first.strip_prefix(MAGIC).and_then(|s| s.get(..12)).ok_or(INVALID)?, &mut header)?;
+        let count = header[4] as usize;
+        if count > ARCHIVE_LIMIT {
+            return Err(INVALID);
+        }
+        HEADER + count * RECORD
+    };
     let archive = workspace.get_mut(..size).ok_or(INVALID)?;
     for (i, dst) in (0..32).zip(archive.chunks_mut(TEXT_BYTES)) {
         let src = Root::file_bytes(snapshot, unpack(&part(name, i))).ok_or(INVALID)?;
@@ -118,8 +216,11 @@ fn read_archive(snapshot: &Snapshot, workspace: &mut [u8], name: &[u8])
         }
         dst.copy_from_slice(src);
     }
-    let records = archive.get(HEADER..).ok_or(INVALID)?;
-    let disk = Scratch::from_archive(&header, records)?;
+    let disk = if first.starts_with(COMPACT) {
+        Scratch::unpack_compact(&packed, archive.get(PACKED_HEADER..).ok_or(INVALID)?)?
+    } else {
+        Scratch::from_archive(&header, archive.get(HEADER..).ok_or(INVALID)?)?
+    };
     Ok((disk, size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES))
 }
 
@@ -153,7 +254,7 @@ impl Root {
         let mut valid = 0u32;
         let mut invalid = 0u32;
         for file in &snapshot.files {
-            if !file.text.starts_with(MAGIC) {
+            if !file.text.starts_with(MAGIC) && !file.text.starts_with(COMPACT) {
                 continue;
             }
             let name = unpack(&file.name);
@@ -217,8 +318,8 @@ impl Root {
     }
 
     // Only a fully validated archive can contribute reusable slots.
-    fn stage_media(&mut self, id: u32, name: &[u8], old: usize) -> Result<usize, &'static [u8]> {
-        let size = self.handles.detached(id)?.archive(self.pipeline)?;
+    fn stage_media(&mut self, id: u32, name: &[u8], old: usize, compact: bool) -> Result<usize, &'static [u8]> {
+        let size = self.handles.detached(id)?.archive(self.pipeline, compact)?;
         let parts = size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES;
         for i in old..parts {
             if self.read(unpack(&part(name, i))).is_some() {
@@ -249,11 +350,11 @@ impl Root {
         self.publish();
     }
 
-    pub(in crate::fs) fn save_media(&mut self, id: u32, name: &[u8]) -> Status {
+    pub(in crate::fs) fn save_media(&mut self, id: u32, name: &[u8], compact: bool) -> Status {
         if !valid_name(name) || name.len() > 13 {
             return Err(BAD_NAME);
         }
-        let parts = self.stage_media(id, name, 0)?;
+        let parts = self.stage_media(id, name, 0, compact)?;
         self.publish_media(name, 0, parts);
         Ok(())
     }
@@ -274,7 +375,8 @@ impl Root {
             print(b"Archive unchanged\r\n");
             return Ok(());
         }
-        let parts = self.stage_media(id, name, old)?;
+        let compact = self.read(name).is_some_and(|file| file.starts_with(COMPACT));
+        let parts = self.stage_media(id, name, old, compact)?;
         if confirm {
             self.publish_media(name, old, parts);
         } else {

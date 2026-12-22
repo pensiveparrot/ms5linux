@@ -323,7 +323,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media save DISK NAME | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
@@ -377,8 +377,8 @@ impl Root {
                 return;
             }
             return match (op, words.next(), words.next()) {
-                (b"save", Some(name), None) => {
-                    if let Err(message) = self.save_media(id, name) {
+                (b"save", Some(name), mode @ (None | Some(b"compact"))) if words.next().is_none() => {
+                    if let Err(message) = self.save_media(id, name, mode.is_some()) {
                         print(message);
                     }
                 }
@@ -644,7 +644,7 @@ impl Root {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
             print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
-            print(b"vm media save DISK NAME | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");
+            print(b"vm media save DISK NAME [compact] | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");
             print(b"vm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\n");
             print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");
             print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");

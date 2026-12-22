@@ -499,14 +499,46 @@ def exercise(conn, log, phase, token, vm):
         "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
+        "vm-packed": [
+            (b"vm create Small 1 512 dynamic 8", b"flushed"),
+            (b"vm open Small", b"Stopped VM handle 1"),
+            (b"vm load 1 0 Small", b"Loaded bytes="),
+            (b"vm load 1 1024 Small", b"Loaded bytes="),
+            *((f"vm sector 1 write {i} {0 if i < 32 else 544}".encode(),
+               b"Transferred 512 bytes") for i in range(64)),
+            (b"vm media detach 1", b"Detached RAM disk 1"),
+            (b"vm media save 1 packed", b"flushed"),
+            (b"vm media archives", b"packed MiB=8 nonzero=64 files=14"),
+            (b"vm media restore packed", b"Detached RAM disk 2"),
+            (b"vm media compare 1 2", b"Different sectors=0"),
+            (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
+            (b"vm media discard 2 confirm", b"Detached RAM disk discarded"),
+            (b"vm close 1", b"VM handle closed"),
+        ],
+        "vm-packed-reopen": [
+            (b"vm media restore packed", b"Detached RAM disk 1"),
+            (b"vm media restore roundtrip", b"Detached RAM disk 2"),
+            (b"vm media compare 1 2", b"Different sectors=0"),
+            (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
+            (b"vm open Small", b"Stopped VM handle 1"),
+            (b"vm media detach 1", b"Detached RAM disk 3"),
+            (b"vm media attach 1 2", b"\r\nRAM disk attached\r\n"),
+            (b"vm sector 1 read 63 0", b"Transferred 512 bytes"),
+            (b"vm verify 1 480 Small", b"Verified bytes="),
+            (b"vm close 1", b"VM handle closed"),
+            (b"vm media save 3 blank compact", b"flushed"),
+            (b"vm media archives", b"Archives valid=3 invalid=0"),
+            (b"vm media discard 3 confirm", b"Detached RAM disk discarded"),
+        ],
         "vm-max": [
             (b"vm create Large 1 512 dynamic 262144", b"flushed"),
             (b"vm open Large", b"Stopped VM handle 1"),
             (b"vm load 1 0 Large", b"Loaded bytes="),
+            *((f"vm load 1 {i*32} Large".encode(), b"Loaded bytes=") for i in range(1, 16)),
             (b"rm Large", b"flushed"),
             *((f"vm sector 1 write {i} 0".encode(), b"Transferred 512 bytes") for i in range(12)),
             (b"vm media detach 1", b"Detached RAM disk 1"),
-            (b"vm media save 1 limit", b"error: archive holds at most 11 nonzero sectors"),
+            (b"vm media save 1 limit", b"error: archive exceeds 32 file slots"),
             (b"df", b"generation=2 slots used=0 free=32"),
             (b"vm media attach 1 1", b"\r\nRAM disk attached\r\n"),
             (b"vm sector 1 write 0 512", b"Transferred 512 bytes"),
@@ -1267,6 +1299,20 @@ def compact_boot(image, token):
             boot(rebuilt, "vm-removed", token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", rebuilt, check=False)
+        sparse = Path(folder)/"sparse.vdi"
+        clone(image, sparse)
+        try:
+            boot(sparse, "vm-packed", token, ram_mib=1024)
+        finally:
+            vbox("closemedium", "disk", sparse, check=False)
+        data = Path(folder)/"packed.vdi"
+        imported = Path(folder)/"roundtrip.vdi"
+        exchange(sparse, "packed", data)
+        exchange(sparse, "roundtrip", imported, source=data)
+        try:
+            boot(imported, "vm-packed-reopen", token, ram_mib=1024)
+        finally:
+            vbox("closemedium", "disk", imported, check=False)
         maximum = Path(folder)/"maximum.vdi"
         clone(image, maximum)
         try:

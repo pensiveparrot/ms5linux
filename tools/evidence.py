@@ -82,7 +82,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, "vm-exchange", "vm-removed", "vm-max", "vm-max-reopen", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
+    for phase in (*phases, "vm-exchange", "vm-removed", "vm-max", "vm-max-reopen", "vm-packed", "vm-packed-reopen", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -162,9 +162,20 @@ def package():
     for trial in TRIALS:
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
+    packed = files["build/vm-packed.log"]
+    imported = files["build/vm-packed-reopen.log"]
+    if not (0 < packed.find(b"packed MiB=8 nonzero=64 files=14")
+            < packed.find(b"Different sectors=0") < packed.find(b"MS5 halted")
+            and 0 < imported.find(b"vm media restore roundtrip")
+            < imported.find(b"Different sectors=0") < imported.find(b"vm sector 1 read 63 0")
+            < imported.find(b"vm verify 1 480 Small") < imported.find(b"Verified bytes=24")
+            < imported.find(b"vm media save 3 blank compact")
+            < imported.find(b"roundtrip MiB=8 nonzero=64 files=14")
+            < imported.find(b"Archives valid=3 invalid=0") < imported.find(b"MS5 halted")):
+        raise ValueError("missing compact RAM archive round trip")
     maximum = files["build/vm-max.log"]
     restored = files["build/vm-max-reopen.log"]
-    if not (0 < maximum.find(b"error: archive holds at most 11 nonzero sectors")
+    if not (0 < maximum.find(b"error: archive exceeds 32 file slots")
             < maximum.find(b"generation=2 slots used=0 free=32")
             < maximum.find(b"Volatile disk MiB=262144 frame bytes=8192")
             < maximum.find(b"generation=3 slots used=32 free=0")
