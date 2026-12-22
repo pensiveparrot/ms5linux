@@ -131,8 +131,9 @@ python tools/vdi.py clone build/test-target.vdi build/recovery-copy.vdi
 ~~~
 
 2. Use the EFI64 test profile above. Attach only recovery-copy.vdi at SATA port zero and the recovery ISO as a DVD at port one. Boot the DVD. Check for the MS5 recovery banner before continuing.
-3. Press 1 for the newest valid generation or 2 for the previous generation if listed. Use the PS/2 keyboard or COM1. Press a single key without Enter. Esc or an unlisted choice halts the session. No valid choice is selected automatically.
-4. Run ls and cat NAME to inspect files. Edits stay in RAM. Run shutdown to discard them. For a permanent copy, use [offline file recovery](#offline-file-recovery) on the powered-off original and specify the generation you inspected.
+3. Compare file counts and total UTF-8 text bytes for each valid generation. Press L to list names and byte lengths without showing file contents. Each page shows up to six files per generation in storage order. Press L again to advance or restart the list after the last page.
+4. Press 1 for the newest valid generation or 2 for the previous generation if listed. Use the PS/2 keyboard or COM1. Press a single key without Enter. Esc or an unlisted choice halts the session. No valid choice is selected automatically.
+5. Run ls and cat NAME to inspect files. Edits stay in RAM. Run shutdown to discard them. For a permanent copy, use [offline file recovery](#offline-file-recovery) on the powered-off original and specify the generation you inspected.
 
 Recovery requires one fixed-media whole disk of exactly 64 GiB with 512-byte sectors. It refuses a preparation marker, multiple candidates and unknown layouts. It compares the primary GPT header and array with the build's reference, then tries the backup if needed. It reads the two 17-sector snapshots from the known root offset. CRC32, reserved bytes, filename, padding and UTF-8 checks use the persistent guest validator. Equal generations with different valid contents stop recovery. One valid snapshot or two identical copies give one choice. A firmware read error while loading the snapshots stops the session.
 

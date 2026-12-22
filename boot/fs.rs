@@ -193,7 +193,7 @@ fn store(field: &mut [u8], bytes: &[u8]) {
 }
 
 #[repr(C)]
-struct Snapshot {
+pub(crate) struct Snapshot {
     magic: [u8; 8],
     generation: [u8; 4],
     reserved: [u8; 496],
@@ -258,7 +258,15 @@ impl Snapshot {
         true
     }
 
-    fn version(&self) -> u32 {
+    #[cfg(recovery)]
+    pub(crate) fn inventory(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        self.files
+            .iter()
+            .filter(|file| file.name[0] != 0)
+            .map(|file| (unpack(&file.name), unpack(&file.text).len() as u32))
+    }
+
+    pub(crate) fn version(&self) -> u32 {
         u32::from_le_bytes(self.generation)
     }
 }
@@ -268,7 +276,7 @@ impl Snapshot {
 #[cfg(recovery)]
 pub unsafe fn recover(
     mut read: impl FnMut(u64) -> Option<[u8; 512]>,
-    choose: impl FnOnce(u32, Option<u32>) -> Option<bool>,
+    choose: impl FnOnce(&Snapshot, Option<&Snapshot>) -> Option<bool>,
 ) -> Option<()> {
     let first = core::ptr::addr_of_mut!(FIRST);
     let second = core::ptr::addr_of_mut!(SECOND);
@@ -290,7 +298,7 @@ pub unsafe fn recover(
         (true, true) if a.version() > b.version() => (a, Some(b)),
         (true, true) => (b, Some(a)),
     };
-    let selected = if choose(newest.version(), older.map(Snapshot::version))? {
+    let selected = if choose(newest, older)? {
         older?
     } else {
         newest

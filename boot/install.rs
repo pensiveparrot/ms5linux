@@ -288,7 +288,12 @@ unsafe fn keypress(system: &System) -> Option<u8> {
     }
 }
 
-unsafe fn show_number(system: &System, mut value: u32) {
+unsafe fn show_number(system: &System, value: u32) {
+    show_decimal(system, value);
+    show(system, b"\r\n");
+}
+
+unsafe fn show_decimal(system: &System, mut value: u32) {
     let mut digits = [0u8; 10];
     let mut start = digits.len();
     for digit in digits.iter_mut().rev() {
@@ -300,7 +305,31 @@ unsafe fn show_number(system: &System, mut value: u32) {
         }
     }
     show(system, digits.get(start..).unwrap_or_default());
-    show(system, b"\r\n");
+}
+
+#[cfg(recovery)]
+const PAGE_SIZE: u32 = 6;
+
+#[cfg(recovery)]
+unsafe fn show_snapshot(system: &System, snapshot: &crate::fs::Snapshot, start: Option<u32>) -> bool {
+    show_number(system, snapshot.version());
+    let mut count = 0u32;
+    let mut total = 0u32;
+    for (name, bytes) in snapshot.inventory() {
+        if start.is_some_and(|first| (first..first.saturating_add(PAGE_SIZE)).contains(&count)) {
+            show(system, b"  ");
+            show(system, name);
+            show(system, b"  bytes ");
+            show_number(system, bytes);
+        }
+        count = count.saturating_add(1);
+        total = total.saturating_add(bytes);
+    }
+    show(system, b"  Files ");
+    show_decimal(system, count);
+    show(system, b"  Text bytes ");
+    show_number(system, total);
+    start.is_some_and(|first| count > first.saturating_add(PAGE_SIZE))
 }
 
 #[cfg(recovery)]
@@ -333,19 +362,34 @@ pub unsafe fn recover(system: &System, bs: &Services) {
     let result = crate::fs::recover(
         |offset| target.read(198656u64.checked_add(offset)?),
         |latest, previous| {
-            show(system, b"1 Latest generation ");
-            show_number(system, latest);
-            if let Some(version) = previous {
-                show(system, b"2 Previous generation ");
-                show_number(system, version);
-            }
-            show(system, b"Choose a listed number. Esc cancels.\r\n");
-            match keypress(system) {
-                Some(b'1') => Some(false),
-                Some(b'2') if previous.is_some() => Some(true),
-                _ => {
-                    show(system, b"MS5 recovery cancelled\r\n");
-                    crate::halt()
+            let mut start = None;
+            loop {
+                show(system, b"1 Latest generation ");
+                let mut more = show_snapshot(system, latest, start);
+                if let Some(snapshot) = previous {
+                    show(system, b"2 Previous generation ");
+                    more |= show_snapshot(system, snapshot, start);
+                }
+                if more {
+                    show(system, b"L for next page. ");
+                } else {
+                    show(system, b"L lists files. ");
+                }
+                show(system, b"Choose a listed number. Esc cancels.\r\n");
+                match keypress(system) {
+                    Some(b'l' | b'L') => {
+                        start = Some(if more {
+                            start.unwrap_or_default().saturating_add(PAGE_SIZE)
+                        } else {
+                            0
+                        });
+                    },
+                    Some(b'1') => return Some(false),
+                    Some(b'2') if previous.is_some() => return Some(true),
+                    _ => {
+                        show(system, b"MS5 recovery cancelled\r\n");
+                        crate::halt()
+                    }
                 }
             }
         },

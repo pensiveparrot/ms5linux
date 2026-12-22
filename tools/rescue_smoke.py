@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from build import ESP, LENGTH, OUT, ROOT_SECTORS
+from build import ESP, LENGTH, OUT, ROOT_SECTORS, snapshot_v2
 from install_smoke import digest, exercise as install
 from machine_smoke import preset, run_manager as manager
 from rescue import rescue, verify_system
@@ -74,16 +74,38 @@ def recovery(conn, log, phase, token, vm):
     menu = receive(b"Esc cancels.\r\n", b"MS5 recovery")
     if (b"Using backup GPT" in menu) != (action != "primary"):
         raise RuntimeError("wrong GPT path")
+    summary = b"Files 1  Text bytes 32"
+    if b"L lists files." not in menu or b"profile" in menu or (token and token in menu):
+        raise RuntimeError("unexpected recovery preview before listing")
+    if action == "cancel":
+        if (b"1 Latest generation 1" not in menu or b"2 Previous generation 0" not in menu
+                or summary not in menu or b"Files 32  Text bytes 7680" not in menu):
+            raise RuntimeError("bad full snapshot menu")
+        for first in range(0, 32, 6):
+            conn.sendall(b"L")
+            page = receive(b"Esc cancels.\r\n", b"Files 32  Text bytes 7680")
+            entries = [line.strip() for line in page.splitlines() if b"item" in line]
+            expected = [f"item{i:02}  bytes 240".encode() for i in range(first, min(first+6, 32))]
+            if (entries != expected or (b"L for next page." in page) != (first+6 < 32)
+                    or b"private" in page or (b"profile  bytes 32" in page) != (first == 0)):
+                raise RuntimeError(repr(page[-500:]))
+        conn.sendall(b"\x1b")
+        receive(b"MS5 recovery cancelled")
+        return
     if action in ("single", "primary"):
         version = b"0" if action == "primary" else b"1"
         if b"1 Latest generation " + version not in menu or b"2 Previous" in menu:
             raise RuntimeError("bad single snapshot menu")
     elif b"1 Latest generation 2" not in menu or b"2 Previous generation 1" not in menu:
         raise RuntimeError("bad snapshot menu")
-    if action == "cancel":
-        conn.sendall(b"\x1b")
-        receive(b"MS5 recovery cancelled")
-        return
+    copies = 1 if action in ("primary", "single") else 2
+    if menu.count(summary) != copies:
+        raise RuntimeError(repr(menu[-500:]))
+    if action != "primary":
+        conn.sendall(b"l")
+        page = receive(b"Esc cancels.\r\n", summary)
+        if page.count(b"profile  bytes 32") != copies or token in page:
+            raise RuntimeError(repr(page[-500:]))
     if action == "previous":
         vbox("controlvm", vm, "keyboardputstring", "2")
     else:
@@ -177,8 +199,11 @@ def check_recovery(source, restored, tokens, ram_mib):
     clone(test, control)
     check("latest", tokens[1])
     check("previous", tokens[0])
-    check("cancel")
     check("ambiguous")
+    full = snapshot_v2([(f"item{i:02}".encode(), b"private!" * 30) for i in range(32)])
+    for offset in range(0, len(full), 512):
+        write_sector(test, ESP+LENGTH+offset//512, full[offset:offset+512])
+    check("cancel")
     write_sector(test, ESP+LENGTH, bytes(512))
     check("single", tokens[0])
     write_sector(test, ESP+LENGTH+17, bytes(512))

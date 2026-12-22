@@ -440,6 +440,13 @@ def package():
     for phase, token in (("primary", versions[1]), ("latest", versions[1]),
                          ("previous", versions[0]), ("single", versions[0])):
         log = files[f"build/recovery-{phase}.log"]
+        menu, _, preview = log.partition(b"Esc cancels.\r\n")
+        preview = preview.partition(b"Snapshot copied to RAM")[0]
+        copies = 1 if phase in ("primary", "single") else 2
+        if (menu.count(b"Files 1  Text bytes 32") != copies or b"profile" in menu
+                or any(value in menu + preview for value in versions)
+                or preview.count(b"profile  bytes 32") != (0 if phase == "primary" else copies)):
+            raise ValueError(f"incomplete recovery inventory: {phase}")
         if ((b"Using backup GPT" in log) != (phase != "primary")
                 or b"cat profile\r\n" + token + b"\r\n" not in log
                 or b"previous profile\r\nerror: no previous snapshot" not in log
@@ -450,6 +457,11 @@ def package():
                 or b"sata=00000000" not in log
                 or b"MS5 shutdown discarding RAM files" not in log):
             raise ValueError(f"incomplete recovery session: {phase}")
+    cancel = files["build/recovery-cancel.log"]
+    if (b"Files 32  Text bytes 7680" not in cancel or b"private!" in cancel
+            or cancel.count(b"L for next page.") != 5
+            or re.findall(rb"item(\d\d)  bytes 240", cancel) != [f"{i:02}".encode() for i in range(32)]):
+        raise ValueError("missing paginated recovery inventory")
     for phase, expected in (("cancel", b"MS5 recovery cancelled"),
                             ("ambiguous", b"STOP attach one installed"),
                             ("gpt", b"STOP no matching GPT"),
