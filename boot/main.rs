@@ -7,6 +7,7 @@ mod font;
 mod frames;
 mod fs;
 mod input;
+mod irq;
 mod kernel;
 mod keyboard;
 mod memory;

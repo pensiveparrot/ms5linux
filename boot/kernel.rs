@@ -18,6 +18,9 @@ pub extern "win64" fn start() -> ! {
     } else {
         print(b"MS5 framebuffer=unavailable\r\n");
     }
+    unsafe {
+        crate::task::timer();
+    }
     let Some(disk) = (unsafe { crate::disk::Disk::mount() }) else {
         print(b"FAIL root-ahci\r\n");
         crate::halt();

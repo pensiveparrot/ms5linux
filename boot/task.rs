@@ -143,7 +143,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
 }
 
 // VirtualBox xAPIC profile only. No claim of a calibrated time source.
-unsafe fn timer() {
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+pub unsafe fn timer() {
     let low: u32;
     let high: u32;
     asm!("rdmsr", in("ecx") 0x1bu32, out("eax") low, out("edx") high);
@@ -166,7 +170,6 @@ unsafe fn timer() {
 
 pub unsafe fn run(root: Root, keyboard: bool) -> ! {
     ROOT = Some(root);
-    timer();
     if !crate::input::enable(keyboard) {
         serial::print(b"FAIL input-irq\r\n");
         crate::halt();

@@ -80,7 +80,7 @@ def exercise(conn, log, phase, token, vm):
     def interrupts():
         conn.sendall(b"irqs\r")
         response = receive(b"ms5> ", b"ps2=")
-        counts = re.search(rb"ps2=([0-9a-f]{8}) com1=([0-9a-f]{8}) overflow=00000000\r\n", response)
+        counts = re.search(rb"ps2=([0-9a-f]{8}) com1=([0-9a-f]{8}) overflow=00000000 sata=([0-9a-f]{8})\r\n", response)
         if not counts:
             raise RuntimeError(f"input overflow or missing counters: {response!r}")
         return tuple(int(value, 16) for value in counts.groups())
@@ -117,8 +117,8 @@ def exercise(conn, log, phase, token, vm):
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         wait_screen(vm, "clear.png", "cleared-again.png")
-    keys, uart = interrupts()
-    if not uart or (phase == "control" and not keys):
+    keys, uart, sata = interrupts()
+    if not sata or not uart or (phase == "control" and not keys):
         raise RuntimeError("missing input interrupts")
 
     def free_frames():
@@ -258,17 +258,24 @@ def exercise(conn, log, phase, token, vm):
                      (b"wc legacy", b"4 words, 16 bytes")],
     }
     for line, result in cases[phase]:
+        if line == b"write note old text":
+            before_write = interrupts()[2]
         conn.sendall(line + b"\r")
         reply = receive(b"ms5> ", result)
         if line.startswith(b"pair echo ") and b"\r\nsecond\r\n" not in reply:
             raise RuntimeError("second TLS instance failed")
         if line == b"write note old text":
+            if interrupts()[2] - before_write != 19:
+                raise RuntimeError("expected 17 sector writes and two flush completions")
             for _ in range(3):
                 conn.sendall(b"pair calc 6 * 7 | wc note\r")
                 reply = receive(b"ms5> ", b"\r\n42\r\n")
                 if b"\r\n2 words, 8 bytes\r\n" not in reply or b"error:" in reply:
                     raise RuntimeError(repr(reply))
-    if interrupts()[1] <= uart:
+    _, final_uart, final_sata = interrupts()
+    if final_sata <= sata:
+        raise RuntimeError("SATA completions stalled")
+    if final_uart <= uart:
         raise RuntimeError("COM1 interrupts stalled")
     if free_frames() != baseline:
         raise RuntimeError("leaked child frames")

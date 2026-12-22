@@ -21,7 +21,7 @@ The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmw
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `f122c7ef10831ff9e5bf9836ac8e0d773d5476b942f94cbea402b7ed14add17a`. Eleven base, three extension and eight power-test VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `fe485861cb5cd8682707652ab4ef6a89a0e9a32960b00309dd03764345fe9351`. Eleven base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -63,9 +63,9 @@ boot/keyboard.rs decodes translated PS/2 scan codes for a US keyboard. It suppor
 
 On this VirtualBox profile the kernel routes active-high edge-triggered IRQ1 and IRQ4 through the I/O APIC at 0xfec00000 to vectors 65 and 66 on the boot CPU. It enables keyboard interrupts after receiving the PS/2 scanning acknowledgement and enables receive interrupts on COM1 when present. The interrupt handlers save volatile registers and x87/SSE state on IST1, drain a bounded amount of input, acknowledge the local APIC and return to the interrupted context. Only the shell consumes queued input.
 
-Run `irqs` for hexadecimal counters of PS/2 and COM1 interrupts and software queue overflows. The counters count deliveries. A single interrupt can carry several bytes. The queue holds 511 events. On overflow it discards pending input and inserts event 256 before the newest byte. The shell rejects the affected line through the next newline. The boot check exercises queue wraparound, ordering and overflow before enabling interrupts.
+Run `irqs` for hexadecimal counts of PS/2 and COM1 interrupt deliveries, software queue overflows and successful SATA commands. A single interrupt can carry several bytes. The queue holds 511 events. On overflow it discards pending input and inserts event 256 before the newest byte. The shell rejects the affected line through the next newline. The boot check exercises queue wraparound, ordering and overflow before enabling interrupts.
 
-The shell no longer polls input ports. COM1 transmission and AHCI commands are still polled. The separate power-test image reads its serial acknowledgement directly while interrupts are masked inside a storage command. Routing is specific to this VM. Hardware FIFO overruns during long kernel calls and physical device routing remain unqualified.
+The shell no longer polls input ports. COM1 transmission and AHCI readiness checks still use polling. The separate power-test image reads its serial acknowledgement directly while interrupts are masked inside a storage command. Routing is specific to this VM. Hardware FIFO overruns during long kernel calls and physical device routing remain unqualified.
 
 ### User tasks and prototype ABI 1
 
@@ -119,7 +119,7 @@ The user page-fault entry exchanges RDX with the hardware error word and tags th
 
 ### Scheduling and fault recovery
 
-boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. It visits the shell and occupied child slots in round-robin order, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input wait acknowledges the timer without switching tasks. Scheduling supports one shell and up to four children. Only the slot count is fixed. Each launch obtains pages from the shared allocator. Extended register state such as AVX remains unsupported.
+boot/schedule.rs handles timer interrupts from user mode. It saves the 40-byte CPU return frame, 15 general registers and 512 bytes of x87/SSE state. It visits the shell and occupied child slots in round-robin order, switches CR3 and restores the selected context before IRETQ. Kernel calls are serialized. A tick during a kernel input or storage wait acknowledges the timer without switching tasks. Scheduling supports one shell and up to four children. Only the slot count is fixed. Each launch obtains pages from the shared allocator. Extended register state such as AVX remains unsupported.
 
 Run **probe** to start four workers together. Each checks that its stack starts clear and stores a distinct value at the same address used by the shell. It loads the mode number into R12 and XMM15 before waiting for timer preemption. Each worker fills all 16 private page slots, rejects a duplicate and an out-of-range map, then verifies both register values and its own stack and heap words after resuming. It unmaps the last page, rejects a second unmap and reads back zero after remapping. Workers leave their reservations and shared mappings in place to exercise cleanup. The shell checks its own value after each worker. The first worker exits normally. The other workers read a guard page, execute an invalid opcode and attempt privileged halt respectively. The kernel discards their contexts and returns the fault vectors to the shell. A new worker receives a cleared stack and fresh context. The normal serial tests repeat the probe on valid mounts except during shutdown.
 
@@ -168,6 +168,14 @@ boot/process.rs lends each child four page-table frames, two program frames, a s
 
 ### Persistent storage
 
+### SATA completion interrupts
+
+The tested VirtualBox ICH8 controller reports PCI INTA on IRQ10. The driver requires this routing and uses level-triggered I/O APIC vector 67. The local APIC timer starts before disk mount. While waiting for a command the boot CPU enables interrupts and sleeps. A timer or input interrupt can wake the CPU, but only port-zero completion status can complete the command. The interrupt handler acknowledges the port, then the controller, then the local APIC. The waiting driver checks for errors, slot release and task-file status before using the DMA buffer.
+
+A command error or a missing completion after 256 delivered timer ticks disables port interrupts and prevents reuse of the DMA buffer until reboot. The timeout is uncalibrated and depends on timer delivery. The driver still polls controller startup and readiness. It serializes operations and does not schedule other tasks during kernel waits.
+
+The `sata` field in `irqs` counts successfully completed commands, including reads during boot. The smoke test requires exactly 19 more completions for one text mutation, covering 17 writes and two flushes.
+
 boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
 
 boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 name bytes and 240 printable ASCII text bytes, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
@@ -178,7 +186,9 @@ The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands
 
 ### Interrupted writes
 
-Run python tools/power_test.py after the regular build. It builds a diagnostic VDI under build/power with a previous marker and a second file. Only this kernel waits for serial acknowledgement before and after each flush. Each trial overwrites the marker on a fresh disk copy. The harness cuts VM power at the selected pause and remounts that disk in a new VM. See the cut and check serial logs in the build directory.
+Run python tools/power_test.py after the regular build. It builds a diagnostic VDI under build/power with a previous marker and a second file. Only this kernel waits for serial acknowledgement before and after each flush. Each trial overwrites the marker on a fresh disk copy. For each power cut the harness stops the VM at the selected pause and remounts that disk in a new VM. See the cut and check serial logs in the build directory.
+
+The additional timeout trial disables port interrupts immediately before the first flush. The harness requires both `FAIL ahci-irq-timeout` and `FAIL write-or-flush` before powering off. A fresh VM must read the previous marker and the unchanged second file. See cut-irq-timeout.log and check-irq-timeout.log. This tests a lost notification. A disk may still complete the flush.
 
 - Before and after the data flush the previous marker must survive.
 - After the header write but before its flush either complete marker is valid.

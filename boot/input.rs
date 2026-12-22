@@ -1,10 +1,7 @@
 //! VirtualBox x86-64 input. Producers and the consumer run on the boot CPU
 //! with maskable interrupts off. No interrupt handler calls the console.
 use crate::{keyboard, serial};
-use core::{
-    arch::global_asm,
-    ptr::{addr_of_mut, read_volatile, write_volatile},
-};
+use core::ptr::addr_of_mut;
 
 struct Queue {
     bytes: [u16; 512],
@@ -79,6 +76,7 @@ pub unsafe fn report() {
         (&b"ps2="[..], q.keyboard),
         (&b" com1="[..], q.uart),
         (&b" overflow="[..], q.lost),
+        (&b" sata="[..], crate::disk::completions()),
     ] {
         serial::print(label);
         let mut digits = [0u8; 8];
@@ -95,32 +93,15 @@ pub unsafe fn enable(ps2: bool) -> bool {
     if !check_queue() {
         return false;
     }
-    let select = 0xfec00000 as *mut u32;
-    let window = select.add(4);
-    write_volatile(select, 1);
-    let version = read_volatile(window);
-    if version == u32::MAX || ((version >> 16) & 255) < 4 {
+    if !crate::irq::route(1, 65, false) || !crate::irq::route(4, 66, false) {
         return false;
-    }
-    let destination = read_volatile(0xfee00020 as *const u32) & 0xff000000;
-    for (irq, vector) in [(1, 65), (4, 66)] {
-        let low = 0x10 + 2 * irq;
-        write_volatile(select, low);
-        write_volatile(window, vector | 0x10000);
-        write_volatile(select, low + 1);
-        write_volatile(window, destination);
-        write_volatile(select, low);
-        write_volatile(window, vector);
-        if read_volatile(window) & 0x100ff != vector {
-            return false;
-        }
     }
     let uart = serial::enable_irq();
     let keys = ps2 && keyboard::enable_irq();
     uart || keys
 }
 
-unsafe extern "win64" fn interrupt(irq: usize) {
+pub unsafe fn interrupt(irq: usize) {
     let q = &mut *addr_of_mut!(INPUT);
     if irq == 1 {
         q.keyboard = q.keyboard.saturating_add(1);
@@ -143,44 +124,4 @@ unsafe extern "win64" fn interrupt(irq: usize) {
             }
         }
     }
-    write_volatile(0xfee000b0 as *mut u32, 0);
-}
-
-// IST1 has a 40-byte return frame. Seven volatile GPR pushes align
-// FXSAVE64, followed by Win64 shadow space. Never switch tasks here.
-global_asm!(r#"
-.text
-ms5_keyboard:
-    push rcx
-    mov ecx, 1
-    jmp ms5_input
-ms5_uart:
-    push rcx
-    mov ecx, 4
-ms5_input:
-    push rax
-    push rdx
-    push r8
-    push r9
-    push r10
-    push r11
-    cld
-    sub rsp, 544
-    fxsave64 [rsp + 32]
-    call {interrupt}
-    fxrstor64 [rsp + 32]
-    add rsp, 544
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rdx
-    pop rax
-    pop rcx
-    iretq
-"#, interrupt=sym interrupt);
-
-extern "win64" {
-    pub fn ms5_keyboard();
-    pub fn ms5_uart();
 }

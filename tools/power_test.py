@@ -22,13 +22,21 @@ def exercise(conn, log, phase, token, vm):
             log.write(chunk)
             log.flush()
             data.extend(chunk)
-            if b"FAIL " in data or time.monotonic() >= deadline:
+            if (b"FAIL " in data and end != b"FAIL write-or-flush\r\n") or time.monotonic() >= deadline:
                 raise RuntimeError(repr(data[-500:]))
         return bytes(data)
 
     receive()
     if action == "cut":
         conn.sendall(b"write marker " + token + b"\r")
+        if stage == "irq-timeout":
+            receive(b"CUT data-pending\r\n")
+            conn.sendall(b"!")
+            reply = receive(b"FAIL write-or-flush\r\n")
+            if reply != b"FAIL ahci-irq-timeout\r\nFAIL write-or-flush\r\n":
+                raise RuntimeError(repr(reply))
+            vbox("controlvm", vm, "poweroff")
+            return
         for point in STAGES:
             receive(b"CUT " + point.encode() + b"\r\n")
             if stage == point:
@@ -48,6 +56,7 @@ def exercise(conn, log, phase, token, vm):
         return reply[len(prefix):-len(suffix)]
 
     allowed = {
+        "irq-timeout": (b"old",),
         "data-pending": (b"old",),
         "data-flushed": (b"old",),
         "header-pending": (b"old", token),
@@ -63,5 +72,5 @@ def exercise(conn, log, phase, token, vm):
 
 if __name__ == "__main__":
     image = build(power_test=True)
-    for stage in STAGES:
+    for stage in ("irq-timeout", *STAGES):
         run_copy(image, ("cut-" + stage, "check-" + stage), uuid.uuid4().hex.encode(), exercise)

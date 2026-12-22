@@ -1,9 +1,9 @@
-//! Single-owner polled AHCI for the VirtualBox ICH8 controller, port zero.
+//! Single-owner interrupt-driven AHCI for the VirtualBox ICH8 controller, port zero.
 //! Uses inherited identity mappings only. Never point this build at physical media.
 use core::{
     arch::asm,
     ptr::{addr_of_mut, read_volatile, write_volatile},
-    sync::atomic::{fence, Ordering},
+    sync::atomic::{fence, AtomicU32, Ordering},
 };
 
 const DATA: usize = 2048;
@@ -75,7 +75,34 @@ unsafe fn pci(address: u32) -> u32 {
     value
 }
 
+const ERRORS: u32 = 0x7d000000;
+const EVENTS: u32 = ERRORS | 1; // Device-to-host register FIS or error.
+static mut HBA: *mut u32 = core::ptr::null_mut();
+static STATUS: AtomicU32 = AtomicU32::new(0);
+static COMPLETED: AtomicU32 = AtomicU32::new(0);
+
+pub fn completions() -> u32 {
+    COMPLETED.load(Ordering::Relaxed)
+}
+
+// Never borrow the interrupted Disk or its DMA buffer. Clear port status
+// before global status and before the interrupt stub acknowledges the APIC.
+pub unsafe fn interrupt() {
+    let hba = HBA;
+    if hba.is_null() || read_volatile(hba.add(2)) & 1 == 0 {
+        return;
+    }
+    let port = hba.add(64);
+    let status = read_volatile(port.add(4));
+    write_volatile(port.add(4), status);
+    write_volatile(hba.add(2), 1);
+    if status & EVENTS != 0 {
+        STATUS.fetch_or(status, Ordering::Release);
+    }
+}
+
 pub struct Disk {
+    offline: bool,
     extra: [Program; EXTRA],
     count: usize,
     port: *mut u32,
@@ -101,7 +128,7 @@ impl Disk {
 
     // Command list at 0, received FIS at 1024, command table at 1280.
     unsafe fn issue(&mut self, opcode: u8, sector: u32) -> bool {
-        if !self.wait_clear(0x20, 0x88) {
+        if self.offline || !self.wait_clear(0x20, 0x88) {
             return false;
         }
         let base = self.dma as u32;
@@ -123,14 +150,31 @@ impl Disk {
         write_volatile(table.add(3), (!flush) as u32);
         write_volatile(table.add(32), base | DATA as u32);
         write_volatile(table.add(35), 511);
-        self.write(0x10, u32::MAX);
+        STATUS.store(0, Ordering::Relaxed);
+        let start = crate::task::ticks();
         fence(Ordering::SeqCst);
         self.write(0x38, 1);
-        let ok = self.wait_clear(0x38, 1)
-            && self.read(0x10) & 0x7d000000 == 0
-            && self.read(0x20) & 1 == 0;
-        fence(Ordering::SeqCst);
-        ok
+        loop {
+            let status = STATUS.load(Ordering::Acquire);
+            if status != 0 {
+                fence(Ordering::SeqCst);
+                if status & ERRORS == 0 && self.read(0x38) & 1 == 0 && self.read(0x20) & 1 == 0 {
+                    COMPLETED.fetch_add(1, Ordering::Relaxed);
+                    return true;
+                }
+                break;
+            }
+            if crate::task::ticks().wrapping_sub(start) >= 256 {
+                crate::serial::print(b"FAIL ahci-irq-timeout\r\n");
+                break;
+            }
+            // No task switch from kernel mode. STI delays delivery through HLT.
+            asm!("sti", "hlt", "cli");
+        }
+        // A late completion must never race a new user of the DMA page.
+        self.write(0x14, 0);
+        self.offline = true;
+        false
     }
 
     unsafe fn matches(&self, offset: usize, expected: &[u8]) -> bool {
@@ -156,6 +200,7 @@ impl Disk {
             return None;
         }
         let mut disk = Disk {
+            offline: false,
             extra: [Program {
                 name: [0; 16],
                 checksum: [0; 4],
@@ -183,6 +228,18 @@ impl Disk {
         disk.write(0x30, u32::MAX);
         disk.write(0x18, disk.read(0x18) | 16);
         disk.write(0x18, disk.read(0x18) | 1);
+        let line = pci(address | 0x3c);
+        if (line >> 8) & 255 != 1 || line & 255 != 10 || pci(address | 4) & 0x400 != 0 {
+            return None;
+        }
+        HBA = controller;
+        disk.write(0x10, u32::MAX);
+        write_volatile(controller.add(2), 1);
+        if !crate::irq::route(10, 67, true) {
+            return None;
+        }
+        disk.write(0x14, EVENTS);
+        write_volatile(controller.add(1), read_volatile(controller.add(1)) | 2);
         // Match the dedicated second GPT partition and its versioned record.
         if !disk.issue(0x25, 2)
             || !disk.matches(
@@ -329,7 +386,7 @@ impl Disk {
     }
 
     fn write_sector(&mut self, sector: u32, bytes: &[u8; 512]) -> bool {
-        if !(LBA..APPS).contains(&sector) {
+        if self.offline || !(LBA..APPS).contains(&sector) {
             return false;
         }
         unsafe {
@@ -346,10 +403,20 @@ impl Disk {
 
     // Present only in the disposable power-interruption test image.
     #[cfg(power_test)]
-    fn boundary(stage: &[u8]) {
+    fn boundary(&self, stage: &[u8]) {
         crate::serial::print(stage);
-        while crate::serial::receive() != Some(b'+') {
-            core::hint::spin_loop();
+        loop {
+            match crate::serial::receive() {
+                Some(b'+') => return,
+                Some(b'!') => {
+                    // Exercise timeout without modifying the command or its data.
+                    unsafe {
+                        self.write(0x14, 0);
+                    }
+                    return;
+                }
+                _ => core::hint::spin_loop(),
+            }
         }
     }
 
@@ -362,22 +429,22 @@ impl Disk {
             }
         }
         #[cfg(power_test)]
-        Self::boundary(b"CUT data-pending\r\n");
+        self.boundary(b"CUT data-pending\r\n");
         if !self.flush() {
             return false;
         }
         #[cfg(power_test)]
-        Self::boundary(b"CUT data-flushed\r\n");
+        self.boundary(b"CUT data-flushed\r\n");
         if !self.write_sector(base, &image[0]) {
             return false;
         }
         #[cfg(power_test)]
-        Self::boundary(b"CUT header-pending\r\n");
+        self.boundary(b"CUT header-pending\r\n");
         if !self.flush() {
             return false;
         }
         #[cfg(power_test)]
-        Self::boundary(b"CUT header-flushed\r\n");
+        self.boundary(b"CUT header-flushed\r\n");
         true
     }
 }

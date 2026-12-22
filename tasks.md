@@ -31,7 +31,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Extend loading beyond fixed native images, implement standard executable TLS initialization and support extended register state.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [x] Route PS/2 and COM1 receive interrupts through the VirtualBox I/O APIC. Test queue wraparound and overflow, live counters and a keyboard-only boot.
-- [ ] Implement verified EFI boot, interrupt-driven storage and broader device routing. Test additional keyboard layouts and display modes.
+- [x] Complete AHCI reads, writes and flushes through interrupts on the VirtualBox ICH8 profile. Count completions per mutation and test lost flush notification with cold recovery.
+- [ ] Implement verified EFI boot and broader device routing. Test additional keyboard layouts and display modes.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
