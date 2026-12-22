@@ -607,7 +607,7 @@ vm close 1
 
 Expect one occupied sector and five verified bytes. The first number after `read` or `write` is the zero-based disk sector. The second is a byte offset in the handle's guest memory. A write copies 512 bytes from memory into the RAM disk. A read copies a sector back into writable memory. Every touched page must be mapped.
 
-Fixed, dynamic and installer plans start with a blank volatile disk. Diskless plans reject sector commands. Up to eight sectors can hold nonzero data anywhere within the planned capacity. Unwritten sectors read as zeros. Writing 512 zero bytes releases a slot. Use `vm sector ID` to check usage. Stop any paused diagnostic before accessing the disk.
+Fixed, dynamic and installer plans start with a blank volatile disk. Diskless plans reject sector commands. Up to 64 sectors can hold nonzero data anywhere within the planned capacity. Unwritten sectors read as zeros. Writing 512 zero bytes releases a slot. Use `vm sector ID` to check usage. Stop any paused diagnostic before accessing the disk.
 
 **Closing a handle discards its attached disk.** Detach first to keep it in the same shell session. No VDI file or installation marker is created.
 
@@ -623,7 +623,7 @@ vm media compare 1 2
 vm media
 ~~~
 
-Expect two independent blank disks of 8 MiB each and zero different sectors. Creation accepts whole MiB from 1 through 262144. A blank disk reserves no data frame. Inspection shows the planned capacity, bytes allocated for sector data and the nonzero sector numbers in slot order. The first nonzero write allocates a 4096-byte frame. The eight-sector limit applies even at maximum capacity.
+Expect two independent blank disks of 8 MiB each and zero different sectors. Creation accepts whole MiB from 1 through 262144. A blank disk reserves no data frame. Inspection shows the planned capacity, bytes allocated for sector data and the nonzero sector numbers in slot order. The first nonzero write allocates a 4096-byte frame. Each frame holds eight sectors. A disk can use up to eight frames (32 KiB). Writing zeros to the last occupied sector of a frame releases that frame.
 
 Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. Attach a disk to a stopped handle to read or write sectors. Detach it again to inspect or compare using its new ID.
 
@@ -647,7 +647,7 @@ vm media
 
 Restore creates an independent detached disk with a fresh ID. Use that ID to [attach it to an empty drive](#move-a-ram-disk-between-stopped-handles). Subsequent writes change only the RAM copy. Save again under a new name to keep a separate copy or update the existing archive as described below.
 
-An archive occupies one file for a blank disk, three for one nonzero sector and up to 24 for eight. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
+An archive occupies one file for a blank disk, three for one nonzero sector, 24 for eight and 32 for eleven. **Only disks with at most 11 nonzero sectors can be saved.** An 11-sector archive requires the entire file table. Check `df` for free slots before saving. A larger RAM disk stays usable in memory after a refused save. If an archive fills all 32 slots, export it to a separate VDI on the host before freeing slots. To work with the disk inside the guest, restore it to RAM first and verify its detached ID before removing the saved archive to make room for a VM plan. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
 
 ### Update a saved RAM disk
 
@@ -689,7 +689,7 @@ python tools/ramdisk.py import build/working.vdi imported build/data.vdi build/r
 
 Export creates a standalone dynamic VDI containing the archived sectors at their original addresses. Other sectors read as zero. Add `--fixed` to both export commands to allocate the entire capacity. A large fixed export can require up to 256 GiB plus metadata. The archive supplies only disk contents. It does not install a bootloader.
 
-Import reads a fixed or dynamic VDI containing at most eight nonzero 512-byte sectors. It creates a **new bootable ms5linux guest** with the selected guest files plus the archive, local boot and application binaries and two identical generation-zero snapshots. This starts a new history. Boot the rebuilt guest and run `vm media restore imported`. Use `vm media compare` with the IDs of the restored original and imported disks to check equality.
+Import reads a fixed or dynamic VDI containing at most 11 nonzero 512-byte sectors. It creates a **new bootable ms5linux guest** with the selected guest files plus the archive, local boot and application binaries and two identical generation-zero snapshots. This starts a new history. Boot the rebuilt guest and run `vm media restore imported`. Use `vm media compare` with the IDs of the restored original and imported disks to check equality.
 
 Both commands select the newest valid guest snapshot by default. Use `--generation N` to select a specific valid snapshot. Review validates the inputs and estimates the output file length and space shortfall without writing. Actual conversion repeats the checks. The JSON capacity and file length describe the output VDI. Neither command edits its inputs.
 
@@ -737,7 +737,7 @@ vm pages 2
 vm close 2
 ~~~
 
-Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps the original name, vCPU count, RAM size, page contents and permissions. Each mapped page costs another 4 KiB, up to 72 KiB per handle. A populated RAM disk adds another 4 KiB and is copied independently. Unmapped ranges stay unbacked. Later changes to one handle leave the other intact.
+Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps the original name, vCPU count, RAM size, page contents and permissions. Each mapped page costs another 4 KiB, up to 72 KiB per handle. A populated RAM disk adds up to 32 KiB and is copied independently. Unmapped ranges stay unbacked. Later changes to one handle leave the other intact.
 
 The copy needs a free handle slot. Resume the source diagnostic to completion or stop it first. Copying leaves saved plans and disks untouched. For a persistent host profile with its own VDI, use [clone-profile](#clone-a-stopped-machine).
 

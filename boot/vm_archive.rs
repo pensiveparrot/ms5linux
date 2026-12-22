@@ -1,11 +1,12 @@
 //! Save a bounded sparse RAM disk in one MS5FS002 snapshot.
 //! The shell owns the pipeline workspace exclusively during these commands.
-use super::{Scratch, Status, SECTOR, SLOTS};
+use super::{Scratch, Status, SECTOR};
 use crate::fs::{crc_update, decimal, print, store, unpack, valid_name, Review, Root, Snapshot, TEXT_BYTES};
 
 const MAGIC: &[u8; 8] = b"MS5RAM01";
 const HEADER: usize = 20;
 const RECORD: usize = 688; // Base64 of little-endian LBA and 512 bytes.
+const ARCHIVE_LIMIT: usize = (32 * TEXT_BYTES - HEADER) / RECORD;
 const INVALID: &[u8] = b"error: invalid or incomplete RAM disk archive\r\n";
 const BAD_NAME: &[u8] = b"error: archive name must be a valid filename of at most 13 bytes\r\n";
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -48,7 +49,10 @@ fn checksum(header: &[u8; 9], records: &[u8]) -> u32 {
 
 impl Scratch {
     fn archive(&self, workspace: &mut [u8]) -> Result<usize, &'static [u8]> {
-        let count = self.keys.iter().flatten().fold(0usize, |n, _| n.saturating_add(1));
+        let count = self.occupied();
+        if count > ARCHIVE_LIMIT {
+            return Err(b"error: archive holds at most 11 nonzero sectors\r\n");
+        }
         workspace.fill(0);
         let size = HEADER.saturating_add(count.saturating_mul(RECORD));
         let output = workspace.get_mut(..size).ok_or(INVALID)?;
@@ -102,7 +106,7 @@ fn read_archive(snapshot: &Snapshot, workspace: &mut [u8], name: &[u8])
     let mut header = [0; 9];
     decode(first.strip_prefix(MAGIC).and_then(|s| s.get(..12)).ok_or(INVALID)?, &mut header)?;
     let count = header[4] as usize;
-    if count > SLOTS {
+    if count > ARCHIVE_LIMIT {
         return Err(INVALID);
     }
     let size = HEADER + count * RECORD;
@@ -159,7 +163,7 @@ impl Root {
                     print(b" MiB=");
                     decimal(disk.sectors / 2048);
                     print(b" nonzero=");
-                    decimal(disk.keys.iter().flatten().count() as u32);
+                    decimal(disk.occupied() as u32);
                     print(b" files=");
                     decimal(parts as u32);
                     print(b"\r\n");

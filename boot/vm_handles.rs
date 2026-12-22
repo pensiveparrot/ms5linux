@@ -71,31 +71,37 @@ fn print_diff(number: u32, reason: &[u8]) {
 }
 
 const SECTOR: usize = 512;
-const SLOTS: usize = PAGE / SECTOR;
+const PER_FRAME: usize = PAGE / SECTOR;
+const DISK_FRAMES: usize = 8;
+const SLOTS: usize = DISK_FRAMES * PER_FRAME;
 const RANGE: &[u8] = b"error: VM range not fully backed\r\n";
 
-// One lazy, private frame stores up to eight arbitrary nonzero sectors.
+// Each lazy, private frame stores eight arbitrary nonzero sectors.
 // Empty slots are never read, even after their sector has been discarded.
 struct Scratch {
     sectors: u32,
     keys: [Option<u32>; SLOTS],
-    data: Option<Page>,
+    data: [Option<Page>; DISK_FRAMES],
 }
 
 impl Scratch {
-    fn blank(sectors: u32) -> Self {
-        Self { sectors, keys: [None; SLOTS], data: None }
+    fn occupied(&self) -> usize {
+        self.keys.iter().flatten().fold(0usize, |n, _| n.saturating_add(1))
     }
 
-    fn duplicate(&self, take: impl FnOnce() -> Option<Frame>) -> Result<Self, &'static [u8]> {
-        Ok(Self {
-            sectors: self.sectors,
-            keys: self.keys,
-            data: match &self.data {
-                Some(page) => Some(page.duplicate(take().ok_or(OOM)?)),
-                None => None,
-            },
-        })
+    fn blank(sectors: u32) -> Self {
+        Self { sectors, keys: [None; SLOTS], data: [const { None }; DISK_FRAMES] }
+    }
+
+    fn duplicate(&self, mut take: impl FnMut() -> Option<Frame>) -> Result<Self, &'static [u8]> {
+        let mut copy = Self::blank(self.sectors);
+        for (source, target) in self.data.iter().zip(&mut copy.data) {
+            if let Some(page) = source {
+                *target = Some(page.duplicate(take().ok_or(OOM)?));
+            }
+        }
+        copy.keys = self.keys;
+        Ok(copy)
     }
 
     fn differences(&self, other: &Self) -> Result<u32, &'static [u8]> {
@@ -127,9 +133,10 @@ impl Scratch {
             out.fill(0);
             return Ok(());
         };
-        let page = self.data.as_ref().ok_or(OOM)?;
+        let page = self.data.get(slot / PER_FRAME).and_then(Option::as_ref).ok_or(OOM)?;
+        let base = (slot % PER_FRAME) * SECTOR;
         for (i, byte) in out.iter_mut().enumerate() {
-            *byte = page.read(slot * SECTOR + i).ok_or(RANGE)?;
+            *byte = page.read(base + i).ok_or(RANGE)?;
         }
         Ok(())
     }
@@ -139,20 +146,24 @@ impl Scratch {
         if bytes.iter().all(|&byte| byte == 0) {
             if let Some(slot) = found {
                 *self.keys.get_mut(slot).ok_or(RANGE)? = None;
-                if self.keys.iter().all(Option::is_none) {
-                    self.data = None;
+                let index = slot / PER_FRAME;
+                let group = self.keys.chunks_exact(PER_FRAME).nth(index).ok_or(RANGE)?;
+                if group.iter().all(Option::is_none) {
+                    *self.data.get_mut(index).ok_or(RANGE)? = None;
                 }
             }
             return Ok(());
         }
         let slot = found.or_else(|| self.keys.iter().position(Option::is_none))
-            .ok_or(&b"error: RAM disk full (8 nonzero sectors)\r\n"[..])?;
-        if self.data.is_none() {
-            self.data = Some(Page::new(unsafe { Frame::take() }.ok_or(OOM)?));
+            .ok_or(&b"error: RAM disk full (64 nonzero sectors)\r\n"[..])?;
+        let frame = self.data.get_mut(slot / PER_FRAME).ok_or(RANGE)?;
+        if frame.is_none() {
+            *frame = Some(Page::new(unsafe { Frame::take() }.ok_or(OOM)?));
         }
-        let page = self.data.as_mut().ok_or(OOM)?;
+        let page = frame.as_mut().ok_or(OOM)?;
+        let base = (slot % PER_FRAME) * SECTOR;
         for (i, &byte) in bytes.iter().enumerate() {
-            *page.writable(slot * SECTOR + i).ok_or(RANGE)? = byte;
+            *page.writable(base + i).ok_or(RANGE)? = byte;
         }
         *self.keys.get_mut(slot).ok_or(RANGE)? = Some(lba);
         Ok(())
@@ -531,9 +542,10 @@ impl Table {
         print(b"Volatile disk MiB=");
         decimal(disk.sectors / 2048);
         print(b" frame bytes=");
-        decimal(if disk.data.is_some() { PAGE as u32 } else { 0 });
+        let frames = disk.data.iter().flatten().count() as u32;
+        decimal(frames.saturating_mul(PAGE as u32));
         print(b"\r\nNonzero sectors:");
-        if disk.data.is_none() {
+        if frames == 0 {
             print(b" none");
         }
         for &lba in disk.keys.iter().flatten() {
@@ -598,8 +610,8 @@ impl Table {
             print(b" sectors=");
             decimal(entry.disk.sectors);
             print(b" nonzero=");
-            decimal(entry.disk.keys.iter().flatten().count() as u32);
-            print(b"/8\r\n");
+            decimal(entry.disk.occupied() as u32);
+            print(b"/64\r\n");
         }
         print(b"Detached RAM disks=");
         decimal(self.media.iter().flatten().count() as u32);
@@ -744,8 +756,8 @@ impl Table {
             print(b"RAM disk sectors=");
             decimal(disk.sectors);
             print(b" nonzero=");
-            decimal(disk.keys.iter().flatten().count() as u32);
-            print(b"/8 volatile\r\n");
+            decimal(disk.occupied() as u32);
+            print(b"/64 volatile\r\n");
             return Ok(());
         };
         if lba >= disk.sectors {
@@ -932,10 +944,19 @@ pub unsafe fn probe() -> Option<()> {
         return None;
     }
     // Detaching transfers frame ownership to the shell until table cleanup.
-    table.sector(a, Some((true, 0, 0))).ok()?;
+    let initial = frames::free();
+    for lba in 0..SLOTS as u32 {
+        table.sector(a, Some((true, lba, 0))).ok()?;
+    }
     let detached = table.detach(a).ok()?;
-    let failed = table.store_disk(|t| t.detached(detached)?.duplicate(|| None));
-    if failed != Err(OOM) || table.last_disk != detached {
+    let full = frames::free();
+    if full.saturating_add(DISK_FRAMES) != initial {
+        return None;
+    }
+    // Fail on the final frame and verify rollback of the partial clone.
+    let mut supply = (1..DISK_FRAMES).filter_map(|_| Frame::take());
+    let failed = table.store_disk(|t| t.detached(detached)?.duplicate(|| supply.next()));
+    if failed != Err(OOM) || table.last_disk != detached || frames::free() != full {
         return None;
     }
     let cloned = table.clone_disk(detached).ok()?;
@@ -944,6 +965,18 @@ pub unsafe fn probe() -> Option<()> {
         return None;
     }
     if table.attach(b, detached) != Err(DISKLESS) || table.detach(a) != Err(DETACHED) {
+        return None;
+    }
+    table.attach(a, cloned).ok()?;
+    let copied = frames::free();
+    for lba in 0..PER_FRAME as u32 {
+        table.sector(a, Some((true, lba, 512))).ok()?;
+    }
+    if frames::free() != copied.saturating_add(1) {
+        return None;
+    }
+    table.sector(a, Some((false, SLOTS as u32 - 1, 512))).ok()?;
+    if *table.byte(a, 512)? != 42 {
         return None;
     }
     if !table.close(a) {

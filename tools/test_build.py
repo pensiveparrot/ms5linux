@@ -668,6 +668,21 @@ class Rescue(unittest.TestCase):
                 self.assertEqual(disk.read_bytes(), before)
                 self.assertEqual(self.source.read_bytes(), guest)
 
+    def test_ramdisk_maximum_archive(self):
+        from ramdisk import exchange
+        from vdi import MAX_BLOCKS, create, compare, write_sector
+        disk = self.source.with_name("large.vdi")
+        copy = self.source.with_name("copy.vdi")
+        empty = self.snapshot(0, [])
+        self.fixture(empty, empty)
+        create(disk, MAX_BLOCKS)
+        for i in range(11):
+            write_sector(disk, (MAX_BLOCKS-i)*2048-1, bytes([i+1])*512)
+        report = exchange(self.source, "limit", self.target, source=disk)
+        self.assertEqual(report["archive_files"], 32)
+        self.assertEqual(exchange(self.target, "limit", copy)["nonzero_sectors"], 11)
+        self.assertTrue(compare(disk, copy)["equal"])
+
     def test_ramdisk_rejections(self):
         from ramdisk import exchange
         from vdi import create, locked, write_sector
@@ -682,9 +697,9 @@ class Rescue(unittest.TestCase):
             exchange(self.source, "test", self.target, source=disk)
         with locked(disk), self.assertRaises(OSError):
             exchange(self.source, "test", self.target, source=disk)
-        for sector in range(1, 9):
+        for sector in range(1, 12):
             write_sector(disk, sector, bytes([sector])*512)
-        with self.assertRaisesRegex(ValueError, "eight nonzero"):
+        with self.assertRaisesRegex(ValueError, "11 nonzero"):
             exchange(self.source, "test", self.target, source=disk)
         self.assertFalse(self.target.exists())
         with self.assertRaises(FileExistsError):

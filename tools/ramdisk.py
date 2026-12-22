@@ -14,7 +14,7 @@ import vdi
 
 MAGIC = b"MS5RAM01"
 SECTORS = vdi.BLOCK // 512
-LIMIT = 8
+LIMIT = (32 * 240 - 20) // 688
 
 
 def part(name, index):
@@ -68,7 +68,7 @@ def encode(stream, image, name):
             data = block[offset:offset+512]
             if any(data):
                 if len(records) == LIMIT:
-                    raise ValueError("guest supports at most eight nonzero sectors")
+                    raise ValueError("guest supports at most 11 nonzero sectors")
                 records.append(pack("<I", index*SECTORS + offset//512) + data)
     body = b64encode(b"".join(records))
     header = pack("<IB", len(image.slots)*SECTORS, len(records))
@@ -128,7 +128,7 @@ if __name__ == "__main__":
         sub.add_argument("guest", type=Path, help="stopped ms5linux guest VDI")
         sub.add_argument("archive", help="guest archive base filename")
         if action == "import":
-            sub.add_argument("source", type=Path, help="standalone VDI with up to eight nonzero sectors")
+            sub.add_argument("source", type=Path, help="standalone VDI with up to 11 nonzero sectors")
         else:
             sub.add_argument("--fixed", action="store_true", help="materialize the full disk capacity")
         sub.add_argument("target", type=Path, help="unused output VDI path")

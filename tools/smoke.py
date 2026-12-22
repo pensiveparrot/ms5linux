@@ -499,6 +499,40 @@ def exercise(conn, log, phase, token, vm):
         "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
+        "vm-max": [
+            (b"vm create Large 1 512 dynamic 262144", b"flushed"),
+            (b"vm open Large", b"Stopped VM handle 1"),
+            (b"vm load 1 0 Large", b"Loaded bytes="),
+            (b"rm Large", b"flushed"),
+            *((f"vm sector 1 write {i} 0".encode(), b"Transferred 512 bytes") for i in range(12)),
+            (b"vm media detach 1", b"Detached RAM disk 1"),
+            (b"vm media save 1 limit", b"error: archive holds at most 11 nonzero sectors"),
+            (b"df", b"generation=2 slots used=0 free=32"),
+            (b"vm media attach 1 1", b"\r\nRAM disk attached\r\n"),
+            (b"vm sector 1 write 0 512", b"Transferred 512 bytes"),
+            (b"vm media detach 1", b"Detached RAM disk 2"),
+            (b"vm media inspect 2", b"Volatile disk MiB=262144 frame bytes=8192"),
+            (b"vm media save 2 limit", b"flushed"),
+            (b"df", b"generation=3 slots used=32 free=0"),
+            (b"vm media restore limit", b"Detached RAM disk 3"),
+            (b"vm media compare 2 3", b"Different sectors=0"),
+            (b"vm media discard 2 confirm", b"Detached RAM disk discarded"),
+            (b"vm media discard 3 confirm", b"Detached RAM disk discarded"),
+            (b"vm close 1", b"VM handle closed"),
+        ],
+        "vm-max-reopen": [
+            (b"vm media archives", b"limit MiB=262144 nonzero=11 files=32"),
+            (b"vm media restore limit", b"Detached RAM disk 1"),
+            (b"vm media remove limit", b"limit.31\r\nTo remove, type vm media remove limit confirm"),
+            (b"vm media remove limit confirm", b"flushed"),
+            (b"vm create Large 1 512 dynamic 262144", b"flushed"),
+            (b"vm open Large", b"Stopped VM handle 1"),
+            (b"vm media detach 1", b"Detached RAM disk 2"),
+            (b"vm media attach 1 1", b"\r\nRAM disk attached\r\n"),
+            (b"vm sector 1 read 11 0", b"Transferred 512 bytes"),
+            (b"vm verify 1 0 Large", b"Verified bytes="),
+            (b"vm close 1", b"VM handle closed"),
+        ],
         "vm-exchange": [
             (b"vm media restore backup", b"Detached RAM disk 1"),
             (b"vm media restore imported", b"Detached RAM disk 2"),
@@ -552,7 +586,7 @@ def exercise(conn, log, phase, token, vm):
             (b"vm verify 1 4000 original", b"Verified bytes=240"),
             (b"vm media detach 1", b"Detached RAM disk 1"),
             (b"vm close 1", b"VM handle closed"),
-            (b"vm media", b"disk 1 sectors=16384 nonzero=1/8"),
+            (b"vm media", b"disk 1 sectors=16384 nonzero=1/64"),
             (b"vm open Demo", b"Stopped VM handle 2"),
             (b"vm media detach 2", b"Detached RAM disk 2"),
             (b"vm media clone 1", b"Detached RAM disk 3"),
@@ -576,7 +610,7 @@ def exercise(conn, log, phase, token, vm):
             (b"vm open Demo", b"Stopped VM handle 1"),
             (b"vm map 1 1 1", b"VM page range updated"),
             (b"vm media", b"Detached RAM disks=0/4 volatile"),
-            (b"vm sector 1", b"RAM disk sectors=16384 nonzero=0/8 volatile"),
+            (b"vm sector 1", b"RAM disk sectors=16384 nonzero=0/64 volatile"),
             (b"vm pages 1", b"Read-only pages: none\r\n"),
             (b"vm verify 1 4000 original", b"error: VM bytes differ"),
             (b"vm media restore backup", b"Detached RAM disk 1"),
@@ -1233,6 +1267,17 @@ def compact_boot(image, token):
             boot(rebuilt, "vm-removed", token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", rebuilt, check=False)
+        maximum = Path(folder)/"maximum.vdi"
+        clone(image, maximum)
+        try:
+            boot(maximum, "vm-max", token, ram_mib=1024)
+            vbox("closemedium", "disk", maximum, check=False)
+            report = exchange(maximum, "limit", Path(folder)/"limit.vdi")
+            if report["capacity_mib"] != 262144 or report["nonzero_sectors"] != 11:
+                raise RuntimeError("wrong maximum archive export")
+            boot(maximum, "vm-max-reopen", token, ram_mib=1024)
+        finally:
+            vbox("closemedium", "disk", maximum, check=False)
         if not compare(image, fixed)["equal"]:
             raise RuntimeError("guest edits changed the fixed source")
         print("PASS standalone compact clone review and cold restart")

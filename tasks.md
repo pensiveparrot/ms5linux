@@ -107,6 +107,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Archive detached RAM disks in one MS5FS002 snapshot. Restore after cold boot and verify independent encoding, full storage, collisions, missing parts and damaged data.
 - [x] Export guest RAM disk archives as standalone fixed and dynamic VDIs. Import compatible VDIs into a rebuilt guest and verify sector contents on boot.
 - [x] Preview and confirm an atomic guest archive replacement. Reuse slots on full volumes and recover the prior disk after cold restart.
+- [x] Expand sparse RAM disks to 64 nonzero sectors and retain up to 11 in the existing archive format. Verify partial clone cleanup, frame release, full-root persistence and host conversion.
 - [ ] Connect live block allocation and flushes to the VM backend. Qualify physical power loss, space accounting and disk detach in the guest manager.
 - [ ] Preinstall the manager and disk editor. Complete the offline disk suite on a host with virtualization disabled.
 

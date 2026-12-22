@@ -82,7 +82,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, "vm-exchange", "vm-removed", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
+    for phase in (*phases, "vm-exchange", "vm-removed", "vm-max", "vm-max-reopen", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -162,6 +162,19 @@ def package():
     for trial in TRIALS:
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
 
+    maximum = files["build/vm-max.log"]
+    restored = files["build/vm-max-reopen.log"]
+    if not (0 < maximum.find(b"error: archive holds at most 11 nonzero sectors")
+            < maximum.find(b"generation=2 slots used=0 free=32")
+            < maximum.find(b"Volatile disk MiB=262144 frame bytes=8192")
+            < maximum.find(b"generation=3 slots used=32 free=0")
+            < maximum.find(b"Different sectors=0") < maximum.find(b"MS5 halted")
+            and 0 < restored.find(b"limit MiB=262144 nonzero=11 files=32")
+            < restored.find(b"limit.31\r\nTo remove, type vm media remove limit confirm")
+            < restored.find(b"vm sector 1 read 11 0") < restored.find(b"Verified bytes=")
+            < restored.find(b"MS5 halted")):
+        raise ValueError("missing maximum archive and cold restart evidence")
+
     exchanged = files["build/vm-exchange.log"]
     if not (0 < exchanged.find(b"vm media restore imported\r\n")
             < exchanged.find(b"Different sectors=0\r\n") < exchanged.find(b"vm media attach 1 2\r\n")
@@ -194,7 +207,7 @@ def package():
                     < reopened.find(b"vm media attach 1 1\r\n"))
             or b"Detached RAM disks=0/4 volatile" not in reopened
             or not (0 < loaded.find(b"Detached RAM disk 1\r\n") < loaded.find(b"VM handle closed")
-                    < loaded.find(b"disk 1 sectors=16384 nonzero=1/8")
+                    < loaded.find(b"disk 1 sectors=16384 nonzero=1/64")
                     < loaded.find(b"vm media clone 1\r\n")
                     < loaded.find(b"Volatile disk MiB=8 frame bytes=4096\r\nNonzero sectors: 16383")
                     < loaded.find(b"Different sectors=0\r\n") < loaded.find(b"Detached RAM disk discarded")
@@ -202,7 +215,7 @@ def package():
                     < loaded.rfind(b"Verified bytes=240"))
             or b"vm sector 1 read 0 4000\r\nOffline profile only. Native VM execution unavailable.\r\n"
                b"error: VM page is read-only" not in loaded
-            or b"RAM disk sectors=16384 nonzero=0/8 volatile" not in reopened
+            or b"RAM disk sectors=16384 nonzero=0/64 volatile" not in reopened
             or b"Read-only pages: 1\r\n" not in loaded
             or b"error: VM page is read-only" not in loaded
             or b"Read-only pages: none\r\n" not in reopened
@@ -337,10 +350,10 @@ def package():
                         < log.find(b"Detached RAM disks=0/4 volatile") < log.find(b"Detached RAM disk 2\r\n")
                         < log.find(b"vm close 8") < log.find(b"\r\nRAM disk attached\r\n")
                         < log.find(b"vm verify 9 992 session") < log.rfind(b"Verified bytes=32"))
-                or b"error: RAM disk full (8 nonzero sectors)" not in log
-                or b"RAM disk sectors=8192 nonzero=7/8 volatile" not in log
+                or b"error: RAM disk full (64 nonzero sectors)" not in log
+                or b"RAM disk sectors=8192 nonzero=63/64 volatile" not in log
                 or b"error: sector outside VM disk" not in log
-                or b"RAM disk sectors=536870912 nonzero=1/8 volatile" not in log
+                or b"RAM disk sectors=536870912 nonzero=1/64 volatile" not in log
                 or b"vm verify 8 480 session\r\nOffline profile only. Native VM execution unavailable.\r\n"
                    b"Verified bytes=32" not in log
                 or b"Page 1 left-only\r\nPage 2 right-only\r\nDifferent VM pages=2" not in log
