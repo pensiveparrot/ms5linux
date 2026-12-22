@@ -17,6 +17,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Load a separate calculator from a read-only partition. Reuse its seven frames after exit, fault or rejected load. Exercise integer operations and damaged code in VirtualBox.
 - [x] Launch calc, wc and grep by catalog name. Verify per-program damage rejection and read-only file snapshots.
 - [x] Test copying, renaming and appending text files, including name collisions, capacity limits and cold restart.
+- [x] Expand text storage to 32 files, flush records before publishing a generation, test capacity, recover from data-sector damage and boot an upgraded v1 fixture.
+- [ ] Test power loss at each flush boundary and qualify migration from independently created previous-release disks.
 - [ ] Generalize executable loading beyond the build catalog and extend frame allocation, register isolation and fault recovery beyond the single child slot.
 - [ ] Implement verified EFI boot and device interrupts.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.

@@ -4,6 +4,8 @@ Use only disposable VirtualBox guests. Never attach physical drives or personal 
 
 ## Reproduce on Windows
 
+Before building, shut down the VM and preserve any working disk outside the build directory. The builder replaces its output. This version changes the storage and program partition layout. See [migration](#migration-from-ms5fs001) for older disks.
+
 Run from the repository root with Python 3.13.17, rustc 1.100.1 for x86_64-pc-windows-gnu, its bundled LLD 23.1.5 and VirtualBox 7.2.24r175303. The builder looks under the default rustup toolchains directory. Set RUST_TOOLCHAIN to the toolchain directory to override it.
 
 ~~~powershell
@@ -16,9 +18,10 @@ The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner mak
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `995d01fd3d6e85673876e2adf341fda7a748e73d258e024272895f52aed285de`. Seven VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `6513e0cd8f8f062ba5086019767ed6c2dab22b8edd429e8dfe5e22ad33b33134`. Eight VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
-- **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. A sixth file, invalid path and oversized line are rejected. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
+- **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
+- **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
@@ -28,7 +31,7 @@ Two successive builds produced VDI SHA-256 `995d01fd3d6e85673876e2adf341fda7a748
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a two-sector text volume and a 51-sector read-only program partition. The writer supports this layout only.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a 51-sector read-only program partition. The writer supports this layout only.
 
 Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and application objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in each binary and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
@@ -88,14 +91,28 @@ Expect two words and ten bytes, the line `red dragon` and the answer 42. The she
 
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
-The builder packs calc, wc and grep into native MS5APP02 records in GPT partition 3 at sectors 198658 through 198708. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
+The builder packs calc, wc and grep into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198740. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
 
-boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 80 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
+boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
 
 ### Persistent storage
 
-boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition ID and extent before reading sectors 198656 and 198657. Older one-sector marker disks fail this check. Preserve those separately and use the previous monitor to read out the marker before rebuilding.
+boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
 
-boot/fs.rs selects the highest valid generation. Each 512-byte snapshot contains the eight-byte MS5FS001 signature, a little-endian generation counter, 16 reserved bytes, five records and a CRC32. Each record holds a 16-byte name and 80 bytes of printable ASCII text, padded with zeros. Names allow letters, digits, dots, underscores and hyphens. Empty values are unsupported. Lookup scans at most five records. The commands `cp FROM TO` and `mv FROM TO` refuse to overwrite existing names. Move reuses the original slot. The command `append NAME TEXT` requires an existing file and rejects results over 80 bytes. Each accepted operation uses one snapshot commit. On mutation the kernel writes and flushes the alternate sector. A failed write stops the monitor. One damaged copy allows recovery with possible loss of the last change. If both fail validation, preserve the disk for inspection and start with a fresh build. CRC checks are for accidental corruption only. Actual power interruption during a write remains untested.
+boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 name bytes and 240 printable ASCII text bytes, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
+
+Each mutation writes all 16 data sectors of the inactive copy, flushes, writes its header and flushes again. A failed write or flush halts the monitor. This costs 17 sector writes per change. One corrupt snapshot permits rollback with possible loss of the last change. Conflicting valid snapshots at the same generation or two invalid copies stop the mount. Tests flip bytes in the last data sector. Actual power interruption during writes remains untested.
+
+The shell line limit remains 112 bytes. Use repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
+
+### Migration from MS5FS001
+
+Use the old powered-off standalone developer disk as input and an unused path for output. Build the current pristine template first, keeping the old disk separate. Run this from the project root.
+
+~~~powershell
+python tools/migrate.py previous.vdi upgraded.vdi
+~~~
+
+The converter reads the newest valid v1 snapshot, validates names, text and checksums, then creates a fresh v2 disk with two identical generation-zero copies and new disk identifiers. Only text files transfer. It refuses ambiguous generations, a modified template or an existing destination. Boot a copy of the result and verify your files before retiring the original. Differencing disks, raw devices and the older single-marker format are unsupported.
 
 Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.

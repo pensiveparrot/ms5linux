@@ -25,7 +25,9 @@ pub extern "win64" fn grep() -> ! {
         .windows(pattern.len())
         .any(|w| w.iter().eq(pattern.iter()))
     {
-        print(input);
+        for chunk in input.chunks(112) {
+            print(chunk);
+        }
         print(b"\r\n");
     } else {
         print(b"no match\r\n");

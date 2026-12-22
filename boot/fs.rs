@@ -1,5 +1,5 @@
-//! Flat text filesystem. Each sector is a full independent snapshot.
-//! Publish only after the inactive sector has been written and flushed.
+//! Flat text filesystem. Two independent 17-sector snapshots.
+//! Publish only after the inactive snapshot has been written and flushed.
 use crate::{disk::Disk, serial::print};
 
 pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
@@ -12,12 +12,12 @@ pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
     crc
 }
 
-const MAGIC: &[u8; 8] = b"MS5FS001";
+const MAGIC: &[u8; 8] = b"MS5FS002";
 
 #[repr(C)]
 struct File {
     name: [u8; 16],
-    text: [u8; 80],
+    text: [u8; 240],
 }
 
 fn unpack(field: &[u8]) -> &[u8] {
@@ -46,27 +46,38 @@ fn store(field: &mut [u8], bytes: &[u8]) {
 struct Snapshot {
     magic: [u8; 8],
     generation: [u8; 4],
-    reserved: [u8; 16],
-    files: [File; 5],
+    reserved: [u8; 496],
     checksum: [u8; 4],
+    files: [File; 32],
 }
 
-impl Snapshot {
-    // All fields are byte arrays. No padding or invalid bit patterns.
-    fn decode(raw: [u8; 512]) -> Self {
-        unsafe { core::mem::transmute(raw) }
-    }
+type Image = [[u8; 512]; 17];
+const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<Image>());
 
-    fn bytes(&self) -> &[u8; 512] {
-        unsafe { &*(self as *const Self as *const [u8; 512]) }
+// Static mount buffers keep both images off the kernel stack.
+static mut FIRST: Image = [[0; 512]; 17];
+static mut SECOND: Image = [[0; 512]; 17];
+
+impl Snapshot {
+    fn bytes(&self) -> &Image {
+        // repr(C) with byte arrays only. No implicit padding.
+        unsafe { &*(self as *const Self as *const Image) }
     }
 
     fn crc(&self) -> [u8; 4] {
-        (!crc_update(u32::MAX, &self.bytes()[..508])).to_le_bytes()
+        let sectors = self.bytes();
+        let mut crc = crc_update(u32::MAX, &sectors[0][..508]);
+        for block in &sectors[1..] {
+            crc = crc_update(crc, block);
+        }
+        (!crc).to_le_bytes()
     }
 
     fn valid(&self) -> bool {
-        if &self.magic != MAGIC || self.checksum != self.crc() || self.reserved != [0; 16] {
+        if &self.magic != MAGIC
+            || self.checksum != self.crc()
+            || self.reserved.iter().any(|&b| b != 0)
+        {
             return false;
         }
         for (i, file) in self.files.iter().enumerate() {
@@ -99,7 +110,7 @@ impl Snapshot {
 
 pub struct Root {
     disk: Disk,
-    current: Snapshot,
+    current: &'static mut Snapshot,
     second: bool,
 }
 
@@ -124,16 +135,15 @@ impl Root {
         self.disk.load_app(slot, code, data)
     }
 
-    pub fn mount(mut disk: Disk) -> Option<Self> {
-        let mut raw = [0; 512];
-        if !disk.load(false, &mut raw) {
+    // Safety: called once by the boot CPU before any task can access the buffers.
+    pub unsafe fn mount(mut disk: Disk) -> Option<Self> {
+        let left = core::ptr::addr_of_mut!(FIRST);
+        let right = core::ptr::addr_of_mut!(SECOND);
+        if !disk.load(false, &mut *left) || !disk.load(true, &mut *right) {
             return None;
         }
-        let a = Snapshot::decode(raw);
-        if !disk.load(true, &mut raw) {
-            return None;
-        }
-        let b = Snapshot::decode(raw);
+        let a = &mut *left.cast::<Snapshot>();
+        let b = &mut *right.cast::<Snapshot>();
         let second = match (a.valid(), b.valid()) {
             (false, false) => return None,
             (true, true) => {
@@ -174,7 +184,7 @@ impl Root {
         }
         let files = &mut self.current.files;
         let found = files.iter().position(|f| unpack(&f.name) == name);
-        let mut buffer = [0u8; 80];
+        let mut buffer = [0u8; 240];
         let (target, key, value) = match (op, text) {
             (b"cat", None) => {
                 if let Some(file) = found.and_then(|i| files.get(i)) {
@@ -216,7 +226,7 @@ impl Root {
             }
             (b"rm", None) if found.is_none() => return print(b"error: absent\r\n"),
             (b"rm", None) => (found, &b""[..], &b""[..]),
-            (b"write", Some(data)) if (1..=80).contains(&data.len()) => (
+            (b"write", Some(data)) if (1..=240).contains(&data.len()) => (
                 found.or_else(|| files.iter().position(|f| f.name[0] == 0)),
                 name,
                 data,

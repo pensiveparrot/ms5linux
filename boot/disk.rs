@@ -8,6 +8,8 @@ use core::{
 
 const DATA: usize = 2048;
 const LBA: u32 = 198656;
+const SECTORS: u32 = 17;
+const APPS: u32 = LBA + 2 * SECTORS;
 const INDEX: &[u8] = include_bytes!("../build/apps.idx");
 const RECORD: usize = 21;
 
@@ -160,15 +162,21 @@ impl Disk {
                 ],
             )
             || !disk.matches(160, &u64::from(LBA).to_le_bytes())
-            || !disk.matches(168, &u64::from(LBA + 1).to_le_bytes())
+            || !disk.matches(168, &u64::from(APPS - 1).to_le_bytes())
         {
             return None;
         }
         Some(disk)
     }
 
-    pub fn load(&mut self, second: bool, bytes: &mut [u8; 512]) -> bool {
-        self.read_sector(LBA + u32::from(second), bytes)
+    pub fn load(&mut self, second: bool, image: &mut [[u8; 512]; 17]) -> bool {
+        let base = LBA + u32::from(second) * SECTORS;
+        for (sector, block) in (base..base + SECTORS).zip(image) {
+            if !self.read_sector(sector, block) {
+                return false;
+            }
+        }
+        true
     }
 
     // Only this bounded read path reaches the third GPT partition.
@@ -179,11 +187,11 @@ impl Disk {
         data: &mut [u8; 4096],
     ) -> Option<usize> {
         let record = INDEX.chunks_exact(RECORD).nth(slot)?;
-        let start = LBA + 2 + (slot as u32) * 17;
-        let end = LBA + 1 + (INDEX.len() / RECORD) as u32 * 17;
+        let start = APPS + (slot as u32) * 17;
+        let end = APPS - 1 + (INDEX.len() / RECORD) as u32 * 17;
         let mut block = [0u8; 512];
         if !self.read_sector(2, &mut block)
-            || block[288..296] != u64::from(LBA + 2).to_le_bytes()
+            || block[288..296] != u64::from(APPS).to_le_bytes()
             || block[296..304] != u64::from(end).to_le_bytes()
             || !self.read_sector(start, &mut block)
             || &block[..8] != b"MS5APP02"
@@ -222,12 +230,26 @@ impl Disk {
         true
     }
 
-    pub fn save(&mut self, second: bool, bytes: &[u8; 512]) -> bool {
+    fn write_sector(&mut self, sector: u32, bytes: &[u8; 512]) -> bool {
+        if !(LBA..APPS).contains(&sector) {
+            return false;
+        }
         unsafe {
             for (i, &byte) in bytes.iter().enumerate() {
                 write_volatile(self.dma.add(DATA).add(i), byte);
             }
-            self.issue(0x35, LBA + u32::from(second)) && self.issue(0xea, 0)
+            self.issue(0x35, sector)
         }
+    }
+
+    pub fn save(&mut self, second: bool, image: &[[u8; 512]; 17]) -> bool {
+        let base = LBA + u32::from(second) * SECTORS;
+        // Flush all records before publishing the generation and its CRC.
+        for (sector, block) in (base + 1..base + SECTORS).zip(&image[1..]) {
+            if !self.write_sector(sector, block) {
+                return false;
+            }
+        }
+        unsafe { self.issue(0xea, 0) && self.write_sector(base, &image[0]) && self.issue(0xea, 0) }
     }
 }

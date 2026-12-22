@@ -10,10 +10,10 @@ pub extern "win64" fn start() -> ! {
         print(b"FAIL root-ahci\r\n");
         crate::halt();
     };
-    let Some(fs) = crate::fs::Root::mount(disk) else {
+    let Some(fs) = (unsafe { crate::fs::Root::mount(disk) }) else {
         print(b"FAIL root-fs\r\n");
         crate::halt();
     };
-    print(b"MS5 root=ahci ms5fs-v1\r\n");
+    print(b"MS5 root=ahci ms5fs-v2\r\n");
     unsafe { crate::task::run(fs) }
 }

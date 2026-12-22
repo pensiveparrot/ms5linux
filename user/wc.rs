@@ -12,9 +12,11 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 fn number(n: u8) {
-    // The file format holds at most 80 bytes.
+    if n >= 100 {
+        print(&[b'0' + n / 100]);
+    }
     if n >= 10 {
-        print(&[b'0' + n / 10]);
+        print(&[b'0' + (n / 10) % 10]);
     }
     print(&[b'0' + n % 10]);
 }

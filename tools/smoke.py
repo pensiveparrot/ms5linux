@@ -1,5 +1,6 @@
 """Exercise the actual serial shell on an isolated disposable VM."""
 from pathlib import Path
+from build import ROOT_SECTORS, SNAPSHOT
 import socket
 import shutil
 from struct import unpack
@@ -101,26 +102,37 @@ def exercise(conn, log, phase, token):
             (b"mv temp three", b"flushed"),
             (b"cat temp", b"error: absent"),
             (b"append three  here", b"flushed"),
-            (b"append three " + b"x"*80, b"error: too long"),
             (b"wc three", b"3 words, 13 bytes"),
             (b"run grep three text here", b"\r\nold text here\r\n"),
             (b"grep three TEXT", b"no match"),
             (b"cat note", b"\r\nold text\r\n"),
             (b"write four 4", b"flushed"),
             (b"write five 5", b"flushed"),
+            (b"write long " + b"a "*40, b"flushed"),
+            (b"append long " + b"b "*40, b"flushed"),
+            (b"append long " + b"c "*40, b"flushed"),
+            (b"append long x", b"error: too long"),
+            (b"wc long", b"120 words, 240 bytes"),
+            (b"grep long c", b"\r\n" + b"a "*40 + b"b "*40 + b"c "*40 + b"\r\n"),
+            *((f"write f{i} value{i}".encode(), b"flushed") for i in range(7,33)),
             (b"cp three six", b"error: full"),
             (b"write six 6", b"error: full"),
             (b"write ../bad 0", b"error: invalid name"),
             (b"write marker " + b"x"*100, b"error: line too long"),
             (b"ls", b"\r\nmarker\r\nnote\r\nthree\r\nfour\r\nfive\r\n"),
             (b"rm five", b"flushed"), missing,
+            (b"cp long backup", b"flushed"),
             (b"write note new text", b"flushed"), marker,
         ],
-        "restart": [marker, missing, (b"wc three", b"3 words, 13 bytes"), (b"cat note", b"\r\nnew text\r\n")],
+        "restart": [marker, missing, (b"wc backup", b"120 words, 240 bytes"),
+                    (b"cat f32", b"value32"), (b"wc three", b"3 words, 13 bytes"), (b"cat note", b"\r\nnew text\r\n")],
         "recover": [marker, missing, (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
         "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
         "control": [absent],
+        "migrated": [(b"cat legacy", b"\r\nsaved from v1\r\n"),
+                     (b"append legacy  ok", b"flushed"),
+                     (b"wc legacy", b"4 words, 16 bytes")],
     }
     for line, result in cases[phase]:
         conn.sendall(line + b"\r")
@@ -164,24 +176,46 @@ def damage(path, phase):
         start = (slot + 2) * 1048576
         stream.seek(start)
         if phase == "bad-app":
-            stream.seek(start + 2*512)
+            stream.seek(start + ROOT_SECTORS*512)
             if stream.read(8) != b"MS5APP02":
                 raise ValueError("unexpected program location")
-            stream.seek(start + 3*512)
+            stream.seek(start + (ROOT_SECTORS+1)*512)
             byte = stream.read(1)[0]
             stream.seek(-1, 1)
             stream.write(bytes([byte ^ 1]))
             return
-        copies = [stream.read(512), stream.read(512)]
-        if not all(data.startswith(b"MS5FS001") for data in copies):
+        copies = [stream.read(SNAPSHOT), stream.read(SNAPSHOT)]
+        if not all(data.startswith(b"MS5FS002") for data in copies):
             raise ValueError("unexpected snapshot location")
         newest = max(range(2), key=lambda i: unpack("<I", copies[i][8:12])[0])
         for idx in range(2) if phase == "invalid" else [newest]:
-            stream.seek(start + idx * 512 + 100)
-            stream.write(bytes([copies[idx][100] ^ 1]))
+            # Damage the final data sector while leaving the header intact.
+            offset = SNAPSHOT - 200
+            stream.seek(start + idx * SNAPSHOT + offset)
+            stream.write(bytes([copies[idx][offset] ^ 1]))
+
+
+def migrated_boot():
+    from tempfile import TemporaryDirectory
+    from build import Disk, ESP, LENGTH
+    from migrate import migrate
+    from test_build import legacy
+
+    with TemporaryDirectory(dir=OUT) as directory:
+        source = Path(directory)/"legacy.vdi"
+        target = Path(directory)/"upgraded.vdi"
+        fixture = Disk()
+        fixture.put(ESP + LENGTH, legacy(8, b"previous") + legacy(9, b"saved from v1"))
+        fixture.write(source)
+        migrate(source, target)
+        try:
+            boot(target, "migrated", b"")
+        finally:
+            vbox("closemedium", "disk", target, check=False)
 
 
 def run():
+    migrated_boot()
     token = uuid.uuid4().hex.encode()
     for phases in [("write", "restart", "recover", "repaired"), ("control",), ("bad-app",), ("invalid",)]:
         disk = OUT/(uuid.uuid4().hex + ".vdi")

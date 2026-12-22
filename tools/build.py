@@ -16,6 +16,20 @@ BLOCKS = 128
 SECTORS = BLOCKS * 2048
 ESP = 2048
 LENGTH = 96 * 2048
+SNAPSHOT = 17 * 512
+ROOT_SECTORS = 34
+
+
+def snapshot_v2(files=()):
+    records = bytearray(SNAPSHOT-512)
+    for i, (name, text) in enumerate(files):
+        if i >= 32 or not 1 <= len(name) <= 16 or not 1 <= len(text) <= 240:
+            raise ValueError("invalid file extent")
+        pack_into("<16s240s", records, 256*i, name, text)
+    header = b"MS5FS002" + bytes(500)
+    return header + pack("<I", crc32(header + records)) + records
+
+
 # True grants a read-only snapshot of the file named by argument one.
 PROGRAMS = {"calc": False, "wc": True, "grep": True}
 
@@ -55,12 +69,11 @@ class Disk:
                   ESP, ESP + LENGTH - 1, 0, "MS5 EFI".encode("utf-16le"))
         root = ESP + LENGTH
         pack_into("<16s16sQQQ72s", entries, 128, identity(b"ms5-type"),
-                  identity(b"ms5-marker"), root, root + 1, 0, "MS5 root".encode("utf-16le"))
+                  identity(b"ms5-marker"), root, root + ROOT_SECTORS - 1, 0, "MS5 root".encode("utf-16le"))
         pack_into("<16s16sQQQ72s", entries, 256, identity(b"ms5-program"),
-                  identity(b"ms5-apps"), root + 2, root + 1 + len(program)//512, 1 << 60, "MS5 apps".encode("utf-16le"))
-        self.put(root + 2, program)
-        snapshot = b"MS5FS001" + bytes(500)
-        self.put(root, (snapshot + pack("<I", crc32(snapshot))) * 2)
+                  identity(b"ms5-apps"), root + ROOT_SECTORS, root + ROOT_SECTORS - 1 + len(program)//512, 1 << 60, "MS5 apps".encode("utf-16le"))
+        self.put(root + ROOT_SECTORS, program)
+        self.put(root, snapshot_v2() * 2)
         last = SECTORS - 1
         for current, backup, table in [(1, last, 2), (last, 1, last - 32)]:
             header = bytearray(pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 65536,

@@ -1,6 +1,10 @@
 """Check the layout assumptions used to install bootstrap page permissions."""
 from struct import pack_into, unpack_from
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from migrate import migrate, root_offset
+from build import Disk, ESP, LENGTH, SNAPSHOT, snapshot_v2
 from zlib import crc32
 
 from build import OUT, PROGRAMS, audit, user_image
@@ -58,7 +62,7 @@ class ProgramAudit(unittest.TestCase):
                 return disk.read(size)
 
             first, last, flags = unpack_from("<QQQ", read(2,512), 288)
-            self.assertEqual((first,last,flags), (198658,198657+17*len(PROGRAMS),1 << 60))
+            self.assertEqual((first,last,flags), (198690,198689+17*len(PROGRAMS),1 << 60))
             catalog = (OUT/"apps.idx").read_bytes()
             self.assertEqual(len(catalog), 21*len(PROGRAMS))
             for i, name in enumerate(PROGRAMS):
@@ -82,6 +86,50 @@ class ProgramAudit(unittest.TestCase):
         for size in (0, 63, 150, 350, 512):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 user_image(payload[:size])
+
+
+def legacy(generation, value):
+    block = bytearray(512)
+    pack_into("<8sI16x16s80s", block, 0, b"MS5FS001", generation, b"legacy", value)
+    pack_into("<I", block, 508, crc32(block[:508]))
+    return block
+
+
+class Migration(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.source = Path(folder.name)/"v1.vdi"
+        self.target = Path(folder.name)/"v2.vdi"
+
+    def fixture(self, left, right):
+        disk = Disk()
+        disk.put(ESP+LENGTH, left+right)
+        disk.write(self.source)
+
+    def test_latest_and_no_overwrite(self):
+        self.fixture(legacy(8, b"old"), legacy(9, b"new"))
+        before = self.source.read_bytes()
+        self.assertEqual(migrate(self.source, self.target), (9, 1, 2))
+        with self.target.open("rb") as result:
+            result.seek(root_offset(result))
+            self.assertEqual(result.read(2*SNAPSHOT), snapshot_v2([(b"legacy", b"new")])*2)
+        with self.assertRaises(FileExistsError):
+            migrate(self.source, self.target)
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_fallback(self):
+        broken = legacy(9, b"bad")
+        broken[45] ^= 1
+        self.fixture(legacy(8, b"safe"), broken)
+        self.assertEqual(migrate(self.source, self.target), (8, 1, 1))
+
+    def test_refuse_ambiguous_or_invalid(self):
+        for left, right in [(legacy(1,b"a"), legacy(1,b"b")), (bytes(512), bytes(512))]:
+            self.fixture(left, right)
+            with self.assertRaises(ValueError):
+                migrate(self.source, self.target)
+            self.assertFalse(self.target.exists())
 
 
 if __name__ == "__main__":
