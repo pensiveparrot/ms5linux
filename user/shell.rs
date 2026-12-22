@@ -369,9 +369,10 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
 fn registry() {
     let mut index = 0usize;
     let mut plan = None;
+    let mut source = 0usize;
     loop {
         let count = match plan {
-            Some(selected) => call(33, selected, 32 | index),
+            Some(selected) => call(33, selected, source | 32 | index),
             None => call(33, index, 0),
         };
         if !(1..=32).contains(&count) {
@@ -380,7 +381,8 @@ fn registry() {
         let last = count.saturating_sub(1);
         loop {
             let key = call(0, 0, 0);
-            if plan.is_none() && (key == 65 || key == 97) {
+            if plan.is_none() && matches!(key | 32, 97 | 112) {
+                source = if key | 32 == 112 { 128 } else { 0 };
                 plan = Some(index);
                 index = 0;
                 break;
@@ -398,7 +400,7 @@ fn registry() {
                 6 => index.saturating_add(5).min(last),
                 10 | 13 => {
                     if let Some(selected) = plan {
-                        call(33, selected, 64 | index);
+                        call(33, selected, source | 64 | index);
                     } else {
                         call(33, index, 1);
                     }

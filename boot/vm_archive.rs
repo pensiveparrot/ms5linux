@@ -240,13 +240,13 @@ impl Root {
     }
 
     // Decode one archive at a time so browsing never retains backing frames.
-    pub(in crate::fs) fn matching_archive(&mut self, capacity: u32, index: usize)
+    pub(in crate::fs) fn matching_archive(&mut self, capacity: u32, index: usize, previous: bool)
         -> Result<([u8; 16], u32, usize), &'static [u8]>
     {
         if capacity == 0 {
             return Err(super::DISKLESS);
         }
-        let (snapshot, workspace, _) = self.archive_source(false)?;
+        let (snapshot, workspace, _) = self.archive_source(previous)?;
         let mut selected = None;
         let mut count = 0usize;
         for file in &snapshot.files {
@@ -265,9 +265,37 @@ impl Root {
             }
         }
         let Some((name, used)) = selected else {
-            return Err(b"No matching archive. Check vm media archives\r\n");
+            return Err(if previous {
+                b"No matching archive. Check vm media archives previous\r\n"
+            } else {
+                b"No matching archive. Check vm media archives\r\n"
+            });
         };
         Ok((name, used, count))
+    }
+
+    // Compare logical sectors, even if the two snapshots use different encodings.
+    pub(in crate::fs) fn preview_archive_changes(&mut self, name: &[u8]) {
+        if Self::file_bytes(self.current, name).is_none() {
+            return print(b"  Current file absent\r\n");
+        }
+        let old = read_archive(self.previous, self.pipeline, name);
+        let Ok((old, _)) = old else {
+            return print(b"  Comparison unavailable\r\n");
+        };
+        match read_archive(self.current, self.pipeline, name) {
+            Ok((new, _)) if old.sectors != new.sectors => print(b"  Current capacity differs\r\n"),
+            Ok((new, _)) => match old.differences(&new) {
+                Ok(changed) => {
+                    print(b"  Changed sectors vs current: ");
+                    decimal(changed);
+                    print(b"\r\n");
+                }
+                Err(_) => print(b"  Comparison unavailable\r\n"),
+            },
+            Err(super::OOM) => print(b"  Comparison unavailable\r\n"),
+            Err(_) => print(b"  Current archive invalid\r\n"),
+        }
     }
 
     pub(in crate::fs) fn open_archive(

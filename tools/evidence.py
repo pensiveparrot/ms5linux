@@ -375,6 +375,10 @@ def package():
                 or b"cat Trial\r\nMS5VM001 2 4096 install 65536\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 4 8192 dynamic 131072\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 8 16384 fixed 131072\r\n" not in log
+                or b"Previous generation " not in log
+                or b"Changed sectors vs current: 8" not in log
+                or b"Current file absent" not in log
+                or b"Current archive invalid" not in log
                 or b"SAVED DISKS     2 / 2" not in log
                 or b"Archive     spare\r\n  Capacity    8 MiB" not in log
                 or b"No matching archive" not in log

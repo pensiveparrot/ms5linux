@@ -108,6 +108,10 @@ Full commands work too.
     vm wizard Lab
     vm media create 131072
     vm media save 1 demo
+    vm media patch 1 0 0 Lab
+    vm media patch 1 0 0 Lab confirm
+    vm media update 1 demo
+    vm media update 1 demo confirm
     vm registry
     vm handles
     vm close 1
@@ -115,7 +119,8 @@ Full commands work too.
 
 In vm wizard Lab, press 2 for a dynamic disk, then C, M and D once each.
 Expect 4 CPUs, 8192 MiB RAM and 131072 MiB disk. Press Enter to save.
-Press A in vm registry. Check that demo appears and press Enter to open
+In vm registry press P for the previous snapshot. Expect demo with zero
+nonzero sectors and one changed sector versus current. Press Enter to open
 a private RAM copy in a stopped handle for Lab. Check vm handles
 and close the displayed ID (1 on a fresh boot). No guest runs. Live plans
 disappear at shutdown.

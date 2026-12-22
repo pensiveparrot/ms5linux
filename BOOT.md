@@ -1149,7 +1149,8 @@ five places. Home and End jump to the first and last plans.
 - Press O to open a stopped handle using the selected settings. This has
   the same effect as `vm open NAME` without an archive. It starts no guest.
   Check `vm handles` and release the handle with `vm close ID`.
-- Press A to choose a saved disk matching the selected plan. Use Up and
+- Press A for matching disks in the current snapshot or P for the previous
+  snapshot. Both use the selected plan's current settings. Use Up and
   Down to check its name, capacity and nonzero sector count. Press Enter
   to open a private RAM copy with a stopped handle. Changes to this copy
   leave the saved archive intact.
@@ -1160,9 +1161,14 @@ For example, on a fresh boot run `vm create Lab 2 2048 dynamic 8`,
 check that `demo` appears, then press Enter. Check `vm sector 1` and
 release the handle with `vm close 1`.
 
-The picker uses valid archives from the current snapshot. Use
-`vm media archives` to diagnose incomplete archives. For the previous
-snapshot, use `vm open NAME ARCHIVE previous`.
+The picker shows the filesystem generation and only lists valid archives
+of the required size. For P it compares the selected disk with the
+same name in the current snapshot. The count measures changed logical
+sectors, including writes and clears. It also reports when the current
+file is absent, invalid or a different capacity. The previous disk
+can still be opened in those cases. This is equivalent to
+`vm open NAME ARCHIVE previous`. Opening a copy leaves both snapshots
+alone. The next filesystem write replaces the previous snapshot.
 
 Use `vm audit` to find malformed records and host name conflicts. Use
 `vm wizard Lab` to add a plan when the registry is empty.

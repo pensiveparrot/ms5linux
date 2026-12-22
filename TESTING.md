@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+In the packaged playtest, update `demo` as described in `PLAYTEST.txt`. Run `vm registry` and press P. Verify the previous generation has zero occupied sectors and differs by one sector. Cancel with Esc. Reopen with A and verify one occupied sector. The live smoke tests compare eight changed sectors, unchanged disks, deletion and corruption, then check data read from a previous copy.
+
 On a fresh boot follow [the saved disk example](BOOT.md#browse-saved-vm-plans). Cancel with Esc first. Expect `vm handles` to show zero handles. Repeat and press Enter. Expect one stopped handle. Both live boots also check two matching archives, cancellation at full file capacity, and rejection of a damaged archive alongside a different-size disk.
 
 On a fresh boot run `vm registry` and check the creation hint. Save two plans with `vm wizard`, reopen the registry and press Down then O. Check `vm handles` lists only the second plan. Run `vm close 1`. The live smoke tests also exercise paging, wraparound, malformed records and the four-handle limit.
