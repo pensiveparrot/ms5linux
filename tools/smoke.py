@@ -198,6 +198,9 @@ def exercise(conn, log, phase, token, vm):
         receive(b"MS5 halted\r\n", b"MS5 halted")
         return
     if phase == "shutdown":
+        for line, expected in ((b"cat note", b"old text"), (b"previous note", b"repaired")):
+            conn.sendall(line + b"\r")
+            receive(b"ms5> ", b"\r\n" + expected + b"\r\n")
         conn.sendall(b"write note " + token + b"\r")
         receive(b"ms5> ", b"flushed")
         conn.sendall(b"shutdown\r")
@@ -316,8 +319,12 @@ def exercise(conn, log, phase, token, vm):
 
             (b"pwd", b"/ (ahci)"), absent,
             (b"previous", b"error: no previous snapshot"),
+            (b"changes", b"error: no previous snapshot"),
             (b"write draft caf\xc3\xa9", b"flushed"),
+            (b"changes", b"\r\nadded draft\r\n"),
+            (b"revert draft", b"error: absent from previous snapshot"),
             (b"write draft revised", b"flushed"),
+            (b"changes", b"\r\nmodified draft\r\n"),
             (b"previous", b"\r\ndraft\r\n"),
             (b"restore draft draft", b"error: exists"),
             (b"restore draft ../copy", b"error: invalid name"),
@@ -328,6 +335,8 @@ def exercise(conn, log, phase, token, vm):
             (b"cat draft", b"\r\nrevised\r\n"),
             (b"previous draft", b"\r\nrevised\r\n"),
             (b"rm draft", b"flushed"),
+            (b"changes", b"\r\ndeleted draft\r\n"),
+            (b"revert draft", b"error: deleted file"),
             (b"restore draft draft", b"flushed"),
             (b"cat draft", b"\r\nrevised\r\n"),
             (b"rm draft", b"flushed"),
@@ -349,6 +358,7 @@ def exercise(conn, log, phase, token, vm):
             (b"cp note temp", b"flushed"),
             (b"mv temp marker", b"error: exists"),
             (b"mv temp three", b"flushed"),
+            (b"changes", b"\r\nadded three\r\ndeleted temp\r\n"),
             (b"cat temp", b"error: absent"),
             (b"append three  here", b"flushed"),
             (b"wc three", b"3 words, 13 bytes"),
@@ -387,7 +397,18 @@ def exercise(conn, log, phase, token, vm):
         "recover": [marker, missing, (b"previous note", b"error: no previous snapshot"),
                     (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
-        "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
+        "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n"),
+                     (b"restore note earlier", b"error: full"),
+                     (b"revert marker", b"file unchanged"),
+                     (b"revert note confirm", b"error: preview"),
+                     (b"revert note", b"Current: repaired\r\nPrevious: old text"),
+                     (b"changes", b"modified note"),
+                     (b"revert note confirm", b"error: preview"),
+                     (b"revert note", b"To replace this file, type revert note confirm"),
+                     (b"revert note confirm", b"flushed"),
+                     (b"revert note confirm", b"error: preview"),
+                     (b"cat note", b"\r\nold text\r\n"),
+                     (b"previous note", b"\r\nrepaired\r\n"), marker],
         "reboot": [marker, unicode_file, (b"cat note", b"\r\n" + token + b"\r\n")],
         "control": [absent],
         "migrated": [(b"cat legacy", b"\r\nsaved from v1\r\n"),

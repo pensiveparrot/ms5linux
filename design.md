@@ -14,6 +14,8 @@ Proposed architecture, draft 0.3. See [requirements](requirements.md) for machin
 
 The persistent shell selects the newest valid MS5FS002 snapshot and exposes the other file table only when both generations validate and differ. Before each accepted edit, copy the current 32 records into the spare mount buffer. This costs 8 KiB of memory copying per edit and preserves the existing 17-sector write and two-flush protocol. Listing or reading history requires no disk I/O. Restore copies one record into a free slot through the normal commit path. A failed write halts the guest and the next mount validates both disk copies again.
 
+The shell compares file records by name across the two tables, so moving a record between slots does not count as a modification. A revert preview records the current slot only until the next filesystem command. Confirmation requires the same slot and copies the previous text into a temporary buffer before commit rotates the tables. This keeps the displaced version available without requiring a free slot.
+
 Live and recovery shells start with history disabled, even if the recovery loader used both mount buffers. The first RAM edit replaces every spare file record with the selected session contents. This prevents an unselected disk snapshot from appearing in shell history.
 
 ## Virtual Machine Manager

@@ -143,6 +143,8 @@ def package():
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"previous\r\nerror: no previous snapshot" not in log
                 or b"restore draft draft\r\nsaved in RAM only" not in log
+                or b"revert draft confirm\r\nsaved in RAM only" not in log
+                or b"previous draft\r\nnew\r\n" not in log
                 or b"cat draft\r\ntext\r\n" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
@@ -261,6 +263,14 @@ def package():
             or b"previous note\r\nold text\r\n" not in files["build/restart.log"]
             or b"previous note\r\nerror: no previous snapshot" not in files["build/recover.log"]):
         raise ValueError("missing previous snapshot or file restore evidence")
+    repaired = files["build/repaired.log"]
+    if (b"changes\r\nadded three\r\ndeleted temp\r\n" not in edits
+            or b"changes\r\nmodified note\r\n" not in repaired
+            or b"restore note earlier\r\nerror: full" not in repaired
+            or repaired.count(b"revert note confirm\r\nerror: preview") != 3
+            or b"revert note confirm\r\nflushed" not in repaired
+            or b"cat note\r\nold text\r\nms5> previous note\r\nrepaired\r\n" not in files["build/shutdown.log"]):
+        raise ValueError("missing confirmed full-volume revert evidence")
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", edits)
     if not marker:
         raise ValueError("missing write marker")

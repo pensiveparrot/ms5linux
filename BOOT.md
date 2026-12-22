@@ -146,7 +146,9 @@ A content mismatch stops at the first differing sector in the reported region an
 
 ## Recover a file in the shell
 
-**Stop editing as soon as you notice a mistake.** The filesystem keeps one previous snapshot for the entire volume. Every successful file change, including a VM plan edit or a restore, replaces it. A read or rejected edit preserves it. Use offline recovery on a copy of the disk if you need several older files or have no free slot.
+**Stop editing as soon as you notice a mistake.** The filesystem keeps one previous snapshot for the entire volume. Every successful file change, including a VM plan edit or a restore, replaces it. A read or rejected edit preserves it. Use offline recovery on a copy of the disk if you need several older files or want to keep both versions on a full volume.
+
+Run `changes` to compare filenames and contents with the previous snapshot. It lists added, modified and deleted names without printing file contents. A rename appears as an addition and a deletion.
 
 Use `previous` to list the earlier filenames and `previous NAME` to read a file. To keep both versions of an overwritten file, supply an unused destination name.
 
@@ -161,6 +163,20 @@ cat draft
 ~~~
 
 Expect `first` in earlier and `revised` in draft. Immediately after deleting a file with `rm draft`, use `restore draft draft` to recover it under its original name. Restore requires a free slot and never replaces a current file. If all 32 slots are occupied, **do not delete a file to make room**. That would replace the snapshot you need.
+
+### Revert an overwritten file on a full volume
+
+For a file marked modified, run `revert NAME` to display the current and previous text. Stop there to cancel. To replace the current version, enter the confirmation shown in the preview as the next filesystem command. For example, if note was overwritten, use the following sequence.
+
+~~~text
+changes
+revert note
+revert note confirm
+cat note
+previous note
+~~~
+
+The preview expires on the next filesystem command, including a read or failed confirmation. Preview again if needed. A confirmed revert uses the existing file slot and leaves the displaced contents in the previous snapshot until the next edit. To undo it immediately, preview and confirm again. Use `restore` for deleted files.
 
 On a persistent disk, history survives a restart when both snapshots validate and have different generation numbers. Equal initial copies or a single valid copy give `error: no previous snapshot`. Live and recovery sessions start without history. Their first edit saves the initial RAM file list for that session only. Recovery never offers the unselected disk generation through this command. Shutdown discards all RAM edits.
 

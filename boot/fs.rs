@@ -158,6 +158,7 @@ pub struct Root {
     current: &'static mut Snapshot,
     previous: &'static mut Snapshot,
     has_previous: bool,
+    revert_review: Option<usize>,
     #[cfg(not(live))]
     second: bool,
 }
@@ -198,6 +199,7 @@ impl Root {
             current,
             previous,
             has_previous: false,
+            revert_review: None,
         })
     }
 
@@ -228,20 +230,57 @@ impl Root {
         Some(Self {
             disk,
             has_previous: valid == (true, true) && current.version() != previous.version(),
+            revert_review: None,
             current,
             previous,
             second,
         })
     }
 
+    fn changes(&self) {
+        let mut any = false;
+        for file in &self.current.files {
+            if file.name[0] == 0 {
+                continue;
+            }
+            match self.previous.files.iter().find(|old| old.name == file.name) {
+                Some(old) if old.text == file.text => continue,
+                Some(_) => print(b"modified "),
+                None => print(b"added "),
+            }
+            print(unpack(&file.name));
+            print(b"\r\n");
+            any = true;
+        }
+        for old in &self.previous.files {
+            if old.name[0] != 0 && !self.current.files.iter().any(|file| file.name == old.name) {
+                print(b"deleted ");
+                print(unpack(&old.name));
+                print(b"\r\n");
+                any = true;
+            }
+        }
+        if !any {
+            print(b"no file changes\r\n");
+        }
+    }
+
     pub fn command(&mut self, line: &[u8]) {
+        // Only the next filesystem command can consume a preview.
+        let reviewed = self.revert_review.take();
         if line == b"vm" || line.starts_with(b"vm ") {
             return self.profile(line);
         }
-        let history =
-            line == b"previous" || line.starts_with(b"previous ") || line.starts_with(b"restore ");
+        let history = line == b"previous"
+            || line == b"changes"
+            || line.starts_with(b"previous ")
+            || line.starts_with(b"restore ")
+            || line.starts_with(b"revert ");
         if history && !self.has_previous {
             return print(b"error: no previous snapshot\r\n");
+        }
+        if line == b"changes" {
+            return self.changes();
         }
         let source = if history {
             &*self.previous
@@ -269,6 +308,37 @@ impl Root {
         let found = source.files.iter().position(|f| unpack(&f.name) == name);
         let mut buffer = [0u8; 240];
         let (target, key, value) = match (op, text) {
+            (b"revert", None | Some(b"confirm")) => {
+                let Some(old) = found.and_then(|i| source.files.get(i)) else {
+                    return print(b"error: absent from previous snapshot\r\n");
+                };
+                let Some(index) = files.iter().position(|file| file.name == old.name) else {
+                    return print(b"error: deleted file, use restore NAME DEST\r\n");
+                };
+                let Some(current) = files.get(index) else {
+                    return;
+                };
+                if current.text == old.text {
+                    return print(b"file unchanged\r\n");
+                }
+                if text.is_none() {
+                    print(b"Current: ");
+                    print(unpack(&current.text));
+                    print(b"\r\nPrevious: ");
+                    print(unpack(&old.text));
+                    print(b"\r\nTo replace this file, type revert ");
+                    print(name);
+                    print(b" confirm\r\n");
+                    self.revert_review = Some(index);
+                    return;
+                }
+                if reviewed != Some(index) {
+                    return print(b"error: preview with revert NAME first\r\n");
+                }
+                // commit replaces the entire previous table before writing.
+                buffer.copy_from_slice(&old.text);
+                (Some(index), name, unpack(&buffer))
+            }
             (b"cat" | b"previous", None) => {
                 if let Some(file) = found.and_then(|i| source.files.get(i)) {
                     print(unpack(&file.text));
@@ -286,7 +356,7 @@ impl Root {
                 if files.iter().any(|f| unpack(&f.name) == dest) {
                     return print(b"error: exists\r\n");
                 }
-                buffer = source.text;
+                buffer.copy_from_slice(&source.text);
                 let slot = if op == b"mv" {
                     found
                 } else {
