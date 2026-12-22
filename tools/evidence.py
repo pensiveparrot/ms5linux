@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from build import OUT, ROOT
 from extend import extend
 from install_smoke import SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
+from ms5p_outage import outage_report
 from power_test import TRIALS, verify_trial
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
@@ -158,6 +159,7 @@ def package():
         if name in files and sha256(files[name]).hexdigest() != expected:
             raise ValueError(f"archived output differs from clean rebuild: {name}")
     files["build/reproduction.json"] = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+    files["build/ms5p-outage.json"] = (json.dumps(outage_report(), indent=2) + "\n").encode()
     inventory = system_inventory(BytesIO(files["build/ms5linux-x86_64.vdi"]))
     files["build/system-inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
     for name, data in files.items():

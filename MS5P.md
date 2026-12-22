@@ -77,6 +77,23 @@ These synthetic byte strings test framing only. The payloads have no cryptograph
 5. Reassemble, authenticate and commit to the destination inbox before issuing a recipient receipt. Deduplicate retries even if the receipt was lost. Show queued, relayed, delivered, expired, cancelled or failed. Cancellation cannot recall copies already forwarded.
 6. For streams require an active route, flow control, congestion feedback, ordered delivery and explicit disconnect. Never imply that a queued stream is live. Internet bridging requires separate opt-in and a reachable gateway.
 
+## Three-node outage drill
+
+Run `python tools/ms5p_outage.py` to exercise the [R05 outage scenario](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link) on the host. The command prints a JSON timeline. It uses temporary SQLite stores and in-memory serial DATA records. No DNS, Internet, phone, cable or modem access is required.
+
+~~~powershell
+python tools/ms5p_outage.py --outage-seconds 30 --fragment-bytes 256
+~~~
+
+Each trial queues three equal-sized synthetic fragments at A with all paths unavailable. The drill separately checks unavailable phone and cable routes. At second 1, A transfers the message to B for later forwarding to C. C is offline. A receives custody and goes offline. B closes and reopens its store before the simulated outage ends.
+
+- In `delivery`, B forwards to C when the link returns. The first recipient receipt is lost. One second later B retries one DATA fragment and recovers the same receipt. A receives that receipt one further second later. The inbox must contain one matching message throughout recovery.
+- In `expiry`, the message expires exactly when the link returns. B must send nothing to C. Both pending copies must expire.
+
+The outage lasts 1 to 86396 simulated seconds, leaving room for handoff, retry and confirmation within the 24-hour limit. Each fragment carries 1 to 1024 payload bytes. The default five-second outage and 128-byte fragments produce 384 delivered bytes at second 6 and confirmation at second 8.
+
+`last_contact_seconds` records the latest successful simulated exchange on each link since the trial began. Goodput divides unique delivered payload bytes by simulated seconds from enqueue to inbox commit. Serial DATA totals include the 38-byte header, four-byte length prefix and retries. Notices are synthetic events without wire bytes. Each DATA reservation costs one synthetic unit. These measurements describe the scenario only. Physical links still need separate qualification.
+
 ## Offline custody simulation
 
 Run `python tools/test_ms5p_store.py -v` from the repository root for the [R05 outage drill](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link). The [host model](tools/ms5p_store.py) uses a separate temporary SQLite database for each simulated node through Python's standard library. The tests exchange synthetic messages in memory. They open no network connections. SQLite stays on the development host.

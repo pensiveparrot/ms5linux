@@ -22,6 +22,8 @@ Exercise the [relay preview](BOOT.md#preview-an-ms5p-relay) on the same captures
 
 ## MS5P offline custody checks
 
+Run `python tools/test_ms5p_outage.py` and `python tools/ms5p_outage.py` for the [three-node outage drill](MS5P.md#three-node-outage-drill). With defaults require seven DATA attempts, 1190 serial bytes, one inbox copy at second 6 and sender confirmation at second 8. The expiry trial must end with three attempts, 510 serial bytes and no inbox entry. Check both retry jitter extremes and reject out-of-range parameters. The local evidence ZIP includes `build/ms5p-outage.json` with its digest in `sha256.json`.
+
 Queue a complete object offline with `Store.enqueue`. Reopen the sender, deliver fragments out of order and check the assembled bytes and receipt. Retry the submission during backoff and after expiry. Reject conflicting IDs, partially stored messages and exhausted quotas. Abort the final insert of a 256-fragment message and verify no message or frame survives restart.
 
 Run `python tools/test_ms5p_store.py -v` for the [host simulation](MS5P.md#offline-custody-simulation). Start disconnected, pass DATA from A to B, close B and reopen its database. Recover the pending key without an in-memory queue. Pass B's copy to C, discard C's first receipt, reopen C and retry. Require one inbox row. Keep A at `relayed` until the recipient receipt travels back through B. Reject a receipt issued by the relay.
