@@ -103,7 +103,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `999c1256d9987abc2207a3a4a1361a2664fc23ff21da40ed72fc85f13688b5c2`. Thirteen base, three extension, ten diagnostic storage and two profile VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `c23e6d376ad828753bad2fbe4aeb46e96f4ec37ad03b5a04296f5c78e97ab9e3`. Thirteen base, three extension, ten diagnostic storage and two profile VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -137,7 +137,7 @@ The handoff loads CR3 and switches RSP to the aligned stack top before calling k
 
 boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The default mode on this host was 1024 by 768. Earlier boot faults still require serial diagnostics.
 
-boot/font.rs defines original glyphs for printable ASCII, £, ¬, é, € and Ω. Other printable scalars occupy one placeholder cell each. COM1 retains the original bytes. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
+boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 supplement (U+00A0 through U+00FF), € and Ω. Non-breaking space is blank. The font combines the 53 Latin-1 base-letter and accent pairs into the same glyphs as their precomposed forms. Unsupported glyphs use a placeholder. Each cell stores a glyph ID and the grouping state so editing and scrolling retain the preceding character's context. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
 ### Keyboard layouts and display checks
 
@@ -145,7 +145,11 @@ Run `display` to see the firmware framebuffer size in pixels and the console gri
 
 Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk` or `layout dvorak`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
 
-Press **F2**, type up to six hexadecimal digits using the physical US keys and press Enter to insert one Unicode scalar. For example, F2 then 20AC then Enter inserts €. Backspace removes a digit during entry and Esc cancels. Non-hex and excess digits are ignored. Enter discards invalid scalars and control codes. Outside entry, Backspace erases one scalar. Combining sequences take multiple steps.
+Press **F2**, type up to six hexadecimal digits using the physical US keys and press Enter to insert one Unicode scalar. For example, F2 then 20AC then Enter inserts €. Backspace removes a digit during entry and Esc cancels. Non-hex and excess digits are ignored. Enter discards invalid scalars and control codes. Outside entry, Backspace removes one console group. For example, type e, press F2, enter 301 and press Enter. The console shows é. One Backspace removes the letter and the acute accent together.
+
+The console and editor share the same limited grouping rules. Combining marks U+0300 through U+036F and variation selectors U+FE00 through U+FE0F extend the previous group. An ASCII space starts a fresh boundary, keeping leading marks separate from the prompt. Regional indicators form pairs. The console groups skin tones and zero-width joiners for common emoji in U+2600 through U+27BF and U+1F300 through U+1FAFF. These sequences use a single fallback cell. Full Unicode grapheme segmentation, script shaping and wide terminal cells remain open. Other terminals may assign different widths.
+
+Storage and COM1 preserve the original UTF-8 encoding. For example, the precomposed é occupies two bytes and e followed by U+0301 occupies three. Literal searches distinguish the two.
 
 COM1 accepts UTF-8. A malformed sequence or C1 control invalidates the line through Enter. The shell rejects a line exceeding 112 bytes even if the last character would only partially fit.
 
@@ -186,8 +190,9 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **18** returns the free frame count to the shell. Run `mem` to display the count in hexadecimal. Multiply by 4096 for available bytes in this allocator.
 - **19** reports the calling child's heap slot state for the index in RDX. Zero means absent, one reserved, two shared zero and three private. Invalid indices and shell requests return all ones. No physical addresses are exposed.
 - **20** sets the calling task's FS base within its private thread-local storage page. RDX holds an eight-byte aligned offset from 0 through 4088. Success returns the previous offset. Invalid requests return all ones and preserve the current base.
+- **21** returns the starting byte offset of the final console group in a printable UTF-8 line. Only the shell may call it. Invalid input returns all ones. Backspace scans at most one 112-byte line and erases one cell.
 
-Calls 1, 2, 9, 10 and 15 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
+Calls 1, 2, 9, 10, 15 and 21 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Timer calibration remains open.
 

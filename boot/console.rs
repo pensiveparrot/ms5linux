@@ -1,6 +1,6 @@
 //! UEFI supplies geometry only. After ExitBootServices we render into the
 //! linear framebuffer directly, using the existing low 4 GiB identity map.
-use crate::font;
+use crate::{font, text::Groups};
 use core::ptr::{addr_of_mut, null_mut, write_volatile};
 
 #[repr(C)]
@@ -49,7 +49,16 @@ struct Screen {
     y: usize,
 }
 static mut SCREEN: Option<Screen> = None;
-static mut CELLS: [u8; 160 * 80] = [b' '; 160 * 80];
+#[derive(Clone, Copy)]
+struct Cell {
+    glyph: u8,
+    groups: Groups,
+}
+const BLANK: Cell = Cell {
+    glyph: b' ',
+    groups: Groups::Empty,
+};
+static mut CELLS: [Cell; 160 * 80] = [BLANK; 160 * 80];
 
 // Called once during EFI boot, before the final firmware memory map.
 pub unsafe fn discover(locate: Locate) {
@@ -179,18 +188,19 @@ impl Screen {
         }
         // Retain characters rather than reading slow device memory on scroll.
         unsafe {
-            let cells = addr_of_mut!(CELLS).cast::<u8>();
+            let cells = addr_of_mut!(CELLS).cast::<Cell>();
             for y in 0..self.rows {
                 for x in 0..self.cols {
                     let cell = cells.add(y.wrapping_mul(160).wrapping_add(x));
                     let next = if y.saturating_add(1) < self.rows {
                         *cell.add(160)
                     } else {
-                        b' '
+                        BLANK
                     };
-                    if *cell != next {
-                        *cell = next;
-                        self.paint(x, y, next);
+                    let redraw = (*cell).glyph != next.glyph;
+                    *cell = next;
+                    if redraw {
+                        self.paint(x, y, next.glyph);
                     }
                 }
             }
@@ -201,11 +211,31 @@ impl Screen {
         self.cursor(BG);
         let mut decoder = crate::text::Decoder::EMPTY;
         for &byte in bytes {
-            let ch = match decoder.feed(byte) {
-                Ok(Some(c)) => crate::font::glyph_id(c),
+            let scalar = match decoder.feed(byte) {
+                Ok(Some(c)) => c,
                 Ok(None) => continue,
-                Err(()) => 255,
+                Err(()) => '\u{fffd}',
             };
+            // Derive grouping from the visible predecessor so Backspace,
+            // wrapping and scrolling cannot leave stale composition state.
+            let cells = addr_of_mut!(CELLS).cast::<Cell>();
+            let mut groups = Groups::Empty;
+            if self.x > 0 {
+                let x = self.x.saturating_sub(1);
+                unsafe {
+                    let cell = cells.add(self.y.wrapping_mul(160).wrapping_add(x));
+                    groups = (*cell).groups;
+                    if !groups.starts(scalar) {
+                        (*cell).groups = groups;
+                        (*cell).glyph = font::combine((*cell).glyph, scalar);
+                        self.paint(x, self.y, (*cell).glyph);
+                        continue;
+                    }
+                }
+            } else {
+                groups.starts(scalar);
+            }
+            let ch = font::glyph_id(scalar);
             match ch {
                 13 => self.x = 0,
                 10 => self.newline(),
@@ -215,6 +245,10 @@ impl Screen {
                         self.x = self.cols;
                     }
                     self.x = self.x.saturating_sub(1);
+                    if self.x == 0 && self.y > 0 {
+                        self.y = self.y.saturating_sub(1);
+                        self.x = self.cols;
+                    }
                 }
                 32..=126 | 128..=255 => {
                     // Delay wrapping until another printable character arrives.
@@ -222,9 +256,8 @@ impl Screen {
                         self.newline();
                     }
                     unsafe {
-                        *addr_of_mut!(CELLS)
-                            .cast::<u8>()
-                            .add(self.y.wrapping_mul(160).wrapping_add(self.x)) = ch;
+                        *cells.add(self.y.wrapping_mul(160).wrapping_add(self.x)) =
+                            Cell { glyph: ch, groups };
                     }
                     self.paint(self.x, self.y, ch);
                     self.x = self.x.saturating_add(1);
@@ -289,7 +322,7 @@ pub fn clear() {
         }
         ACTIVE = false;
         if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
-            (*addr_of_mut!(CELLS)).fill(b' ');
+            (*addr_of_mut!(CELLS)).fill(BLANK);
             screen.x = 0;
             screen.y = 0;
             screen.frame();

@@ -1,6 +1,8 @@
 """Check the layout assumptions used to install bootstrap page permissions."""
 from struct import pack_into, unpack_from
+import os
 import subprocess
+from unicodedata import normalize
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,14 +14,24 @@ from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
 class Unicode(unittest.TestCase):
-    def test_decoder(self):
+    def test_decoder_font_and_groups(self):
         rustc, linker = toolchain()
         source = Path(__file__).with_name("check_unicode.rs")
         with TemporaryDirectory(dir=OUT) as directory:
+            # The host Unicode database is a test oracle only.
+            pairs = Path(directory)/"accents.bin"
+            cases = bytearray()
+            for code in range(160, 256):
+                parts = normalize("NFD", chr(code))
+                if len(parts) == 2:
+                    cases.extend((code, ord(parts[0]), ord(parts[1])-0x300))
+            self.assertEqual(len(cases), 53*3)
+            pairs.write_bytes(cases)
             obj = Path(directory)/"check.obj"
             exe = Path(directory)/"check.exe"
             subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                            "-O", source, "-o", obj], check=True)
+                            "-O", source, "-o", obj], check=True,
+                           env=dict(os.environ, MS5_ACCENTS=str(pairs)))
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
             subprocess.run([exe], check=True, timeout=15)

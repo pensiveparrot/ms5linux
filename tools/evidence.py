@@ -45,7 +45,7 @@ def evidence_files():
                  "cleared-again"):
         yield OUT/f"{name}.png"
     for mode in MODES:
-        for name in ("layout", "scroll", "clear", "cleared-again"):
+        for name in ("layout", "composed", "decomposed", "scroll", "clear", "cleared-again"):
             yield OUT/f"{mode}-{name}.png"
 
 
@@ -58,6 +58,10 @@ def package():
             folder = OUT/"power" if name.startswith(("build/cut-", "build/check-")) else OUT
             if not data or (ROOT/name).stat().st_mtime_ns < (folder/"manifest.json").stat().st_mtime_ns:
                 raise ValueError(f"empty or stale evidence: {name}")
+
+    for mode in MODES:
+        if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
+            raise ValueError(f"accent rendering mismatch: {mode}")
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:

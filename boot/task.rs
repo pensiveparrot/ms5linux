@@ -97,7 +97,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             }
             0
         }
-        1 | 2 | 9 | 10 | 15 => {
+        1 | 2 | 9 | 10 | 15 | 21 => {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
@@ -110,6 +110,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             }
             // This task cannot change mappings or execute during this call.
             let data = core::slice::from_raw_parts(ptr as *const u8, len);
+            if op == 21 {
+                return crate::text::last_group(data).unwrap_or(usize::MAX);
+            }
             if op == 1 {
                 if crate::schedule::child() {
                     return crate::schedule::print(data);

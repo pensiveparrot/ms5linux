@@ -51,6 +51,75 @@ pub fn printable(ch: char) -> bool {
     matches!(ch as u32, 32..=126 | 160..=0x10ffff)
 }
 
+// A bounded subset of grapheme rules for the one-cell console. State is
+// carried across echo calls. Spaces isolate the prompt from leading marks.
+#[derive(Clone, Copy, Default)]
+pub enum Groups {
+    #[default]
+    Empty,
+    Base,
+    Regional,
+    Emoji,
+    Joined,
+}
+
+impl Groups {
+    pub fn starts(&mut self, ch: char) -> bool {
+        let code = ch as u32;
+        if !printable(ch) || ch == ' ' {
+            *self = Self::Empty;
+            return true;
+        }
+        if !matches!(self, Self::Empty) && matches!(code, 0x300..=0x36f | 0xfe00..=0xfe0f) {
+            return false;
+        }
+        if matches!(self, Self::Emoji | Self::Joined) {
+            if matches!(code, 0x1f3fb..=0x1f3ff) {
+                return false;
+            }
+            if code == 0x200d {
+                *self = Self::Joined;
+                return false;
+            }
+        }
+        let previous = *self;
+        match code {
+            0x1f1e6..=0x1f1ff if matches!(previous, Self::Regional) => {
+                *self = Self::Base;
+                return false;
+            }
+            0x1f1e6..=0x1f1ff => *self = Self::Regional,
+            0x2600..=0x27bf | 0x1f300..=0x1faff => {
+                *self = Self::Emoji;
+                return !matches!(previous, Self::Joined);
+            }
+            _ => *self = Self::Base,
+        }
+        true
+    }
+}
+
+pub fn last_group(bytes: &[u8]) -> Option<usize> {
+    let mut decoder = Decoder::EMPTY;
+    let mut groups = Groups::default();
+    let mut last = None;
+    for (i, &byte) in bytes.iter().enumerate() {
+        if let Some(ch) = decoder.feed(byte).ok()? {
+            if !printable(ch) {
+                return None;
+            }
+            if groups.starts(ch) {
+                last = Some(i.wrapping_add(1).wrapping_sub(ch.len_utf8()));
+            }
+        }
+    }
+    if decoder.complete() {
+        last
+    } else {
+        None
+    }
+}
+
 pub fn valid(bytes: &[u8]) -> bool {
     let mut decoder = Decoder::EMPTY;
     for &byte in bytes {

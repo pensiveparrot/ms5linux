@@ -124,6 +124,22 @@ def exercise(conn, log, phase, token, vm):
         command(b"layout", b"layout: us")
         command(b"layout us", b"layout: us")
         capture("layout")
+        # Render identical text from two encodings, including a mark at the wrap boundary.
+        from unicodedata import normalize
+        for form in ("NFC", "NFD"):
+            conn.sendall(b"clear\r")
+            receive(b"ms5> ", b"\x1b[2J\x1b[H")
+            for sample in ("Caf\u00e9  No\u00ebl  pi\u00f1ata  fa\u00e7ade  \u00c5ngstr\u00f6m",
+                           "\u00c0\u00c9\u00ce\u00d6\u00dc  \u00c6\u00d8\u00df  \u00bfQu\u00e9?  \u00a3 \u00a5 \u00d7 \u00f7",
+                           "x" * (cols - len("ms5> write keys ") - 1) + "\u00e9!"):
+                data = normalize(form, sample).encode()
+                typed = data.replace(b"e\xcc\x81", b"ex\x08\xcc\x81")
+                command(b"write keys " + typed, b"flushed")
+                command(b"cat keys", b"\r\n" + data)
+            if form == "NFC":
+                composed = capture("composed")
+            else:
+                wait_screen(vm, composed, f"{phase}-decomposed.png")
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         reference = capture("clear")
@@ -238,6 +254,9 @@ def exercise(conn, log, phase, token, vm):
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
     unicode_text = "caf\u00e9 \u20ac \U0001f680".encode()
+    erase_groups = "".join(group + "\b" for group in (
+        "e\u0301", "n\u0303\u0301", "\U0001f1fa\U0001f1f8", "\U0001f44d\U0001f3fd",
+        "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
         "extended": [absent, (b"write note private", b"flushed"),
@@ -285,7 +304,7 @@ def exercise(conn, log, phase, token, vm):
             (b"run grep three text here", b"\r\nold text here\r\n"),
             (b"grep three TEXT", b"no match"),
             (b"cat note", b"\r\nold text\r\n"),
-            (b"write four " + unicode_text + b"\xf0\x9f\x9a\x80\x08", b"flushed"),
+            (b"write four " + unicode_text + b"\xf0\x9f\x9a\x80\x08" + erase_groups, b"flushed"),
             (b"wc four", b"3 words, 14 bytes"),
             (b"grep four \xe2\x82\xac", unicode_file[1]),
             (b"write four " + b"a" * 100 + b"\xc3\xa9", b"error: line too long"),

@@ -180,6 +180,7 @@ pub extern "win64" fn shell() -> ! {
         || call(16, 0, 0) != usize::MAX
         || call(17, 0, 0) != usize::MAX
         || call(7, 4, 0) != usize::MAX
+        || call(21, 0x100004fff, 2) != usize::MAX
         || call(99, 0, 0) != usize::MAX
         || call(1, 0x100000, 1) != usize::MAX
         || call(2, 0x100004fff, 2) != usize::MAX
@@ -214,13 +215,11 @@ pub extern "win64" fn shell() -> ! {
             match c {
                 13 | 10 => break,
                 8 | 127 if n > 0 => {
-                    loop {
-                        n -= 1;
-                        if n == 0 || line.get(n).copied().unwrap_or(0) & 0xc0 != 0x80 {
-                            break;
-                        }
+                    let start = call(21, line.as_ptr() as usize, n);
+                    if start < n {
+                        n = start;
+                        print(b"\x08 \x08");
                     }
-                    print(b"\x08 \x08");
                 }
                 256 => overflow = true,
                 257 => invalid = true,
