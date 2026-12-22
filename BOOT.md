@@ -606,6 +606,34 @@ Expect `Verified bytes=4` and page 1 listed as read-only. The new handle keeps t
 
 The copy needs a free handle slot. Resume the source diagnostic to completion or stop it first. Copying leaves saved plans and disks untouched. For a persistent host profile with its own VDI, use [clone-profile](#clone-a-stopped-machine).
 
+### Compare stopped VM memory
+
+Use `vm diff LEFT_ID RIGHT_ID` with two distinct stopped handles of the same RAM size. In a fresh live session, try the following commands. Adjust the IDs to match the output of `vm open` and `vm copy`.
+
+~~~text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+vm map 1 1 1
+vm copy 1
+vm diff 1 2
+write sample ABCD
+vm load 2 4094 sample
+vm protect 2 1 1 ro
+vm diff 1 2
+vm close 2
+vm close 1
+~~~
+
+Expect `Different VM pages=0` after the copy. The four-byte write starts two bytes before the page boundary. The second comparison reports both changed pages and counts page 1 once even though its permission also changed.
+
+~~~text
+Page 0 contents
+Page 1 contents permissions
+Different VM pages=2
+~~~
+
+`left-only` and `right-only` identify a page backed on just one handle, even when it contains only zeros. The comparison prints no guest bytes and ignores plan names, CPU counts and disks. Finish or stop any paused diagnostic first.
+
 ### Manage private guest pages
 
 While handle 1 is open, try the following commands.

@@ -59,6 +59,14 @@ impl Page {
     }
 }
 
+fn print_diff(number: u32, reason: &[u8]) {
+    print(b"Page ");
+    decimal(number);
+    print(b" ");
+    print(reason);
+    print(b"\r\n");
+}
+
 struct Machine {
     id: u32,
     name: [u8; 16],
@@ -139,6 +147,48 @@ impl Machine {
         Ok(())
     }
 
+    fn mapped(&self) -> impl Iterator<Item = (u32, &Page)> {
+        [
+            (0, &self.low),
+            (self.page_count().saturating_sub(1), &self.high),
+        ]
+        .into_iter()
+        .chain(self.extra.iter().flatten().map(|(n, p)| (*n, p)))
+    }
+
+    fn diff(&self, other: &Machine) -> Status {
+        if self.ram != other.ram {
+            return Err(b"error: VM memory sizes differ\r\n");
+        }
+        // Compare by guest page number, independent of allocation order.
+        let mut changed = 0u32;
+        for (number, left) in self.mapped() {
+            print_diff(number, match other.mapped().find(|(n, _)| *n == number) {
+                None => b"left-only",
+                Some((_, right)) => {
+                    let contents = (0..PAGE).any(|i| left.read(i) != right.read(i));
+                    match (contents, left.read_only != right.read_only) {
+                        (false, false) => continue,
+                        (true, false) => b"contents",
+                        (false, true) => b"permissions",
+                        (true, true) => b"contents permissions",
+                    }
+                }
+            });
+            changed = changed.saturating_add(1);
+        }
+        for (number, _) in other.mapped() {
+            if !self.mapped().any(|(n, _)| n == number) {
+                print_diff(number, b"right-only");
+                changed = changed.saturating_add(1);
+            }
+        }
+        print(b"Different VM pages=");
+        decimal(changed);
+        print(b"\r\n");
+        Ok(())
+    }
+
     fn pages(&self) {
         print(b"Guest pages (4 KiB) fixed=0,");
         decimal(self.page_count().saturating_sub(1));
@@ -149,13 +199,7 @@ impl Machine {
         }
         print(b"\r\nRead-only pages:");
         let mut any = false;
-        for (number, page) in [
-            (0, &self.low),
-            (self.page_count().saturating_sub(1), &self.high),
-        ]
-        .into_iter()
-        .chain(self.extra.iter().flatten().map(|(n, p)| (*n, p)))
-        {
+        for (number, page) in self.mapped() {
             if page.read_only {
                 print(b" ");
                 decimal(number);
@@ -287,6 +331,18 @@ impl Table {
             }
         }
         self.publish(slot, copy)
+    }
+
+    pub fn diff(&self, left: u32, right: u32) -> Status {
+        if left == right {
+            return Err(b"error: choose two different VM handles\r\n");
+        }
+        let find = |id| self.slots.iter().flatten().find(|m| m.id == id).ok_or(UNKNOWN);
+        let (a, b) = (find(left)?, find(right)?);
+        if a.paused.is_some() || b.paused.is_some() {
+            return Err(PAUSED);
+        }
+        a.diff(b)
     }
 
     pub fn copy(&mut self, source: u32) -> Result<u32, &'static [u8]> {

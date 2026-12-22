@@ -422,6 +422,17 @@ impl Root {
         if line == b"vm handles" {
             return self.handles.list();
         }
+        if command == Some(b"diff") {
+            let left = words.next().and_then(|v| number(v, 1, u32::MAX));
+            let right = words.next().and_then(|v| number(v, 1, u32::MAX));
+            let (Some(a), Some(b), None) = (left, right, words.next()) else {
+                return print(b"usage: vm diff LEFT_ID RIGHT_ID\r\n");
+            };
+            if let Err(error) = self.handles.diff(a, b) {
+                print(error);
+            }
+            return;
+        }
         if command == Some(b"copy") {
             let Some(id) = words.next().and_then(|v| number(v, 1, u32::MAX)).filter(|_| words.next().is_none()) else {
                 return print(b"usage: vm copy ID\r\n");
@@ -480,7 +491,7 @@ impl Root {
             print(b"vm serial ID BYTE_OFFSET BYTE_COUNT [STEPS] | vm resume ID [STEPS] | vm stop ID\r\n");
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
-            print(b"vm open NAME | vm handles | vm copy ID | vm close ID\r\n");
+            print(b"vm open NAME | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");
             return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {

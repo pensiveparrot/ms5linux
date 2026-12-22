@@ -142,6 +142,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Map, list and unmap bounded private page ranges on stopped handles. Check overlap, gaps, allocation failure, stale IDs and zeroing after reuse.
 - [x] Load and verify bounded files in stopped VM memory. Test page crossings, failed writes across holes, 64-bit offsets, independent handles and cold boot.
 - [x] Copy stopped guest handles with independent private frames, sparse mappings and page permissions. Test allocation rollback, source closure, cross-page edits and high offsets.
+- [x] Compare stopped VM memory by guest page number and report mapping, content and permission differences. Test reversed allocation order, sparse high addresses and cross-page edits.
 - [x] Protect stopped VM page ranges in software. Test cross-page writes, unmapping, verification, permission rollback on gaps and handle reuse.
 - [x] Exercise virtual COM1 output and halt events in a bounded x86 software interpreter. Test read-only fetch across pages, denied ports, malformed input and instruction limits.
 - [x] Pause, resume and stop per-handle serial diagnostics. Retain the total instruction limit and pending output, block conflicting mutations and isolate simultaneous sessions.

@@ -263,7 +263,11 @@ def package():
                 or b"error: range contains unbacked pages" not in log
                 or b"error: limit 16 extra pages per handle" not in log
                 or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
-                or log.count(b"error: unknown VM handle") != 6
+                or log.count(b"error: unknown VM handle") != 7
+                or b"Page 1 left-only\r\nPage 2 right-only\r\nDifferent VM pages=2" not in log
+                or b"Page 268435455 contents\r\nDifferent VM pages=1" not in log
+                or b"Page 0 contents\r\nPage 1 contents permissions\r\nDifferent VM pages=2" not in log
+                or log.count(b"Different VM pages=0\r\n") != 2
                 or log.count(b"Software x86 HLT, virtual COM1: OK\r\n") != 1
                 or b"serial-waiting remaining=255 queued=0" not in log
                 or b"error: virtual COM1 input full" not in log
