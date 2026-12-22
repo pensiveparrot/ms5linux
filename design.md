@@ -10,6 +10,10 @@ Proposed architecture, draft 0.3. See [requirements](requirements.md) for machin
 4. **Desktop.** The compositor and shell provide accessible input, windows, launch menu and settings. Bundled applications share first-party graphics, text, storage and media services. Network services expose local connectivity separately from Internet reachability.
 5. **Application loading.** Inspect executable headers and route ELF, PE and Mach-O programs to the appropriate runtime. Keep translation in restricted processes. A VM instead boots a complete guest kernel with its own memory and devices.
 
+### Shell completion
+
+Tab asks the kernel for the next byte shared by all matching names. The mounted program catalog, validated VM plans and selected file table supply the candidates. The kernel scans these bounded lists on demand and never writes into user memory. The shell reuses its character input and echo path until no extension remains. This costs one call per byte but avoids a second list of names in the shell and keeps the executable within its single code page.
+
 ### Shell command recall
 
 The shell uses eight fixed 112-byte buffers on its private user stack. Seven hold submitted commands and the next write position doubles as draft storage during navigation. Lengths bound each copy shown on screen. PS/2 extended Up and Down produce the same events as serial Ctrl-P and Ctrl-N outside Unicode composition. The shell erases the current input using the same text group boundaries as Backspace, then redraws the selected line. Only Enter dispatches a command. The shell links the freestanding memory routines in boot/memory.rs for buffer copies.

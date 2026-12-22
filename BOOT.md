@@ -144,6 +144,14 @@ The verifier locks the VDI for read-only inspection and checks its layout agains
 
 A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
+## Complete a name with Tab
+
+Type at least one character of a command or supported argument, then press Tab on the guest keyboard or send a tab byte over COM1. For example, type `cal`, press Tab and add ` 8 * 9`. The line reads `calc 8 * 9`. Press Enter to run it. Up recalls the completed line.
+
+Completion is case-sensitive. With files named alpha1 and alpha2, typing `cat al` and pressing Tab fills in `cat alpha`. Type the final digit yourself. Tab stops at an exact match and leaves unknown prefixes alone.
+
+Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update` and `vm plan`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
+
 ## Recall shell commands
 
 At the `ms5>` prompt, use Up for older commands and Down for newer ones. On a serial terminal send Ctrl-P and Ctrl-N. The shell does not decode ANSI arrow sequences from COM1.
@@ -712,7 +720,9 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **20** sets the calling task's FS base within its private thread-local storage page. RDX holds an eight-byte aligned offset from 0 through 4088. Success returns the previous offset. Invalid requests return all ones and preserve the current base.
 - **21** returns the starting byte offset of the final console group in a printable UTF-8 line. Only the shell may call it. Invalid input returns all ones. Backspace scans at most one 112-byte line and erases one cell.
 
-Calls 1, 2, 9, 10, 15 and 21 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
+- **22** returns one shared ASCII completion byte for a printable shell input line, or zero if no extension is possible. Only the shell may call it. The kernel reads the line and returns the byte in RAX. The shell appends it and repeats until completion stops.
+
+Calls 1, 2, 9, 10, 15, 21 and 22 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Timer calibration remains open.
 

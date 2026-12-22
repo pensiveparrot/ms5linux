@@ -52,6 +52,10 @@ fn decode(record: &[u8]) -> Option<Plan<'_>> {
     settings(record.strip_prefix(MAGIC)?)
 }
 
+pub(super) fn is_plan(record: &[u8]) -> bool {
+    decode(record).is_some()
+}
+
 fn estimate(count: u32, capacity: u32, allocated: u32) {
     // Each VDI needs a 2 MiB header and map. At most 32 plans of 262144 MiB.
     let metadata = count.saturating_mul(2);

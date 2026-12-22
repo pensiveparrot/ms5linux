@@ -69,6 +69,9 @@ def exercise(conn, log, phase, token, vm):
     for line, expected in [
         (b"vm update session 2 1024 dynamic 4", b"error: invalid VM profile"),
         (b"vm create Lab 1 512 dynamic 4", b"saved in RAM only"),
+        (b"write Label ordinary", b"saved in RAM only"),
+        (b"vm sh\t L\t", b"vm show Lab\r\n"),
+        (b"rm Label", b"saved in RAM only"),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
         (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
         *((f"vm create slot{i} 1 512 fixed 262144".encode(), b"saved in RAM only") for i in range(1, 30)),

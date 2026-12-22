@@ -144,6 +144,7 @@ def package():
                 or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log
                 or b"session bytes=32 appendable=208 previous-bytes=absent" not in log
                 or b"slots used=32 free=0" not in log
+                or b"vm show Lab\r\n" not in log
                 or b"previous\r\nerror: no previous snapshot" not in log
                 or b"restore draft draft\r\nsaved in RAM only" not in log
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
@@ -260,6 +261,12 @@ def package():
             raise ValueError(f"missing recovery refusal: {phase}")
 
     edits = files["build/write.log"]
+    if (edits.count(b"calc 8 * 9\r\n72\r\n") < 2
+            or b"run wc draft\r\n1 words, 5 bytes" not in edits
+            or b"cat alpha2\r\nsecond" not in edits
+            or b"cat dr\r\nerror: absent" not in edits
+            or b"run echo note\r\nnote\r\n" not in files["build/extended.log"]):
+        raise ValueError("missing shell completion evidence")
     if (b"calc 3 + 10\r\n13\r\n" not in edits
             or b"calc 7 * 8\x08 \x089\r\n63\r\n" not in edits
             or b"calc 5 * 5\r\n25\r\n" not in edits

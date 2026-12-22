@@ -217,9 +217,20 @@ pub extern "win64" fn shell() -> ! {
         let mut n = 0;
         let mut overflow = false;
         let mut invalid = false;
+        let mut completing = false;
         loop {
-            let c = call(0, 0, 0);
+            let c = if completing {
+                let byte = call(22, line.as_ptr() as usize, n);
+                if !(33..=126).contains(&byte) {
+                    completing = false;
+                    continue;
+                }
+                byte
+            } else {
+                call(0, 0, 0)
+            };
             match c {
+                9 if n != 0 && !invalid && !overflow => completing = true,
                 13 | 10 => break,
                 16 | 14 if !overflow && !invalid => {
                     let next = if c == 16 {
@@ -294,11 +305,13 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n");
-                print(b"clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n");
-                print(b"find TEXT preview|replace NAME /old/new/\r\n");
-                print(b"changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n");
-                print(b"display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n")
+                for chunk in concat!(
+                    "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
+                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
+                    "find TEXT preview|replace NAME /old/new/\r\n",
+                    "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
+                    "display layout [us|uk|dvorak] F1=us F2=Unicode irqs mem ticks probe probe-restart halt shutdown\r\n",
+                ).as_bytes().chunks(112) { print(chunk); }
             }
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
             b"clear" => {

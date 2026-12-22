@@ -211,7 +211,71 @@ pub struct Root {
     second: bool,
 }
 
+// Return only the next byte shared by all matches. An exact match stops
+// completion even when another name extends it.
+fn shared_next<'a>(prefix: &[u8], names: impl Iterator<Item = &'a [u8]>) -> Option<u8> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut next = None;
+    for name in names {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            let byte = *rest.first()?;
+            if next.is_some() && next != Some(byte) {
+                return None;
+            }
+            next = Some(byte);
+        }
+    }
+    next
+}
+
 impl Root {
+    pub fn complete(&self, line: &[u8]) -> Option<u8> {
+        if line.len() >= 112 {
+            return None;
+        }
+        let mut words = line.splitn(3, |&c| c == b' ');
+        let command = words.next()?;
+        let Some(first) = words.next() else {
+            let commands = b"help clear pwd ls df du stat write cat rm cp mv append find preview replace changes previous restore revert vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            return shared_next(command, commands.split(|&c| c == b' '));
+        };
+        let second = words.next();
+        let current = self.current.files.iter().map(|f| unpack(&f.name));
+        match (command, first, second) {
+            (b"run" | b"pair", prefix, None) => shared_next(prefix, self.disk.apps()),
+            (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak".split(|&c| c == b' ')),
+            (b"vm", prefix, None) => shared_next(
+                prefix,
+                b"list space show plan create update".split(|&c| c == b' '),
+            ),
+            (b"vm", b"show" | b"update" | b"plan", Some(prefix)) => shared_next(
+                prefix,
+                self.current
+                    .files
+                    .iter()
+                    .filter(|f| profile::is_plan(unpack(&f.text)))
+                    .map(|f| unpack(&f.name)),
+            ),
+            (b"previous" | b"restore", prefix, None) if self.has_previous => {
+                shared_next(prefix, self.previous.files.iter().map(|f| unpack(&f.name)))
+            }
+            (b"run" | b"pair", app, Some(prefix))
+                if self.disk.lookup(app).is_some_and(crate::disk::reads_file) =>
+            {
+                shared_next(prefix, current)
+            }
+            (
+                b"cat" | b"du" | b"stat" | b"rm" | b"cp" | b"mv" | b"append" | b"preview"
+                | b"replace" | b"revert" | b"wc" | b"grep",
+                prefix,
+                None,
+            ) => shared_next(prefix, current),
+            _ => None,
+        }
+    }
+
     pub fn sync(&mut self) -> bool {
         #[cfg(not(live))]
         {

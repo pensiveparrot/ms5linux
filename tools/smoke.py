@@ -108,6 +108,12 @@ def history_checks(conn, receive, vm):
     vbox("controlvm", vm, "keyboardputscancode", "e0", "48", "e0", "c8",
          "e0", "50", "e0", "d0", "1c", "9c")
     receive(b"ms5> ", b"calc 5 * 5\r\n25\r\n")
+    conn.sendall(b"cal")
+    receive(b"cal", b"cal")
+    vbox("controlvm", vm, "keyboardputscancode", "0f", "8f")
+    receive(b"c", b"c")
+    submit(b" 8 * 9", b"\r\n72")
+    submit(b"\x10", b"calc 8 * 9\r\n72")
 
 
 def exercise(conn, log, phase, token, vm):
@@ -326,7 +332,7 @@ def exercise(conn, log, phase, token, vm):
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
         "extended": [absent, (b"write note private", b"flushed"),
-                     (b"run echo note", b"\r\nnote\r\n"),
+                     (b"run ec\t note", b"run echo note\r\nnote\r\n"),
                      (b"run echo " + token, b"\r\n" + token + b"\r\n"),
                      (b"pair echo first | echo second", b"\r\nfirst\r\n")],
         "bad-extra": [(b"run echo test", b"error: program unavailable"),
@@ -356,6 +362,9 @@ def exercise(conn, log, phase, token, vm):
             (b"previous", b"error: no previous snapshot"),
             (b"changes", b"error: no previous snapshot"),
             (b"write draft caf\xc3\xa9", b"flushed"),
+            (b"ca\tt dr\t", b"cat draft\r\ncaf\xc3\xa9\r\n"),
+            (b"run w\t dra\t", b"run wc draft\r\n1 words, 5 bytes"),
+            (b"layout u\ts", b"layout us\r\nlayout: us"),
             (b"stat draft", b"draft bytes=5 appendable=235 previous-bytes=absent"),
             (b"du draft", b"\r\n5 draft\r\n"),
             (b"df", b"generation=1 slots used=1 free=31\r\n"
@@ -377,6 +386,8 @@ def exercise(conn, log, phase, token, vm):
             (b"previous draft", b"\r\nrevised\r\n"),
             (b"rm draft", b"flushed"),
             (b"changes", b"\r\ndeleted draft\r\n"),
+            (b"previous dr\t", b"previous draft\r\nrevised"),
+            (b"cat dr\t", b"cat dr\r\nerror: absent"),
             (b"revert draft", b"error: deleted file"),
             (b"restore draft draft", b"flushed"),
             (b"cat draft", b"\r\nrevised\r\n"),
@@ -402,6 +413,15 @@ def exercise(conn, log, phase, token, vm):
             (b"previous menu", b"\r\ntea room / tea room\r\n"),
             (b"rm menu", b"flushed"),
             (b"rm index", b"flushed"),
+            (b"write alpha1 first", b"flushed"),
+            (b"write alpha2 second", b"flushed"),
+            (b"cat al\t2", b"cat alpha2\r\nsecond"),
+            (b"write alpha prefix", b"flushed"),
+            (b"cat alpha\t", b"cat alpha\r\nprefix"),
+            (b"rm alpha2", b"flushed"),
+            (b"cat alpha\t", b"cat alpha\r\nprefix"),
+            (b"rm alpha1", b"flushed"),
+            (b"rm alpha", b"flushed"),
             (b"write marker " + token, b"flushed"),
             (b"run vmem tls B", b"tls B: offset 4088 preserved"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),

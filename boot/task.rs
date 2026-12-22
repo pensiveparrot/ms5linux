@@ -97,7 +97,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             }
             0
         }
-        1 | 2 | 9 | 10 | 15 | 21 => {
+        1 | 2 | 9 | 10 | 15 | 21 | 22 => {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
@@ -120,6 +120,12 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 serial::print(data);
             } else if crate::text::valid(data) {
                 match (op, data) {
+                    (22, line) => {
+                        let Some(root) = &*addr_of_mut!(ROOT) else {
+                            return usize::MAX;
+                        };
+                        return root.complete(line).map_or(0, usize::from);
+                    }
                     (2, b"pwd") => serial::print(if cfg!(live) {
                         b"/ (live RAM only)\r\n"
                     } else {
