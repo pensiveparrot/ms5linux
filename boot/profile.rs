@@ -214,6 +214,34 @@ impl Root {
 
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
+        let mut words = line.split(|&b| b == b' ').skip(1);
+        if let Some(op @ (b"map" | b"unmap" | b"pages")) = words.next() {
+            const USAGE: &[u8] = b"usage: vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n";
+            let mut next = || number(words.next()?, 1, u32::MAX);
+            let Some(id) = next() else {
+                return print(USAGE);
+            };
+            let result = if op == b"pages" {
+                if words.next().is_some() {
+                    return print(USAGE);
+                }
+                self.handles.pages(id)
+            } else {
+                let (Some(first), Some(count)) = (next(), next()) else {
+                    return print(USAGE);
+                };
+                if words.next().is_some() {
+                    return print(USAGE);
+                }
+                self.handles.change(id, first, count, op == b"map")
+            };
+            if let Err(message) = result {
+                print(message);
+            } else if op != b"pages" {
+                print(b"VM page range updated\r\n");
+            }
+            return;
+        }
         if line == b"vm handles" {
             return self.handles.list();
         }
@@ -256,6 +284,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME | vm handles | vm close ID\r\n");
             return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }

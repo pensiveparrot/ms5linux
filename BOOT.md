@@ -552,9 +552,25 @@ vm handles
 vm close 1
 ```
 
-Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count and RAM size. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle owns two private 4 KiB pages at the beginning and end of its guest address range. The rest is unallocated. No disk is opened or created and no guest CPU starts.
+Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count and RAM size. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle starts with two private 4 KiB pages at the beginning and end of its guest address range. No disk is opened or created and no guest CPU starts.
 
 Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
+
+### Manage private guest pages
+
+While handle 1 is open, try the following commands.
+
+```text
+vm map 1 10 3
+vm pages 1
+vm handles
+vm unmap 1 11 1
+vm pages 1
+```
+
+The first command assigns pages 10 through 12. With the two fixed pages, `vm handles` reports 20 KiB backed. Removing page 11 leaves 10 and 12 assigned. Page numbers start at zero and refer to 4 KiB guest pages. Use the ID from `vm open` in place of 1.
+
+Both `vm map ID FIRST_PAGE COUNT` and `vm unmap ID FIRST_PAGE COUNT` require positive decimal arguments. The first and last pages stay fixed. You can assign up to 16 additional pages per handle, for 72 KiB total. Mapping requires the entire range to be free. Unmapping requires the entire range to be assigned. A failed request leaves all pages unchanged. Released pages are cleared. These commands only change the kernel's software mapping for a stopped VM.
 
 ### Check virtualization features
 

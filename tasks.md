@@ -131,6 +131,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Report guest-visible VMX, SVM and NPT capabilities in the shell. Keep offline planning usable when nested virtualization is hidden.
 - [ ] Integrate the registry and creation wizard into the guest desktop, isolate firmware variables per VM and qualify host restart with a bootable installer ISO.
 - [x] Open, list and release stopped kernel VM handles with two private pages. Test stale IDs, slot exhaustion, partial allocation, page bounds and shell restart cleanup.
+- [x] Map, list and unmap bounded private page ranges on stopped handles. Check overlap, gaps, allocation failure, stale IDs and zeroing after reuse.
 - [ ] Implement hardware guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06

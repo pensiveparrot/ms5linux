@@ -214,7 +214,12 @@ def package():
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"MS5 VM handles=private stale=blocked frames=reclaimed" not in log
                 or b"error: close a VM handle first" not in log
-                or log.count(b"error: unknown VM handle") != 2
+                or b"Guest pages (4 KiB) fixed=0,131071 extra: 1 2 3\r\n" not in log
+                or b"error: range overlaps backed pages" not in log
+                or b"error: range contains unbacked pages" not in log
+                or b"error: limit 16 extra pages per handle" not in log
+                or b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=72 stopped" not in log
+                or log.count(b"error: unknown VM handle") != 3
                 or not (0 < log.find(b"VM handles=4") < log.find(b"MS5 shell restart fault=6")
                         < log.find(b"VM handles=0") < log.find(b"handle 6 Lab vCPU=2 RAM-MiB=1024"))
                 or b"VMX not exposed\r\nSVM not exposed\r\nNo virtualization extensions visible." not in log

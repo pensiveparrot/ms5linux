@@ -203,6 +203,7 @@ type Image = [[u8; 512]; 17];
 const _: () = assert!(core::mem::size_of::<Snapshot>() == core::mem::size_of::<Image>());
 
 // Static mount buffers keep both images off the kernel stack.
+static mut HANDLES: handles::Table = handles::Table::new();
 static mut FIRST: Image = [[0; 512]; 17];
 static mut SECOND: Image = [[0; 512]; 17];
 // The single mounted root owns this workspace alongside the two snapshots.
@@ -315,7 +316,7 @@ pub struct Root {
     pipeline: &'static mut [u8],
     has_previous: bool,
     review: Option<Review>,
-    handles: handles::Table,
+    handles: &'static mut handles::Table,
     #[cfg(not(live))]
     degraded: bool,
     #[cfg(not(live))]
@@ -390,7 +391,7 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update budget fit caps open handles close".split(|&c| c == b' '),
+                b"list space show plan create update budget fit caps open handles close map unmap pages".split(|&c| c == b' '),
             ),
             (b"vm", b"show" | b"open" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
                 let prefix = if first == b"budget" || first == b"fit" {
@@ -460,7 +461,7 @@ impl Root {
             disk,
             current,
             previous,
-            handles: handles::Table::new(),
+            handles: &mut *core::ptr::addr_of_mut!(HANDLES),
             has_previous: false,
             review: None,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
@@ -493,7 +494,7 @@ impl Root {
         let (current, previous) = if second { (b, a) } else { (a, b) };
         Some(Self {
             disk,
-            handles: handles::Table::new(),
+            handles: &mut *core::ptr::addr_of_mut!(HANDLES),
             degraded: valid != (true, true),
             has_previous: valid == (true, true) && current.version() != previous.version(),
             review: None,
