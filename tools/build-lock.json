@@ -1,0 +1,18 @@
+{
+  "host": [
+    "3.13.17 (tags/v3.13.17:64e080d, Oct 21 2026, 14:08:53) [MSC v.1944 64 bit (AMD64)]",
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)"
+  ],
+  "sha256": {
+    "python.exe": "7c2fc2b303a4ee3cc14cc17b47bc6e8bca98c78792edd123b846a560da44b203",
+    "python313.dll": "26026530507a7389e7892ce130e7c1753b32a2df03ec3721d45ad8c1705d40eb",
+    "rustc.exe": "367c3e35a480e00fb9110b175995a2aa4a23693ae71d268bf740debb5eefbab8",
+    "rust-lld.exe": "8e516893ce45348e1038b25612593d3c2c8b83a6cdedbd14edcd4c2912e2b138",
+    "libgcc_s_seh-1.dll": "64b5522968f77151259696f57ff75318c5a8620f36a7b462070b82ed1f684755",
+    "libwinpthread-1.dll": "a0281a5b43a305825159cc48aa4c400b475c752e7b6113c31771cc4e70d8b1b7",
+    "rustc_driver-826344643856ff9d.dll": "7fcecd9976c74d6512484185e0fe57b05290b6104360157e2566929e862fd2d7",
+    "libcore-ff3177eddfeddf46.rlib": "eccd79af93ad20abe71d9023b14b10a71bd47ae52573be87629b29b11f66cfac",
+    "libcore-ff3177eddfeddf46.rmeta": "bcf3a62b5b25390edc5660a35722b1390badee9fa98370a8166c5ea1b68320df"
+  }
+}

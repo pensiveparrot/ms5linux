@@ -21,11 +21,31 @@ python tools/install_smoke.py
 python tools/rescue_smoke.py
 ~~~
 
-After all ten commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all ten commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It runs the [pinned clean rebuild](#pinned-clean-rebuild), includes tools/build-lock.json and build/reproduction.json, checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
 The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso, build/ms5linux-installer-x86_64.iso and build/ms5linux-recovery-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
+
+## Pinned clean rebuild
+
+Use the Windows x86-64 tools listed above. The normal developer build records versions. The reproduction command and evidence packager additionally require the versions and binary hashes in tools/build-lock.json. Run from the repository root. Choose a new report filename for each run.
+
+~~~powershell
+python tools/reproduce.py --local --output build/reference.json
+~~~
+
+The verifier copies the Rust sources from boot and user plus tools/build.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 34 source files and 21 generated outputs, including the application catalog, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
+
+With `--local`, the verifier also checks the original source bytes and existing build outputs against build/manifest.json and compares all generated hashes to the clean rebuild. Without that flag it works in a fresh checkout with no build directory. For a second host, check out the same revision, copy only the reference report from the first host and run the following command.
+
+~~~powershell
+python tools/reproduce.py --compare reference.json --output second.json
+~~~
+
+A mismatch reports the affected section and keys and exits unsuccessfully. A reference supplies comparison data only. It cannot choose programs or file paths for the build. Keep both reports with the revision and host records. Two runs on the same machine test repeatability only.
+
+The lock covers the Python executable and runtime DLL, rustc, its adjacent DLLs, Rust core library and metadata, and bundled LLD. It excludes the OS, Python standard library, other system dependencies, Nix and VirtualBox. Recheck the tool origins and review the hash changes before accepting a toolchain update. These unsigned reports do not authenticate a build host.
 
 ## Live ISO
 

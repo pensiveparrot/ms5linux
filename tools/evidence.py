@@ -12,6 +12,7 @@ from build import OUT, ROOT
 from extend import extend
 from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
+from reproduce import LOCK, reproduce
 from smoke import MODES
 
 
@@ -33,6 +34,7 @@ def evidence_files():
         yield manifest
 
     yield ROOT/"BOOT.md"
+    yield LOCK
     yield OUT/"ms5linux-x86_64.vdi"
     yield OUT/"ms5linux-x86_64.iso"
     yield OUT/"ms5linux-installer-x86_64.iso"
@@ -88,6 +90,11 @@ def package():
     rev = revision()
     target = OUT/f"ms5linux-experimental-{rev[:7]}.zip"
     files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in evidence_files()}
+    report = reproduce(local=True)
+    for name, expected in report["outputs"].items():
+        if name in files and sha256(files[name]).hexdigest() != expected:
+            raise ValueError(f"archived output differs from clean rebuild: {name}")
+    files["build/reproduction.json"] = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
     for name, data in files.items():
         if name.endswith((".log", ".png")):
             folder = OUT/"power" if name.startswith(("build/cut-", "build/check-")) else OUT

@@ -2,6 +2,10 @@
 
 The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates remain open. A passing result applies only to the recorded build and configuration.
 
+## M0 build comparison
+
+Follow the [pinned clean rebuild procedure](BOOT.md#pinned-clean-rebuild). Compare all 21 unsigned outputs against the working build, then compare reports on two independently provisioned hosts from the same revision. Keep the host records separately. Fail on missing or extra entries, different tools, changed source hashes or differing output bytes. Run `python tools/test_build.py Reproduction` to check the refusal paths, including changed host binaries before compiler invocation, stale local manifests and incomplete reports. The normal power-loss diagnostic build has a different payload and stays outside this comparison.
+
 ## Deliverables
 
 For the [experimental live ISO](BOOT.md#live-iso), run `python tools/test_build.py` after building. Check the El Torito checksum and EFI platform, volume length in both byte orders, FAT mirrors and boot file cluster chain. Compare the extracted EFI file with the live build and the embedded program records with the VDI. Run `python tools/live_smoke.py` to boot from optical media without a disk, then with a marked disposable 64 GiB dynamic control VDI. Each boot must start with an empty RAM session, run all four programs, retain the marker after a shell fault and power off through ACPI. Verify both media hashes after closing the VM. This covers live boot only. Physical host qualification remains open.

@@ -13,6 +13,64 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class Reproduction(unittest.TestCase):
+    def test_reference_must_match_every_section(self):
+        from copy import deepcopy
+        from reproduce import compare_reports
+        report = dict(format=1, tools={"host": ["test"]}, inputs={"boot/test.rs": "a"},
+                      outputs={"build/test.iso": "b"})
+        compare_reports(deepcopy(report), report)
+        for section in ("tools", "inputs", "outputs"):
+            for change in ("added", "removed", "changed"):
+                reference = deepcopy(report)
+                entries = reference[section]
+                key = next(iter(entries))
+                if change == "removed":
+                    del entries[key]
+                else:
+                    entries["extra" if change == "added" else key] = "different"
+                with self.subTest(section=section, change=change), self.assertRaisesRegex(ValueError, section):
+                    compare_reports(reference, report)
+        for invalid in (None, {}, dict(report, format=2), dict(report, format=True)):
+            with self.assertRaises(ValueError):
+                compare_reports(invalid, report)
+
+    def test_verify_tree_rehashes_outputs_and_inputs(self):
+        import json
+        from hashlib import sha256
+        from unittest.mock import patch
+        import reproduce
+        with TemporaryDirectory() as folder, patch.object(reproduce, "OUTPUTS", {"build/test.iso"}):
+            root = Path(folder)
+            (root/"build").mkdir()
+            image = root/"build/test.iso"
+            image.write_bytes(b"image")
+            inputs = {"boot/test.rs": b"source"}
+            hashes = {"boot/test.rs": sha256(b"source").hexdigest(),
+                      "build/test.iso": reproduce.digest(image)}
+            lock = {"host": ["test"]}
+            (root/"build/manifest.json").write_text(json.dumps(dict(lock, sha256=hashes)))
+            reproduce.verify_tree(root, inputs, lock)
+            with self.assertRaisesRegex(ValueError, "host versions"):
+                reproduce.verify_tree(root, inputs, {"host": ["other"]})
+            with self.assertRaisesRegex(ValueError, "boot/test.rs"):
+                reproduce.verify_tree(root, {"boot/test.rs": b"changed"}, lock)
+            image.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "build/test.iso"):
+                reproduce.verify_tree(root, inputs, lock)
+            image.unlink()
+            with self.assertRaises(FileNotFoundError):
+                reproduce.verify_tree(root, inputs, lock)
+
+    def test_tool_mismatch_stops_before_invoking_compiler(self):
+        from unittest.mock import patch
+        import reproduce
+        with patch.object(reproduce, "digest", return_value="wrong"), patch("subprocess.check_output") as run:
+            with self.assertRaisesRegex(ValueError, "host binaries"):
+                reproduce.check_tools()
+            run.assert_not_called()
+
+
 class Installer(unittest.TestCase):
     def test_each_write_and_flush_failure(self):
         rustc, linker = toolchain()
