@@ -107,13 +107,16 @@ def _partials(contact, destination):
         return partials
 
 
-def _missing_due(db, row, present, now):
+def _missing_due(db, row, present, now, available):
+    reason = "no_due_frame"
     for part in db.execute("""SELECT idx, data, attempts FROM frames
             WHERE origin=? AND mid=? AND retry_at<=? ORDER BY retry_at, idx""",
             (row["origin"], row["mid"], now)):
         if not present & (1 << part["idx"]):
-            return dict(row, data=part["data"], attempts=part["attempts"])
-    return None
+            if len(part["data"]) <= available:
+                return dict(row, data=part["data"], attempts=part["attempts"]), None
+            reason = "bandwidth_limited"
+    return None, reason
 
 
 def _eligible(store, destination, routes, policy, now):
@@ -162,19 +165,24 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
             return Decision(reason)
 
         reason = "no_due_frame"
+        available = store._available(now)
         for row in store._scheduled(destination, 1024, now):
             origin = row["origin"]
             if origin in policy.revoked:
                 reason = "untrusted"
                 continue
             partial = partials.get((origin, row["mid"]))
+            present = 0
             if partial is not None:
                 count, priority, present = partial
                 if (count, priority) != (row["parts"], row["priority"]):
                     reason = "fragment_conflict"
                     continue
-                row = _missing_due(db, row, present, now)
+            if present or len(row["data"]) > available:
+                row, blocked = _missing_due(db, row, present, now, available)
                 if row is None:
+                    if blocked != "no_due_frame":
+                        reason = blocked
                     continue
             # Even fragments already awaiting retry must fit the selected path.
             hops = min(decode(part[0]).hops for part in db.execute(

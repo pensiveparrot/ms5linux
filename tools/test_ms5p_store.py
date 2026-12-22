@@ -33,6 +33,65 @@ class Custody(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_bandwidth_refill_restart_and_epoch(self):
+        a = self.node("A")
+        full = fragment(0, count=1, payload=bytes(1024))
+        size = len(full.frame.encode())
+        a.accept(full)
+        a.set_bandwidth(2)
+        self.assertEqual(a.bandwidth(), dict(bytes_per_second=2, capacity=size, available=size))
+        self.assertIsNotNone(a.next_outgoing("C"))
+        a.close()
+        a = self.node("A")
+        small = fragment(0, count=1, message_id=MID[::-1])
+        a.accept(small)
+        self.now = len(small.frame.encode()) * SECOND // 2 - 1
+        self.assertEqual(a.pending(), [])
+        self.assertIsNone(a.outgoing("A", MID[::-1]))
+        a.set_bandwidth(2)
+        self.now += 1
+        self.assertEqual(a.pending(), [("A", MID[::-1])])
+        self.assertIsNotNone(a.outgoing("A", MID[::-1]))
+        self.assertEqual(a.bandwidth()["available"], 0)
+        self.now = 0
+        reopened = self.node("A", "boot2")
+        self.assertEqual(reopened.bandwidth()["available"], 0)
+        self.now = 1000 * SECOND
+        self.assertEqual(reopened.bandwidth()["available"], size)
+
+    def test_bandwidth_selects_smaller_due_fragment(self):
+        for explicit in (True, False):
+            a = self.node("A" if explicit else "B", relay=True)
+            a.set_bandwidth(100)
+            a.accept(fragment(0, count=1, payload=bytes(950), message_id=MID[::-1]))
+            a.next_outgoing("C")
+            a.accept(fragment(0, count=2, payload=bytes(100)))
+            a.accept(fragment(1, count=2))
+            self.assertIsNone(a.outgoing("A", MID, index=0))
+            packet = a.outgoing("A", MID) if explicit else a.next_outgoing("C")
+            self.assertEqual(packet.frame.index, 1)
+            self.assertIsNone(a.next_outgoing("C"))
+            self.assertEqual(a.pending(), [])
+
+    def test_bandwidth_configuration_and_v6_migration(self):
+        a = self.node("A")
+        a.set_route_budget(9)
+        a.accept(DATA)
+        a.db.executescript("DROP TABLE bandwidth; PRAGMA user_version=6;")
+        a.close()
+        a = self.node("A")
+        self.assertIsNone(a.bandwidth())
+        self.assertEqual(a.route_budget()["ceiling"], 9)
+        for invalid in (0, -1, False, 1.0, 2**31):
+            with self.assertRaises(ValueError):
+                a.set_bandwidth(invalid)
+        a.set_bandwidth(2000)
+        a.next_outgoing("C")
+        a.set_bandwidth(4000)
+        self.assertEqual(a.bandwidth()["available"], 2000 - len(DATA.frame.encode()))
+        a.set_bandwidth(None)
+        self.assertIsNone(a.bandwidth())
+
     def test_outage_restart_and_lost_receipt(self):
         a, b, c = self.node("A"), self.node("B", relay=True), self.node("C")
         self.assertIsNone(a.accept(DATA))
@@ -499,7 +558,7 @@ class Custody(unittest.TestCase):
     def test_v4_migration_preserves_rate_and_inbox(self):
         c = self.node("C")
         c.accept(DATA)
-        c.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             PRAGMA user_version=4;""")
@@ -515,7 +574,7 @@ class Custody(unittest.TestCase):
         c = self.node("C")
         c.accept(fragment(1, count=2))
         c.set_offline(True)
-        c.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+        c.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                             ALTER TABLE owner DROP COLUMN ceiling;
                             DROP TABLE retired; DROP TRIGGER remember_remote;
                             DROP TABLE admission; PRAGMA user_version=3;""")
@@ -571,13 +630,13 @@ class Custody(unittest.TestCase):
             db.close()
         self.now = 4*SECOND
         b = self.node("B", relay=True)
-        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertEqual(b.db.execute("PRAGMA user_version").fetchone()[0], 7)
         self.assertEqual(b.next_outgoing("C").frame.lifetime, 56)
         self.assertIsNone(self.node("B", relay=True).next_outgoing("C"))
 
     def test_unsupported_store_version(self):
         b = self.node("B")
-        b.db.execute("PRAGMA user_version=7")
+        b.db.execute("PRAGMA user_version=8")
         b.close()
         with self.assertRaisesRegex(ValueError, "version"):
             self.node("B")

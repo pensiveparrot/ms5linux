@@ -6,9 +6,10 @@ from random import randint
 import sqlite3
 from time import monotonic_ns
 
-from ms5p import Frame, check_length, decode
+from ms5p import HEADER, Frame, check_length, decode
 
 SECOND = 1_000_000_000
+MAX_FRAME = HEADER.size + 1024
 FRAGMENT_INTERVAL = SECOND // 16
 BURST = 256
 MAX_ORIGINS = 4096
@@ -53,9 +54,9 @@ def handle(value):
 
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 6:
+    if version == 7:
         return
-    if version not in (0, 1, 2, 3, 4, 5):
+    if version not in (0, 1, 2, 3, 4, 5, 6):
         raise ValueError("unsupported custody database version")
     if version < 3:
         migrate_frames(db, version)
@@ -64,9 +65,12 @@ def migrate(db):
         db.execute("CREATE INDEX refill ON admission(full_at)")
     if version < 5:
         migrate_retired(db)
-    db.execute("ALTER TABLE owner ADD COLUMN spent INTEGER NOT NULL DEFAULT 0")
-    db.execute(f"ALTER TABLE owner ADD COLUMN ceiling INTEGER NOT NULL DEFAULT {MAX_ROUTE_COST}")
-    db.execute("PRAGMA user_version=6")
+    if version < 6:
+        db.execute("ALTER TABLE owner ADD COLUMN spent INTEGER NOT NULL DEFAULT 0")
+        db.execute(f"ALTER TABLE owner ADD COLUMN ceiling INTEGER NOT NULL DEFAULT {MAX_ROUTE_COST}")
+    db.execute("""CREATE TABLE bandwidth (rate INTEGER NOT NULL, credit INTEGER NOT NULL,
+                tick INTEGER NOT NULL)""")
+    db.execute("PRAGMA user_version=7")
 
 
 def migrate_retired(db):
@@ -148,6 +152,7 @@ class Store:
                     # Elapsed time is unknown. Restart the hold for retained IDs.
                     db.execute("UPDATE retired SET tick=?", (now,))
                     db.execute("DELETE FROM admission")
+                    db.execute("UPDATE bandwidth SET tick=?", (now,))
                     db.execute("UPDATE messages SET state='expired' WHERE state IN ('partial','queued','relayed')")
                     db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, now))
         except BaseException:
@@ -200,6 +205,41 @@ class Store:
         with self.transaction():
             self._tick()
             return self._route_budget()
+
+    def _bandwidth(self, now):
+        # Scale bytes by SECOND to retain fractional refill without floating point.
+        row = self.db.execute("SELECT rate, credit, tick FROM bandwidth").fetchone()
+        if row is None:
+            return None
+        rate, credit, tick = row
+        capacity = max(MAX_FRAME, rate)
+        return rate, min(capacity * SECOND, credit + (now - tick) * rate)
+
+    def set_bandwidth(self, rate):
+        """Set aggregate outgoing frame bytes per second, or None for unlimited."""
+        if rate is not None and (type(rate) is not int or not 1 <= rate <= 2**31-1):
+            raise ValueError("invalid bandwidth")
+        with self.transaction() as db:
+            now = self._tick()
+            previous = self._bandwidth(now)
+            db.execute("DELETE FROM bandwidth")
+            if rate is not None:
+                credit = max(MAX_FRAME, rate) * SECOND
+                if previous is not None:
+                    credit = min(credit, previous[1])
+                db.execute("INSERT INTO bandwidth VALUES (?,?,?)", (rate, credit, now))
+
+    def bandwidth(self):
+        with self.transaction():
+            current = self._bandwidth(self._tick())
+            if current is None:
+                return None
+            rate, credit = current
+            return dict(bytes_per_second=rate, capacity=max(MAX_FRAME, rate), available=credit // SECOND)
+
+    def _available(self, now):
+        current = self._bandwidth(now)
+        return MAX_FRAME if current is None else current[1] // SECOND
 
     def _offline(self):
         return bool(self.db.execute("SELECT offline FROM owner").fetchone()[0])
@@ -301,9 +341,9 @@ class Store:
                 return []
             return [(r["origin"], r["mid"]) for r in db.execute("""
                 SELECT origin, mid FROM messages m JOIN frames f USING(origin,mid)
-                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
+                WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ? AND length(data)<=?
                   AND (origin=? OR ?) GROUP BY origin, mid ORDER BY min(retry_at), m.rowid""",
-                (now + SECOND, now, self.node, self.relay))]
+                (now + SECOND, now, self._available(now), self.node, self.relay))]
 
     def queue_status(self):
         """Count queued messages and bytes across all their frames."""
@@ -315,6 +355,12 @@ class Store:
             return dict(offline=self._offline(), pending=count, frame_bytes=size)
 
     def _reserve(self, row, frame, now):
+        current = self._bandwidth(now)
+        if current is not None:
+            remaining_credit = current[1] - len(row["data"]) * SECOND
+            if remaining_credit < 0:
+                raise ValueError("insufficient bandwidth")
+            self.db.execute("UPDATE bandwidth SET credit=?, tick=?", (remaining_credit, now))
         # Equal jitter over the upper half of a doubling window, capped at five minutes.
         window = min(300, 1 << min(row["attempts"], 9)) * SECOND
         deadline = now + randint(window // 2, window)
@@ -325,17 +371,17 @@ class Store:
         return Message(row["origin"], row["destination"],
                        replace(frame, hops=frame.hops-1, lifetime=remaining))
 
-    def _scheduled(self, destination, limit, now):
+    def _scheduled(self, destination, limit, now, available=MAX_FRAME):
         """Yield the first due fragment per message in priority order under the write lock."""
         cursor = self.db.execute("SELECT priority FROM rotation WHERE destination=?", (destination,)).fetchone()
         last = cursor[0] if cursor else -1
         return self.db.execute("""SELECT m.*, f.data, f.attempts FROM messages m JOIN frames f
-                ON f.rowid=(SELECT rowid FROM frames WHERE origin=m.origin AND mid=m.mid
+                ON f.rowid=(SELECT rowid FROM frames WHERE origin=m.origin AND mid=m.mid AND length(data)<=?
                             ORDER BY retry_at, idx LIMIT 1)
                 WHERE state IN ('queued','relayed') AND expires >= ? AND retry_at <= ?
                   AND (m.origin=? OR ?) AND destination=? AND largest<=?
                 ORDER BY (priority - ? + 255) % 256, retry_at, m.rowid""",
-                (now + SECOND, now, self.node, self.relay, destination, limit, last))
+                (available, now + SECOND, now, self.node, self.relay, destination, limit, last))
 
     def next_outgoing(self, destination, limit=1024):
         """Reserve one due frame for a reachable destination, rotating priority classes."""
@@ -345,7 +391,7 @@ class Store:
             now = self._tick()
             if self._offline():
                 return None
-            row = self._scheduled(destination, limit, now).fetchone()
+            row = self._scheduled(destination, limit, now, self._available(now)).fetchone()
             return self._reserve(row, decode(row["data"], limit), now) if row else None
 
     def outgoing(self, origin, mid, limit=1024, *, index=None):
@@ -356,8 +402,9 @@ class Store:
                 return None
             row = db.execute("""SELECT * FROM messages JOIN frames USING(origin,mid)
                 WHERE origin=? AND mid=? AND state IN ('queued','relayed')
-                  AND expires >= ? AND retry_at <= ? AND (? IS NULL OR idx=?)
-                ORDER BY retry_at, idx LIMIT 1""", (origin, mid, now + SECOND, now, index, index)).fetchone()
+                  AND expires >= ? AND retry_at <= ? AND (? IS NULL OR idx=?) AND length(data)<=?
+                ORDER BY retry_at, idx LIMIT 1""",
+                (origin, mid, now + SECOND, now, index, index, self._available(now))).fetchone()
             if not row:
                 return None
             check_length(row["largest"], limit)

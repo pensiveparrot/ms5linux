@@ -106,8 +106,20 @@ class Contacts(unittest.TestCase):
         self.assertEqual(self.a.route_budget(), dict(spent=5, ceiling=5, remaining=0))
 
     def test_shared_budget_serializes_destinations(self):
-        self.a.accept(replace(DATA, destination="E", frame=replace(DATA.frame, message_id=MID[::-1])))
         self.a.set_route_budget(4)
+        self.compete("route_budget_exceeded")
+
+    def test_shared_bandwidth_serializes_destinations(self):
+        self.a.set_bandwidth(1)
+        drain = replace(DATA, destination="F", frame=replace(DATA.frame, message_id=bytes(16),
+                                                           payload=bytes(1024 - len(DATA.frame.encode()))))
+        self.a.accept(drain)
+        self.a.next_outgoing("F")
+        self.compete("bandwidth_limited")
+        self.assertEqual(self.a.bandwidth()["available"], 0)
+
+    def compete(self, refusal):
+        self.a.accept(replace(DATA, destination="E", frame=replace(DATA.frame, message_id=MID[::-1])))
         start = Barrier(2)
 
         def reserve(destination):
@@ -121,16 +133,48 @@ class Contacts(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(reserve, ("D", "E")))
-        self.assertCountEqual(results, ["reserved", "route_budget_exceeded"])
+        self.assertCountEqual(results, ["reserved", refusal])
         self.assertEqual(self.a.route_budget()["spent"], 4)
-        self.assertEqual(self.a.db.execute("SELECT sum(attempts) FROM frames").fetchone()[0], 1)
+        self.assertEqual(self.a.db.execute("SELECT sum(attempts) FROM frames WHERE mid != zeroblob(16)").fetchone()[0], 1)
+
+    def test_bandwidth_shared_with_direct_reservations_and_retries(self):
+        other = self.node("A")
+        self.a.set_bandwidth(100)
+        full = replace(DATA, destination="E", frame=replace(DATA.frame, message_id=MID[::-1],
+                                                           payload=bytes(1024)))
+        self.a.accept(full)
+        other.next_outgoing("E")
+        paid = replace(DIRECT, cost=2)
+        policy = Policy(max_cost=2)
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).status, "bandwidth_limited")
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.now = SECOND
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy).status, "reserved")
+        self.now += SECOND
+        self.assertEqual(dispatch(other, "D", (paid,), policy).status, "reserved")
+        self.assertEqual(self.a.bandwidth()["available"], 200 - 2 * len(DATA.frame.encode()))
+        self.assertEqual(self.a.route_budget()["spent"], 4)
+
+    def test_bandwidth_with_partial_contact(self):
+        self.a.set_bandwidth(100)
+        parts = self.fragments()
+        d = self.node("D")
+        d.accept(parts[0])
+        drain = replace(DATA, frame=replace(DATA.frame, message_id=MID[::-1], payload=bytes(1024 - len(parts[0].frame.encode()) + 1)))
+        self.a.accept(drain)
+        self.a.outgoing("A", MID[::-1])
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "bandwidth_limited")
+        self.now += SECOND
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).packet.frame.index, 1)
 
     def test_charge_failure_rolls_back_retry_and_rotation(self):
+        self.a.set_bandwidth(2000)
         self.a.db.execute("""CREATE TRIGGER reject_charge BEFORE UPDATE OF spent ON owner
                             BEGIN SELECT RAISE(ABORT, 'charge failed'); END""")
         with self.assertRaisesRegex(sqlite3.IntegrityError, "charge failed"):
             dispatch(self.a, "D", (replace(DIRECT, cost=1),), Policy(max_cost=1))
         self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(self.a.bandwidth()["available"], 2000)
         self.assertIsNone(self.a.db.execute("SELECT * FROM rotation").fetchone())
         self.assertEqual(tuple(self.a.db.execute("SELECT attempts, retry_at FROM frames").fetchone()), (0, 0))
         self.assertEqual(dispatch(self.a, "D", (DIRECT,)).status, "reserved")
@@ -138,7 +182,7 @@ class Contacts(unittest.TestCase):
     def test_v5_migration_preserves_retry_and_offline(self):
         self.a.next_outgoing("D")
         self.a.set_offline(True)
-        self.a.db.executescript("""ALTER TABLE owner DROP COLUMN spent;
+        self.a.db.executescript("""DROP TABLE bandwidth; ALTER TABLE owner DROP COLUMN spent;
                                 ALTER TABLE owner DROP COLUMN ceiling;
                                 PRAGMA user_version=5;""")
         self.a.close()
