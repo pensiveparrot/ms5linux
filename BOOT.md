@@ -225,6 +225,7 @@ vm plan Lab 2 1024 install 65536
 cat Lab
 vm update Lab 2 1024 install 65536
 vm list
+vm space
 vm show Lab
 cat Lab
 shutdown
@@ -233,6 +234,14 @@ shutdown
 Creation requires an unused filename and a free file slot. On a saved plan, `vm plan` displays the current and proposed settings, including the boot order. Stop here to cancel. The first `cat Lab` still shows `MS5VM001 1 512 dynamic 4`.
 
 Use `vm update` with all four settings to change an existing valid plan. It reuses the file slot even when all 32 are occupied. The second `cat Lab` shows `MS5VM001 2 1024 install 65536`. Missing files, invalid records and invalid settings are rejected. Repeating identical settings skips the snapshot write. Editing a plan leaves any previously imported host VM and its disks alone. The usual copy, rename and removal commands apply. Plans in RAM on live or recovery media disappear at shutdown. The shell cannot allocate host disks or run virtual machines.
+
+Use `vm space` to total the valid plans saved in the current filesystem. Previews, invalid records and ordinary text files do not count. Each copy of a valid plan counts separately. The guest displays three estimates in MiB, both for individual plans and the total.
+
+- `virtual` is the requested guest disk capacity.
+- `initial` includes 2 MiB per VDI for its header and block map. A blank dynamic disk needs only this metadata. A fixed disk adds its full capacity. An installer disk adds one MiB for the block containing the preparation marker.
+- `maximum` is the fully allocated VDI file length including metadata. For Lab the estimate is `virtual=65536 initial=3 maximum=65538` before installation.
+
+These estimates assume one new VDI per plan. They exclude ISO files, registry data and filesystem overhead. The guest cannot measure or reserve host storage. Use [managed disk space](#managed-disk-space) on the host for actual disks.
 
 Names use 1 to 16 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. After the name supply 1 to 256 virtual CPUs, 512 to 1048576 MiB RAM, a mode and 1 to 262144 MiB disk capacity. Use decimal integers without leading zeros and single spaces. Modes `fixed` and `dynamic` request a new blank boot disk. Mode `install` requires 65536 MiB and uses the installation preset below. Host limits still apply.
 
@@ -443,7 +452,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `3b0a3eb85459ca359babe5c3d7adb5aa4dca95d53aad72a5a9cb1b5483535239`. The live ISO SHA-256 also matched across builds at `dbe3be8289534b8946f3976caf255f54390014b887df465b3aa1cd9f93aaef77`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `62959744526d522dd9255e5ef0d99ef51891a78bd6cb9551264a2dcbbaa32cda`. The recovery ISO SHA-256 is `8c17e848d8ee79473bfe1e7775898785822f78850fe411ad40c4e85f6fb93200`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `a9a5d8a25fe358f9a4e8b258e57e7f87b5dcce670d4a18bdb8936185a492c82f`. The live ISO SHA-256 also matched across builds at `5aaed9fe29586b311d34d669a0668067a5fbc65174c9f2023f3ee30ffb9f7063`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `6d30f12e22023d0b5dbbabb7addeb09e979a180efbde7597961cc4b226dd2239`. The recovery ISO SHA-256 is `46dcd4fef0abd4da4a514e6fb19eaf34800744f639ae6347d9421706f4b514e2`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

@@ -18,7 +18,14 @@ fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
     (low..=high).contains(&n).then_some(n)
 }
 
-fn settings(data: &[u8]) -> Option<()> {
+struct Plan<'a> {
+    data: &'a [u8],
+    capacity: u32,
+    allocated: u32,
+    installer: bool,
+}
+
+fn settings(data: &[u8]) -> Option<Plan<'_>> {
     let mut words = data.split(|&b| b == b' ');
     number(words.next()?, 1, 256)?;
     number(words.next()?, 512, 1048576)?;
@@ -27,37 +34,76 @@ fn settings(data: &[u8]) -> Option<()> {
     if words.next().is_some() {
         return None;
     }
-    match kind {
-        b"dynamic" | b"fixed" => Some(()),
-        b"install" if size == 65536 => Some(()),
-        _ => None,
+    let allocated = match kind {
+        b"dynamic" => 0,
+        b"fixed" => size,
+        b"install" if size == 65536 => 1, // Preparation marker in block zero.
+        _ => return None,
+    };
+    Some(Plan {
+        data,
+        capacity: size,
+        allocated,
+        installer: kind == b"install",
+    })
+}
+
+fn decode(record: &[u8]) -> Option<Plan<'_>> {
+    settings(record.strip_prefix(MAGIC)?)
+}
+
+fn decimal(n: u32) {
+    if n >= 10 {
+        decimal(n / 10);
     }
+    print(&[b'0' + (n % 10) as u8]);
 }
 
-fn decode(record: &[u8]) -> Option<&[u8]> {
-    record.strip_prefix(MAGIC).filter(|d| settings(d).is_some())
+fn estimate(count: u32, capacity: u32, allocated: u32) {
+    // Each VDI needs a 2 MiB header and map. At most 32 plans of 262144 MiB.
+    let metadata = count.saturating_mul(2);
+    print(b"VDI estimate (MiB) virtual=");
+    decimal(capacity);
+    print(b" initial=");
+    decimal(metadata.saturating_add(allocated));
+    print(b" maximum=");
+    decimal(metadata.saturating_add(capacity));
+    print(b"\r\n");
 }
 
-fn display(name: &[u8], data: &[u8]) {
+fn display(name: &[u8], plan: &Plan) {
     print(name);
     print(b" [vCPU RAM-MiB mode disk-MiB] ");
-    print(data);
-    print(if data.split(|&b| b == b' ').nth(2) == Some(b"install") {
+    print(plan.data);
+    print(if plan.installer {
         b" boot=iso,disk"
     } else {
         b" boot=disk"
     });
     print(b" UEFI AHCI network=off shares=off\r\n");
+    estimate(1, plan.capacity, plan.allocated);
 }
 
 impl Root {
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
-        if line == b"vm list" {
+        if line == b"vm list" || line == b"vm space" {
+            let (mut count, mut capacity, mut allocated) = (0u32, 0u32, 0u32);
             for file in &self.current.files {
-                if let Some(data) = decode(unpack(&file.text)) {
-                    display(unpack(&file.name), data);
+                if let Some(plan) = decode(unpack(&file.text)) {
+                    if line == b"vm list" {
+                        display(unpack(&file.name), &plan);
+                    }
+                    count = count.saturating_add(1);
+                    capacity = capacity.saturating_add(plan.capacity);
+                    allocated = allocated.saturating_add(plan.allocated);
                 }
+            }
+            if line == b"vm space" {
+                print(b"Valid saved plans=");
+                decimal(count);
+                print(b" (host free space unknown)\r\n");
+                estimate(count, capacity, allocated);
             }
             return;
         }
@@ -66,7 +112,7 @@ impl Root {
         let name = parts.next().unwrap_or_default();
         let data = parts.next();
         if !valid_name(name) {
-            return print(b"vm list | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
+            return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB\r\n");
         }
         match (op, data) {
             (Some(b"show"), None) => {
@@ -76,9 +122,12 @@ impl Root {
                 let Some(value) = decode(file) else {
                     return print(b"error: invalid VM profile\r\n");
                 };
-                display(name, value);
+                display(name, &value);
             }
-            (Some(b"plan" | b"create" | b"update"), Some(value)) if settings(value).is_some() => {
+            (Some(b"plan" | b"create" | b"update"), Some(value)) => {
+                let Some(plan) = settings(value) else {
+                    return print(b"error: invalid VM settings. Type vm for usage.\r\n");
+                };
                 let files = &self.current.files;
                 let found = files.iter().position(|f| unpack(&f.name) == name);
                 if let Some(file) = found.and_then(|i| files.get(i)) {
@@ -88,20 +137,20 @@ impl Root {
                     let Some(old) = decode(unpack(&file.text)) else {
                         return print(b"error: invalid VM profile\r\n");
                     };
-                    if old == value {
+                    if old.data == value {
                         return print(b"VM plan unchanged.\r\n");
                     }
                     if op == Some(b"plan") {
                         print(b"Current: ");
-                        display(name, old);
+                        display(name, &old);
                         print(b"Proposed: ");
-                        display(name, value);
+                        display(name, &plan);
                         return print(b"Preview only. Use vm update to save.\r\n");
                     }
                 } else if op == Some(b"update") {
                     return print(b"error: absent\r\n");
                 }
-                display(name, value);
+                display(name, &plan);
                 if op == Some(b"plan") {
                     return print(b"Preview only. Use vm create to save.\r\n");
                 }

@@ -33,6 +33,7 @@ def exercise(conn, log, phase, token, vm):
         for command, expected in (
             (b"vm", b"Native VM execution unavailable"),
             (b"vm plan Lab 2 1024 install 65536", b"Preview only"),
+            (b"vm space", b"VDI estimate (MiB) virtual=0 initial=0 maximum=0"),
             (b"vm show Lab", b"error: absent"),
             (b"vm create Lab 0 1024 dynamic 4", b"error: invalid VM settings"),
             (b"vm create Lab 2 511 fixed 4", b"error: invalid VM settings"),
@@ -44,17 +45,27 @@ def exercise(conn, log, phase, token, vm):
             (b"vm update Lab 1 512 install 4", b"error: invalid VM settings"),
             (b"vm plan Lab 2 1024 install 65536",
              b"Current: Lab [vCPU RAM-MiB mode disk-MiB] 1 512 dynamic 4 boot=disk UEFI AHCI network=off shares=off\r\n"
+             b"VDI estimate (MiB) virtual=4 initial=2 maximum=6\r\n"
              b"Proposed: Lab [vCPU RAM-MiB mode disk-MiB] 2 1024 install 65536 boot=iso,disk"),
+            (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
             (b"cat Lab", b"\r\nMS5VM001 1 512 dynamic 4\r\n"),
             (b"vm update Lab 2 1024 install 65536", b"flushed"),
             (b"vm update Lab 2 1024 install 65536", b"VM plan unchanged."),
             (b"vm list", b"2 1024 install 65536 boot=iso,disk"),
             (b"vm plan Archive 1 512 fixed 2", b"fixed 2 boot=disk"),
             (b"vm plan Thin 1 512 dynamic 8", b"dynamic 8 boot=disk"),
+            (b"vm create Archive 1 512 fixed 2", b"flushed"),
+            (b"vm create Thin 1 512 dynamic 8", b"flushed"),
+            (b"vm space", b"Valid saved plans=3 (host free space unknown)\r\n"
+             b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552"),
+            (b"rm Archive", b"flushed"),
+            (b"rm Thin", b"flushed"),
         ):
             conn.sendall(command+b"\r")
             receive(b"ms5> ", expected)
     if phase == "machine-restart":
+        conn.sendall(b"vm space\r")
+        receive(b"ms5> ", b"VDI estimate (MiB) virtual=65536 initial=3 maximum=65538")
         conn.sendall(b"vm show Lab\r")
         receive(b"ms5> ", b"2 1024 install 65536 boot=iso,disk")
         conn.sendall(b"cat Lab\r")
@@ -180,6 +191,7 @@ def run():
         profile = manager("check", imported["id"])["machine"]
         if (profile != imported or profile["boot_order"] != ["iso", "disk"]
                 or profile["ram_mib"] != 1024 or profile["cpus"] != 2
+                or profile["disk"]["file_bytes"] != 3 * vdi.BLOCK
                 or profile["disk"]["capacity_bytes"] != 64 << 30):
             raise RuntimeError("imported settings changed")
         manager("configure", "Lab", "--boot-first", "disk", "--boot-next", "iso")

@@ -132,6 +132,8 @@ def package():
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
                 or b"vm update Lab 2 1024 fixed 8" not in log
                 or b"cat Lab\r\nMS5VM001 2 1024 fixed 8\r\n" not in log
+                or b"Valid saved plans=30 (host free space unknown)\r\n"
+                   b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244" not in log
                 or b"MS5 shutdown discarding RAM files" not in log):
             raise ValueError(f"missing live session evidence: {phase}")
 
@@ -256,6 +258,11 @@ def package():
     imported = files["build/import-media.log"].splitlines()
     install = files["build/import-install.log"]
     edits = files["build/machine-write.log"]
+    if (b"Valid saved plans=3 (host free space unknown)\r\n"
+            b"VDI estimate (MiB) virtual=65546 initial=9 maximum=65552" not in edits
+            or b"Valid saved plans=1 (host free space unknown)\r\n"
+            b"VDI estimate (MiB) virtual=65536 initial=3 maximum=65538" not in files["build/machine-restart.log"]):
+        raise ValueError("missing saved VM plan space estimates")
     if (len(imported) != 2 or not re.fullmatch(rb"Installed target [0-9a-f]{16}", imported[0])
             or imported[1] != media[1].replace(b"fixed", b"source")
             or b"ERASE " + imported[0].split()[-1] not in install
