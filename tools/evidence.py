@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from build import OUT, ROOT
 from extend import extend
-from install_smoke import STAGES as INSTALL_STAGES, TEARS
+from install_smoke import SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
 from power_test import TRIALS, verify_trial
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
@@ -48,6 +48,8 @@ def evidence_files():
     for phase in ("install", "install-clean", "install-wrong-id", "install-cancel", "install-occupied", "install-ambiguous",
                   "install-lost", "installed-write", "installed-restart", "published-write", "published-restart"):
         yield OUT/f"{phase}.log"
+    for checkpoint in (*SECTOR_CUTS, "resume"):
+        yield OUT/f"install-sector-{checkpoint}.log"
     for stage in INSTALL_STAGES:
         yield OUT/f"install-cut-{stage}.log"
     for stage in TEARS:
@@ -92,6 +94,22 @@ def evidence_files():
         for name in ("layout", "composed", "decomposed", "scroll", "clear", "cleared-again",
                      "contrast", "repaint", "restored"):
             yield OUT/f"{mode}-{name}.png"
+
+
+def verify_sector_cuts(files):
+    target = None
+    for checkpoint in (*SECTOR_CUTS, "resume"):
+        phase = f"install-sector-{checkpoint}"
+        log = files[f"build/{phase}.log"]
+        match = re.search(rb"Target 64 GiB ID ([0-9a-f]{16})", log)
+        if (not match or b"ERASE " + match[1] not in log
+                or target is not None and target != match[1]):
+            raise ValueError(f"missing or mismatched installer target: {phase}")
+        target = match[1]
+        cuts = re.findall(rb"CUT installer sector (\d+)\r\n", log)
+        expected = [] if checkpoint == "resume" else [str(checkpoint).encode()]
+        if cuts != expected or (b"MS5 installation verified" in log) != (checkpoint == "resume"):
+            raise ValueError(f"wrong installer checkpoint: {phase}")
 
 
 def package():
@@ -277,6 +295,7 @@ def package():
         stop = b"STOP no unique prepared" if stage == "mbr" else b"STOP conflicting target"
         if stop not in log or b"ERASE " in log or b"MS5 installation verified" in log:
             raise ValueError(f"missing refusal of torn sector: {stage}")
+    verify_sector_cuts(files)
     cuts = ["install-cache"]
     for stage in INSTALL_STAGES:
         phase = f"install-cut-{stage}"

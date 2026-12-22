@@ -15,6 +15,23 @@ from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
 class PowerEvidence(unittest.TestCase):
+    def test_installer_sector_evidence(self):
+        from evidence import SECTOR_CUTS, verify_sector_cuts
+        target = b"a"*16
+        prompt = b"Target 64 GiB ID " + target + b"\r\nERASE " + target
+        logs = {f"build/install-sector-{n}.log": prompt + f"CUT installer sector {n}\r\n".encode()
+                for n in SECTOR_CUTS}
+        resume = "build/install-sector-resume.log"
+        logs[resume] = prompt + b"MS5 installation verified"
+        verify_sector_cuts(logs)
+        first = f"build/install-sector-{SECTOR_CUTS[0]}.log"
+        for key, invalid in ((first, prompt), (first, logs[first]*2),
+                             (first, logs[first] + b"MS5 installation verified"),
+                             (resume, logs[resume].replace(target, b"b"*16)),
+                             (resume, prompt)):
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                verify_sector_cuts({**logs, key: invalid})
+
     def test_rollback_generation_and_contents(self):
         from power_test import outcomes
         self.assertEqual(outcomes("rollback-data-flushed", b"new"), ((1, b"new"),))

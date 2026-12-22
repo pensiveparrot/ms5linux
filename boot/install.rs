@@ -136,6 +136,25 @@ impl Target {
             }
             if write {
                 self.write(lba, expected)?;
+                // On resume, matching sectors skip this hook. Stop before
+                // readback or any explicit firmware flush of the new write.
+                #[cfg(install_cut = "sector")]
+                {
+                    let checkpoint: &[u8] = match lba {
+                        2 => b"2",
+                        2048 => b"2048",
+                        5155 => b"5155",
+                        198656 => b"198656",
+                        134217695 => b"134217695",
+                        _ => b"",
+                    };
+                    if !checkpoint.is_empty() {
+                        crate::serial::print(b"CUT installer sector ");
+                        crate::serial::print(checkpoint);
+                        crate::serial::print(b"\r\n");
+                        crate::halt()
+                    }
+                }
                 if self.read(lba)? != expected {
                     return None;
                 }

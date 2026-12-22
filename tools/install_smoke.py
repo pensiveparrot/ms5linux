@@ -13,6 +13,8 @@ from smoke import OUT, boot, vbox
 from machine_smoke import exercise as installed, preset, run_manager
 import vdi
 
+# GPT entries, EFI boot sector, EFI executable, root and backup entries.
+SECTOR_CUTS = (2, 2048, 5155, 198656, 134217695)
 STAGES = ("data", "backup", "primary", "mbr")
 # Simulate a prefix reaching persistent storage before the next flush.
 # Each fixture starts at the preceding verified publication checkpoint.
@@ -57,6 +59,10 @@ def exercise(conn, log, phase, label, vm):
             vbox("controlvm", vm, "keyboardputscancode", "1c", "9c")
         else:
             conn.sendall(b"ERASE " + label + b"\r")
+        if phase.startswith("install-sector-") and phase != "install-sector-resume":
+            receive(b"CUT installer sector " + phase.removeprefix("install-sector-").encode() + b"\r\n")
+            vbox("controlvm", vm, "poweroff")
+            return
         if phase.startswith("install-cut-"):
             receive(b"CUT installer " + phase.removeprefix("install-cut-").encode() + b" flushed")
             vbox("controlvm", vm, "poweroff")
@@ -92,7 +98,7 @@ def verify_disk(path, overrides=None):
                     raise RuntimeError(f"unexpected installed block {i}")
 
 
-def run(export=None):
+def run(export=None, *, sectors_only=False):
     optical = OUT/"ms5linux-installer-x86_64.iso"
     with TemporaryDirectory(dir=OUT) as directory:
         disk = Path(directory)/"target.vdi"
@@ -122,6 +128,30 @@ def run(export=None):
             if other == control and digest(control) != original:
                 raise RuntimeError(f"control disk changed during {phase}")
 
+        plan = dict(iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()))
+        interrupted = Path(directory)/"sectors.vdi"
+        target_id = prepare(interrupted).encode()
+        pending = dict.fromkeys(plan, bytes(512))
+        pending[0] = vdi.read_sector(interrupted, 0)
+        medium = diagnostic("sectors", 'install_cut="sector"')
+        records = iter(plan)
+        for checkpoint in SECTOR_CUTS:
+            for lba in records:
+                if lba == 0:
+                    raise RuntimeError(f"missing sector checkpoint {checkpoint}")
+                del pending[lba]
+                if lba == checkpoint:
+                    break
+            if not any(plan[checkpoint]):
+                raise RuntimeError("sector checkpoint must require a write")
+            setup(f"install-sector-{checkpoint}", interrupted, control, medium, target_id)
+            verify_disk(interrupted, pending)
+        setup("install-sector-resume", interrupted, control, expected_id=target_id)
+        verify_disk(interrupted)
+        print("PASS sector cuts, ordinary installer resume and unchanged control")
+        if sectors_only:
+            return
+
         setup("install-cancel", disk, control)
         setup("install-wrong-id", disk, control)
         if digest(disk) != before:
@@ -139,7 +169,6 @@ def run(export=None):
         setup("install-clean", clean, control, expected_id=prepare(clean).encode())
         verify_disk(clean)
         marker = vdi.read_sector(disk, 0)
-        plan = dict(iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()))
 
         def torn(name):
             phase = "install-torn-" + name
@@ -243,5 +272,8 @@ def run(export=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export", type=Path, help="unused VDI path for a verified clean clone")
-    run(parser.parse_args().export)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sectors-only", action="store_true", help="only test pre-flush sector cuts and resume")
+    mode.add_argument("--export", type=Path, help="unused VDI path for a verified clean clone")
+    args = parser.parse_args()
+    run(args.export, sectors_only=args.sectors_only)

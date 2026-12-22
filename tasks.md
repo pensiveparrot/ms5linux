@@ -86,7 +86,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Inject host block I/O errors at every planned write and flush. Reread the payload and both GPT headers before consuming the preparation marker.
 - [x] Cut VirtualBox power at all four installer flushes, detect a simulated missing EFI sector and verify recovery with an unchanged control VDI.
 - [x] Inspect prepared and interrupted targets offline. Simulate partial writes and cache loss at installer I/O boundaries. Boot the regular installer against torn payload, GPT and MBR fixtures and a partially retained payload. Compare the control disk after each attached boot.
-- [ ] Cut VM power between individual sector writes and compare the unrelated control disk after each interruption. Qualify real device cache behavior separately.
+- [x] Cut VirtualBox power at five individual sector writes before the first flush. Compare the target and unrelated control disk after each interruption and resume with the ordinary installer.
+- [ ] Qualify real device cache behavior and power loss separately.
 
 ## M3 · Desktop and disk images — OS-03, VM-01, VM-02
 
