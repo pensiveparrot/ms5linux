@@ -364,7 +364,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu clear pwd ls df du stat write cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();

@@ -70,7 +70,7 @@ The second command prints the folder under `deploy/` named for the first 12 char
 
 Open the single `.vbox` file in that folder with VirtualBox Manager and choose **Start**. On subsequent runs select the registered machine. VirtualBox may update its settings and create logs and EFI variables beside the profile. The DVD is the only attached medium. There is no host networking or COM1 connection. The guest uses two virtual CPUs, 4096 MiB RAM and VMSVGA with 128 MiB of video memory.
 
-Click inside the window. At `ms5>`, follow `PLAYTEST.txt` and finish with `shutdown`. Files in the live shell disappear at power-off. If you need to create a VM manually, follow the live ISO instructions below using the packaged ISO. The SHA-256 in `SHA256SUMS` checks the ISO bytes. This is an unsigned experimental build.
+Click inside the window. Enter a single digit to run the command beside it in the quick menu. Try `1` to list programs, `2` for a calculation and `7` or `8` to enlarge or restore text. Type `menu` to reopen the list. At `ms5>`, follow `PLAYTEST.txt` and finish with `shutdown`. Files in the live shell disappear at power-off. If you need to create a VM manually, follow the live ISO instructions below using the packaged ISO. The SHA-256 in `SHA256SUMS` checks the ISO bytes. This is an unsigned experimental build.
 
 ## Live ISO
 

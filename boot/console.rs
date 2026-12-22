@@ -195,7 +195,7 @@ impl Screen {
         self.label(
             24,
             foot.saturating_add(12),
-            b"help  Commands     apps  Programs",
+            b"menu  Shortcuts    help  Commands",
             MUTED,
         );
         self.label(

@@ -87,11 +87,14 @@ Select the machine and click Start. If it is already registered, start
 it from VirtualBox Manager. Click inside the window to type.
 Use the Host key (normally Right Ctrl on Windows) to release input.
 
-This is a text console. At the ms5> prompt, try one command per line.
+At the ms5> prompt, type a number and press Enter. Each shortcut prints
+its command before running it. Try 7 for large text and 8 to restore it.
+Type menu to see the shortcuts again. Full commands work too.
 
+    menu
+    1
+    2
     help
-    apps
-    calc 6 * 7
     write note Hello from ms5linux
     cat note
     df

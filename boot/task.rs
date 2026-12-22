@@ -108,6 +108,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             asm!("sti", "hlt", "cli");
         },
         18 => crate::frames::free(),
+        23 => cfg!(live) as usize, // Shell-only boot mode query.
         13 => {
             if let Some(root) = &mut *addr_of_mut!(ROOT) {
                 root.reset_shell();

@@ -23,9 +23,11 @@ def exercise(conn, log, phase, token, vm):
             data.extend(chunk)
         if expected not in data or b"FAIL " in data:
             raise RuntimeError(repr(data[-800:]))
+        return data
 
     prompt = b"ms5> "
-    receive(prompt, b"MS5 LIVE root=ram")
+    if b"QUICK MENU" not in receive(prompt, b"MS5 LIVE root=ram"):
+        raise RuntimeError("live shortcuts missing at startup")
     conn.sendall(b"vm ca\t\r")
     receive(prompt, b"vm caps\r\nOffline profile only. Native VM execution unavailable.\r\n"
             b"CPU features visible to ms5linux\r\nVMX not exposed\r\nSVM not exposed\r\n"
@@ -137,6 +139,16 @@ def exercise(conn, log, phase, token, vm):
         (b"write session " + token, b"saved in RAM only"),
         (b"du", b"\r\n32 session\r\n32 bytes total\r\n"),
         (b"stat session", b"session bytes=32 appendable=208 previous-bytes=absent"),
+        (b"men\t", b"menu\r\n\r\n  QUICK MENU"),
+        (b"1", b"apps\r\ncalc\r\nwc\r\ngrep\r\n"),
+        (b"2", b"calc 6 * 7\r\n42\r\n"),
+        (b"3", b"ls\r\nsession\r\n"),
+        (b"4", b"df\r\nMS5FS002 ram generation="),
+        (b"5", b"vm caps\r\nOffline profile only."),
+        (b"7", b"text: large, color"),
+        (b"8", b"text: normal, color"),
+        (b"9", b"text: normal, contrast"),
+        (b"0", b"text: normal, color"),
         (b"cat session", b"\r\n" + token + b"\r\n"),
         (b"wc session", b"1 words, 32 bytes"),
         (b"grep session " + token, b"\r\n" + token + b"\r\n"),
@@ -722,6 +734,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm media verify 21 2047 480 session", b"Different bytes=0"),
         (b"vm media inspect 21", b"Volatile disk MiB=1 frame bytes=4096\r\nNonzero sectors: 2047"),
         (b"vm media discard 23 confirm", b"Detached RAM disk discarded"),
+        (b"6", b"vm media\r\nOffline profile only."),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
         conn.sendall(line+b"\r")

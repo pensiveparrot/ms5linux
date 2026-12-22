@@ -12,7 +12,7 @@ Guest disk saves now verify all 16 data sectors and the snapshot header before r
 
 **Build verification.** [Rebuild unsigned images in a clean directory](BOOT.md#pinned-clean-rebuild) and compare the tool versions, source hashes, link maps and generated files with another build. The verifier traces source and embedded files for all ten standard guest executables, recompiles each object and relinks it independently. Run `python tools/reproduce.py --local` after building.
 
-**[VirtualBox playtest](BOOT.md#package-a-live-playtest).** Run `python tools/build.py` followed by `python tools/deploy.py`. Open the generated `.vbox` file in `deploy/ms5linux-live-<hash>/` and click **Start**. Keep the ISO beside it. See `PLAYTEST.txt` for keyboard commands. This experimental shell uses RAM only.
+**[VirtualBox playtest](BOOT.md#package-a-live-playtest).** Run `python tools/build.py` followed by `python tools/deploy.py`. Open the generated `.vbox` file in `deploy/ms5linux-live-<hash>/` and click **Start**. Keep the ISO beside it. Press `2` then Enter to try the calculator. Type `menu` to redisplay the shortcuts. See `PLAYTEST.txt` for more commands. This experimental shell uses RAM only.
 
 **[Live ISO](BOOT.md#live-iso).** Boot build/ms5linux-x86_64.iso in a disposable EFI64 VirtualBox machine without a hard disk. Try the shell and five native programs offline. Files disappear on restart.
 

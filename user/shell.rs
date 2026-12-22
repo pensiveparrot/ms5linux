@@ -229,6 +229,22 @@ fn edit(
     *pos = rewind(line, size, target, false);
 }
 
+fn menu() {
+    for chunk in concat!(
+        "\r\n  QUICK MENU\r\n",
+        "  Enter a number or type a command.\r\n\r\n",
+        "  1  Programs       2  Calculator demo\r\n",
+        "  3  List files     4  Storage usage\r\n",
+        "  5  VM features    6  RAM disks\r\n",
+        "  7  Large text     8  Normal text\r\n",
+        "  9  Contrast       0  Color\r\n\r\n",
+        "  menu  Show shortcuts    help  Commands\r\n",
+        "  shutdown  Power off\r\n\r\n",
+    ).as_bytes().chunks(112) {
+        print(chunk);
+    }
+}
+
 #[no_mangle]
 pub extern "win64" fn shell() -> ! {
     let mode = call(5, 0, 0);
@@ -271,6 +287,9 @@ pub extern "win64" fn shell() -> ! {
         call(4, 0, 0);
     }
     print(b"MS5 timer=advancing\r\n");
+    if call(23, 0, 0) == 1 {
+        menu();
+    }
     // Seven completed commands and one draft, local to this shell's stack.
     let mut history = [[0u8; 112]; 8];
     let mut lengths = [0usize; 8];
@@ -453,10 +472,30 @@ pub extern "win64" fn shell() -> ! {
             lengths[head] = n;
             head = head.wrapping_add(1) & 7;
         }
-        match line.get(..n).unwrap_or_default() {
+        let typed = line.get(..n).unwrap_or_default();
+        let command: &[u8] = match typed {
+            b"1" => b"apps",
+            b"2" => b"calc 6 * 7",
+            b"3" => b"ls",
+            b"4" => b"df",
+            b"5" => b"vm caps",
+            b"6" => b"vm media",
+            b"7" => b"display large",
+            b"8" => b"display normal",
+            b"9" => b"display contrast",
+            b"0" => b"display color",
+            _ => typed,
+        };
+        if command.len() > typed.len() {
+            print(command);
+            print(b"\r\n");
+        }
+        match command {
             b"" => {}
+            b"menu" => menu(),
             b"help" => {
                 for chunk in concat!(
+                    "menu shows number shortcuts for apps, files, VMs and display settings.\r\n",
                     "Left/Right Home/End Delete edit the line. Ctrl-U clears it.\r\n",
                     "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
@@ -497,7 +536,7 @@ pub extern "win64" fn shell() -> ! {
                 call(4, 0, 0);
             }
             command => {
-                call(2, command.as_ptr() as usize, n);
+                call(2, command.as_ptr() as usize, command.len());
             }
         }
     }

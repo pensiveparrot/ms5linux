@@ -508,6 +508,8 @@ def exercise(conn, log, phase, token, vm):
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
         "vm-packed": [
+            (b"menu", b"QUICK MENU"),
+            (b"2", b"calc 6 * 7\r\n42\r\n"),
             (b"vm create Small 1 512 dynamic 8", b"flushed"),
             (b"vm open Small", b"Stopped VM handle 1"),
             (b"vm load 1 0 Small", b"Loaded bytes="),
