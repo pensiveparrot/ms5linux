@@ -68,11 +68,15 @@ pub unsafe fn child() -> bool {
     IN_CHILD
 }
 
-pub unsafe fn calculator() -> bool {
+pub unsafe fn application() -> bool {
     IN_CHILD && MODE == 5
 }
 
-pub unsafe fn spawn(mode: usize, program: Option<&mut crate::fs::Root>, args: &[u8]) -> usize {
+pub unsafe fn spawn(
+    mode: usize,
+    program: Option<(&mut crate::fs::Root, usize)>,
+    args: &[u8],
+) -> usize {
     if IN_CHILD || MODE != 0 {
         return usize::MAX;
     }

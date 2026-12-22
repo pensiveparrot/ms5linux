@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs either a diagnostic worker or a separately compiled calculator loaded from disk. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. The second slot runs either a diagnostic worker or one of three separately compiled programs loaded from disk. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -12,25 +12,25 @@ python tools/test_build.py
 python tools/smoke.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, calc 6 * 7, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, collects COM1 over loopback, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. The display announces the serial port. Only COM1 accepts commands at 115200 8N1. Use help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, ticks, probe, probe-restart or halt. Halt stops the CPU and leaves power control to VirtualBox.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `9b465490a7c10b09137331b0b5beefa5e6d1ccdc065d69c3e0369791d27b5580`. Seven VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `995d01fd3d6e85673876e2adf341fda7a748e73d258e024272895f52aed285de`. Seven VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. A sixth file, invalid path and oversized line are rejected. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **restart.log** shows the same marker, updated text and persistent deletion after power-off in a new VM.
 - **recover.log** shows rollback to the previous text after a byte flip in the newest snapshot.
 - **repaired.log** confirms that a fresh write after recovery survives a cold boot.
 - **control.log** shows absence on an independent copy of the pristine image.
-- **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot and the shell reads storage.
+- **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses the slot. Both text programs launch and read a new file.
 - **invalid.log** shows FAIL root-fs before the prompt after corruption of both snapshots.
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a two-sector text volume and a 17-sector calculator partition. The writer supports this layout only.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a two-sector text volume and a 51-sector read-only program partition. The writer supports this layout only.
 
-Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and calculator objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in all three programs and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
+Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and application objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in each binary and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
 boot/main.rs takes the UEFI memory map into a 128 KiB static buffer and retries stale keys up to three times. It exits boot services, disables maskable interrupts and passes the map and stride to boot/paging.rs. The unsigned image requires x86-64 NX support and four-level paging.
 
@@ -48,14 +48,16 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **1** prints a byte string and returns its length.
 - **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
-- **4** halts the machine. Only the shell may use operations 0, 2 and 4. The calculator can print with operation 1.
-- **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies the calculator.
+- **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
+- **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.
 - **6** starts the built-in worker in mode 1 through 4 supplied in RDX. Only the shell may start it and only while the slot is free.
 - **7** returns the worker result to the shell. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it.
 - **8** requests child exit on the next timer tick. RDX zero means success.
 - **9** launches the calculator with printable arguments from the shell. Zero indicates successful launch. Call 7 reports completion.
+- **10** launches a named application from the build catalog. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
+- **11** lists the catalog on COM1 for the shell. Listing does not verify disk contents.
 
-Calls 1, 2 and 9 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
+Calls 1, 2, 9 and 10 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The smoke runner checks tick advancement across an edited input line on every successful mount.
 
 The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
 
@@ -67,18 +69,33 @@ Run **probe** to start four workers in sequence. Each checks that its stack star
 
 Run **probe-restart** to trigger an invalid opcode in the shell. For user exceptions 6, 13 and 14 the kernel cancels any outstanding worker, clears the shell stack and starts the shell again without remounting the volume. Unsaved input is lost. A second fault before the shell reaches input stops the guest to avoid a restart loop. Other unhandled exceptions still stop the guest. The fault probes use the diagnostic worker.
 
-### Standalone calculator and child lifetime
+### Applications and child lifetime
+
+Run this sequence on a fresh disk. The two spaces after the filename in the append command include one literal leading space in the added text.
+
+~~~text
+apps
+write note red
+append note  dragon
+cp note backup
+mv backup saved
+run wc saved
+grep saved dragon
+run calc 6 * 7
+~~~
+
+Expect two words and ten bytes, the line `red dragon` and the answer 42. The shell accepts direct commands and the explicit `run` form. The word counter splits on ASCII spaces. Search matches a case-sensitive literal substring and prints the entire stored line. Both programs receive a snapshot of the first named file. Missing input produces an absent-file error. Neither program can modify storage.
 
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
-The builder packs user/calc.rs into a native MS5APP01 image in GPT partition 3 at sectors 198658 through 198674. The first sector holds an eight-byte format tag and a little-endian entry offset. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
+The builder packs calc, wc and grep into native MS5APP02 records in GPT partition 3 at sectors 198658 through 198708. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
 
-boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
+boot/process.rs lends the child four page-table frames, two program frames and a stack. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 80 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches back to the shell before clearing all seven frames and returning them to the pool. Shell restart cancels the child. This design bounds memory use and supports repeated launches without a general physical allocator.
 
 ### Persistent storage
 
 boot/disk.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition ID and extent before reading sectors 198656 and 198657. Older one-sector marker disks fail this check. Preserve those separately and use the previous monitor to read out the marker before rebuilding.
 
-boot/fs.rs selects the highest valid generation. Each 512-byte snapshot contains the eight-byte MS5FS001 signature, a little-endian generation counter, 16 reserved bytes, five records and a CRC32. Each record holds a 16-byte name and 80 bytes of printable ASCII text, padded with zeros. Names allow letters, digits, dots, underscores and hyphens. Empty values are unsupported. Lookup scans at most five records. On mutation the kernel writes and flushes the alternate sector. A failed write stops the monitor. One damaged copy allows recovery with possible loss of the last change. If both fail validation, preserve the disk for inspection and start with a fresh build. CRC checks are for accidental corruption only. Actual power interruption during a write remains untested.
+boot/fs.rs selects the highest valid generation. Each 512-byte snapshot contains the eight-byte MS5FS001 signature, a little-endian generation counter, 16 reserved bytes, five records and a CRC32. Each record holds a 16-byte name and 80 bytes of printable ASCII text, padded with zeros. Names allow letters, digits, dots, underscores and hyphens. Empty values are unsupported. Lookup scans at most five records. The commands `cp FROM TO` and `mv FROM TO` refuse to overwrite existing names. Move reuses the original slot. The command `append NAME TEXT` requires an existing file and rejects results over 80 bytes. Each accepted operation uses one snapshot commit. On mutation the kernel writes and flushes the alternate sector. A failed write stops the monitor. One damaged copy allows recovery with possible loss of the last change. If both fail validation, preserve the disk for inspection and start with a fresh build. CRC checks are for accidental corruption only. Actual power interruption during a write remains untested.
 
 Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.

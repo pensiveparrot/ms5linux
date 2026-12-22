@@ -16,6 +16,8 @@ BLOCKS = 128
 SECTORS = BLOCKS * 2048
 ESP = 2048
 LENGTH = 96 * 2048
+# True grants a read-only snapshot of the file named by argument one.
+PROGRAMS = {"calc": False, "wc": True, "grep": True}
 
 
 def identity(data):
@@ -55,7 +57,7 @@ class Disk:
         pack_into("<16s16sQQQ72s", entries, 128, identity(b"ms5-type"),
                   identity(b"ms5-marker"), root, root + 1, 0, "MS5 root".encode("utf-16le"))
         pack_into("<16s16sQQQ72s", entries, 256, identity(b"ms5-program"),
-                  identity(b"ms5-calc"), root + 2, root + 18, 1 << 60, "MS5 calc".encode("utf-16le"))
+                  identity(b"ms5-apps"), root + 2, root + 1 + len(program)//512, 1 << 60, "MS5 apps".encode("utf-16le"))
         self.put(root + 2, program)
         snapshot = b"MS5FS001" + bytes(500)
         self.put(root, (snapshot + pack("<I", crc32(snapshot))) * 2)
@@ -224,7 +226,7 @@ def build():
     linker = base/"lib/rustlib"/target/"bin/rust-lld.exe"
     versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
-    for name in ("shell", "calc"):
+    for name in ("shell", *PROGRAMS):
         subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                         "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
                         f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
@@ -233,9 +235,17 @@ def build():
                         "/timestamp:0", f"/map:build/{name}.map", f"/out:build/{name}.exe",
                         f"build/{name}.obj"], cwd=ROOT, check=True)
         (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
-    calc = (OUT/"calc.bin").read_bytes()
-    program = b"MS5APP01" + calc[:4] + bytes(500) + calc[4:]
-    (OUT/"calc.crc").write_bytes(pack("<I", crc32(program)))
+    program = bytearray()
+    catalog = bytearray()
+    for name, reads_file in PROGRAMS.items():
+        if not name.isascii() or not name.isalnum() or len(name) > 16:
+            raise ValueError("invalid program name")
+        binary = (OUT/f"{name}.bin").read_bytes()
+        header = pack("<8s4s16s484x", b"MS5APP02", binary[:4], name.encode())
+        record = header + binary[4:]
+        program.extend(record)
+        catalog.extend(pack("<16sIB", name.encode(), crc32(record), reads_file))
+    (OUT/"apps.idx").write_bytes(catalog)
     obj, efi = OUT/"boot.obj", OUT/"boot.efi"
     subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                     "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
@@ -251,8 +261,8 @@ def build():
     disk.fat(payload)
     path = OUT/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", OUT/"calc.bin", OUT/"calc.crc", Path(__file__), obj, efi, path]
-    manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", "GPT3/MS5APP01 calc"],
+    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), obj, efi, path]
+    manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
     (OUT/"manifest.json").write_text(json.dumps(manifest, indent=2))

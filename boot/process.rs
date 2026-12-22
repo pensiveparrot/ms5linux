@@ -26,7 +26,7 @@ impl Space {
     }
 
     // An early return drops the unpublished space and clears partial reads.
-    pub unsafe fn load(program: Option<&mut Root>, args: &[u8]) -> Option<Self> {
+    pub unsafe fn load(program: Option<(&mut Root, usize)>, args: &[u8]) -> Option<Self> {
         if args.len() > 112 {
             return None;
         }
@@ -35,8 +35,17 @@ impl Space {
             entry: 0,
         };
         let [root, pdpt, pd, pt, code, constants, stack] = space.pages;
-        space.entry = if let Some(volume) = program {
-            volume.load_calc(
+        space.entry = if let Some((volume, slot)) = program {
+            if crate::disk::reads_file(slot) {
+                let name = args.split(|&c| c == b' ').next().unwrap_or_default();
+                if let Some(text) = volume.read(name) {
+                    let dest = (stack as *mut u8).add(128);
+                    *dest = text.len() as u8;
+                    copy_nonoverlapping(text.as_ptr(), dest.add(1), text.len());
+                }
+            }
+            volume.load_app(
+                slot,
                 &mut *(code as *mut [u8; 4096]),
                 &mut *(constants as *mut [u8; 4096]),
             )?

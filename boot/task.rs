@@ -55,7 +55,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
     if (5..=8).contains(&op) {
         return crate::schedule::operation(op, ptr);
     }
-    if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::calculator()) {
+    if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::application()) {
         return usize::MAX;
     }
     match op {
@@ -71,7 +71,14 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // so the suspended syscall frame on IST2 remains intact.
             asm!("sti", "hlt", "cli");
         },
-        1 | 2 | 9 => {
+        11 => {
+            for name in crate::disk::apps() {
+                serial::print(name);
+                serial::print(b"\r\n");
+            }
+            0
+        }
+        1 | 2 | 9 | 10 => {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
@@ -88,8 +95,20 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                 serial::print(data);
             } else if data.iter().all(|c| (32..=126).contains(c)) {
                 if let Some(root) = &mut *addr_of_mut!(ROOT) {
-                    if op == 9 {
-                        return crate::schedule::spawn(5, Some(root), data);
+                    if op == 9 || op == 10 {
+                        let (name, args) = if op == 9 {
+                            (&b"calc"[..], data)
+                        } else {
+                            let mut fields = data.splitn(2, |&c| c == b' ');
+                            (
+                                fields.next().unwrap_or_default(),
+                                fields.next().unwrap_or_default(),
+                            )
+                        };
+                        let Some(slot) = crate::disk::lookup(name) else {
+                            return usize::MAX;
+                        };
+                        return crate::schedule::spawn(5, Some((root, slot)), args);
                     }
                     root.command(data);
                 } else {

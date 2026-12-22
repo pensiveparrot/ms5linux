@@ -2,14 +2,9 @@
 #![no_std]
 #![no_main]
 mod abi;
-use abi::{call, print};
-
-fn exit(status: usize) -> ! {
-    call(8, status, 0);
-    loop {
-        core::hint::spin_loop();
-    }
-}
+mod app;
+use abi::print;
+use app::exit;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -60,10 +55,7 @@ fn evaluate(line: &[u8]) -> Result<i64, &'static [u8]> {
 
 #[no_mangle]
 pub extern "win64" fn calc() -> ! {
-    let args = unsafe { core::slice::from_raw_parts(0x100004000usize as *const u8, 113) };
-    let Some(line) = args.get(1..=usize::from(args[0])) else {
-        exit(1)
-    };
+    let (line, _) = app::input();
     match evaluate(line) {
         Err(message) => print(message),
         Ok(value) => {

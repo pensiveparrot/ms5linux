@@ -57,9 +57,9 @@ fn worker(mode: usize) -> ! {
     }
 }
 
-fn calculate(args: &[u8]) {
-    if call(9, args.as_ptr() as usize, args.len()) != 0 {
-        print(b"error: calculator unavailable\r\n");
+fn launch(args: &[u8]) {
+    if call(10, args.as_ptr() as usize, args.len()) != 0 {
+        print(b"error: program unavailable\r\n");
         return;
     }
     loop {
@@ -67,7 +67,7 @@ fn calculate(args: &[u8]) {
             0 => core::hint::spin_loop(),
             1 => return,
             _ => {
-                print(b"error: calculator failed\r\n");
+                print(b"error: program failed\r\n");
                 return;
             }
         }
@@ -159,11 +159,13 @@ pub extern "win64" fn shell() -> ! {
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
-                print(b"pwd ls write NAME TEXT cat NAME rm NAME calc A OP B ticks probe probe-restart halt\r\n")
+                print(b"pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS ticks probe probe-restart halt\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
-            [b'c',b'a',b'l',b'c',b' ',args @ ..] => calculate(args),
+            b"apps" => {call(11,0,0);}
+            [b'r',b'u',b'n',b' ',args @ ..] => launch(args),
+            cmd @ ([b'c',b'a',b'l',b'c',b' ',..] | [b'w',b'c',b' ',..] | [b'g',b'r',b'e',b'p',b' ',..]) => launch(cmd),
             b"probe" => probe(),
             b"probe-restart" => unsafe {
                 asm!("ud2", options(noreturn));

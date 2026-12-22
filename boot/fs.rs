@@ -104,8 +104,24 @@ pub struct Root {
 }
 
 impl Root {
-    pub fn load_calc(&mut self, code: &mut [u8; 4096], data: &mut [u8; 4096]) -> Option<usize> {
-        self.disk.load_calc(code, data)
+    pub fn read(&self, name: &[u8]) -> Option<&[u8]> {
+        if !valid_name(name) {
+            return None;
+        }
+        self.current
+            .files
+            .iter()
+            .find(|f| unpack(&f.name) == name)
+            .map(|f| unpack(&f.text))
+    }
+
+    pub fn load_app(
+        &mut self,
+        slot: usize,
+        code: &mut [u8; 4096],
+        data: &mut [u8; 4096],
+    ) -> Option<usize> {
+        self.disk.load_app(slot, code, data)
     }
 
     pub fn mount(mut disk: Disk) -> Option<Self> {
@@ -158,6 +174,7 @@ impl Root {
         }
         let files = &mut self.current.files;
         let found = files.iter().position(|f| unpack(&f.name) == name);
+        let mut buffer = [0u8; 80];
         let (target, key, value) = match (op, text) {
             (b"cat", None) => {
                 if let Some(file) = found.and_then(|i| files.get(i)) {
@@ -165,6 +182,37 @@ impl Root {
                     return print(b"\r\n");
                 }
                 return print(b"error: absent\r\n");
+            }
+            (b"cp" | b"mv", Some(dest)) => {
+                if !valid_name(dest) {
+                    return print(b"error: invalid name\r\n");
+                }
+                let Some(source) = found.and_then(|i| files.get(i)) else {
+                    return print(b"error: absent\r\n");
+                };
+                if files.iter().any(|f| unpack(&f.name) == dest) {
+                    return print(b"error: exists\r\n");
+                }
+                buffer = source.text;
+                let slot = if op == b"mv" {
+                    found
+                } else {
+                    files.iter().position(|f| f.name[0] == 0)
+                };
+                (slot, dest, unpack(&buffer))
+            }
+            (b"append", Some(extra)) if !extra.is_empty() => {
+                let Some(source) = found.and_then(|i| files.get(i)) else {
+                    return print(b"error: absent\r\n");
+                };
+                let old = unpack(&source.text);
+                if old.len().saturating_add(extra.len()) > buffer.len() {
+                    return print(b"error: too long\r\n");
+                }
+                for (out, &byte) in buffer.iter_mut().zip(old.iter().chain(extra)) {
+                    *out = byte;
+                }
+                (found, name, unpack(&buffer))
             }
             (b"rm", None) if found.is_none() => return print(b"error: absent\r\n"),
             (b"rm", None) => (found, &b""[..], &b""[..]),

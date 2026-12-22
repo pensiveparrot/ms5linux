@@ -59,10 +59,12 @@ def exercise(conn, log, phase, token):
         raise RuntimeError("timer failed to advance across input")
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
+    conn.sendall(b"apps\r")
+    receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\n")
     if phase == "bad-app":
         for _ in range(2):
             conn.sendall(b"calc 6 * 7\r")
-            receive(b"ms5> ", b"error: calculator unavailable")
+            receive(b"ms5> ", b"error: program unavailable")
         conn.sendall(b"probe\r")
         receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13")
     else:
@@ -72,7 +74,9 @@ def exercise(conn, log, phase, token):
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
     cases = {
-        "bad-app": [absent],
+        "bad-app": [absent, (b"write test still usable", b"flushed"),
+                    (b"run wc test", b"2 words, 12 bytes"),
+                    (b"grep test usable", b"\r\nstill usable\r\n")],
         "write": [
             (b"calc -14 + 3", b"\r\n-11\r\n"),
             (b"calc 0 - 9", b"\r\n-9\r\n"),
@@ -89,9 +93,22 @@ def exercise(conn, log, phase, token):
             marker,
             (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13"),
             (b"write note old text", b"flushed"),
-            (b"write three 3", b"flushed"),
+            (b"run missing", b"error: program unavailable"),
+            (b"run calc 8 / 2", b"\r\n4\r\n"),
+            (b"wc missing", b"error: absent"),
+            (b"cp note temp", b"flushed"),
+            (b"mv temp marker", b"error: exists"),
+            (b"mv temp three", b"flushed"),
+            (b"cat temp", b"error: absent"),
+            (b"append three  here", b"flushed"),
+            (b"append three " + b"x"*80, b"error: too long"),
+            (b"wc three", b"3 words, 13 bytes"),
+            (b"run grep three text here", b"\r\nold text here\r\n"),
+            (b"grep three TEXT", b"no match"),
+            (b"cat note", b"\r\nold text\r\n"),
             (b"write four 4", b"flushed"),
             (b"write five 5", b"flushed"),
+            (b"cp three six", b"error: full"),
             (b"write six 6", b"error: full"),
             (b"write ../bad 0", b"error: invalid name"),
             (b"write marker " + b"x"*100, b"error: line too long"),
@@ -99,7 +116,7 @@ def exercise(conn, log, phase, token):
             (b"rm five", b"flushed"), missing,
             (b"write note new text", b"flushed"), marker,
         ],
-        "restart": [marker, missing, (b"cat note", b"\r\nnew text\r\n")],
+        "restart": [marker, missing, (b"wc three", b"3 words, 13 bytes"), (b"cat note", b"\r\nnew text\r\n")],
         "recover": [marker, missing, (b"cat note", b"\r\nold text\r\n"),
                     (b"write note repaired", b"flushed")],
         "repaired": [marker, (b"cat note", b"\r\nrepaired\r\n")],
@@ -148,7 +165,7 @@ def damage(path, phase):
         stream.seek(start)
         if phase == "bad-app":
             stream.seek(start + 2*512)
-            if stream.read(8) != b"MS5APP01":
+            if stream.read(8) != b"MS5APP02":
                 raise ValueError("unexpected program location")
             stream.seek(start + 3*512)
             byte = stream.read(1)[0]

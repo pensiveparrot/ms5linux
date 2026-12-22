@@ -3,7 +3,7 @@ from struct import pack_into, unpack_from
 import unittest
 from zlib import crc32
 
-from build import OUT, audit, user_image
+from build import OUT, PROGRAMS, audit, user_image
 
 
 class ImageAudit(unittest.TestCase):
@@ -47,7 +47,7 @@ class ShellAudit(unittest.TestCase):
                     user_image(changed)
 
 
-class CalculatorAudit(unittest.TestCase):
+class ProgramAudit(unittest.TestCase):
     def test_program_partition(self):
         with (OUT/"ms5linux-x86_64.vdi").open("rb") as disk:
             def read(lba, size):
@@ -58,11 +58,24 @@ class CalculatorAudit(unittest.TestCase):
                 return disk.read(size)
 
             first, last, flags = unpack_from("<QQQ", read(2,512), 288)
-            self.assertEqual((first,last,flags), (198658,198674,1 << 60))
-            image = read(first, 17*512)
-            self.assertEqual(image[:8], b"MS5APP01")
-            self.assertEqual(image[8:12] + image[512:], user_image((OUT/"calc.exe").read_bytes()))
-            self.assertEqual(crc32(image), int.from_bytes((OUT/"calc.crc").read_bytes(), "little"))
+            self.assertEqual((first,last,flags), (198658,198657+17*len(PROGRAMS),1 << 60))
+            catalog = (OUT/"apps.idx").read_bytes()
+            self.assertEqual(len(catalog), 21*len(PROGRAMS))
+            for i, name in enumerate(PROGRAMS):
+                with self.subTest(app=name):
+                    key, checksum, access = unpack_from("<16sIB", catalog, 21*i)
+                    image = read(first+17*i, 17*512)
+                    self.assertEqual(key.rstrip(b"\0"), name.encode())
+                    self.assertEqual(image[:8], b"MS5APP02")
+                    self.assertEqual(image[12:28], key)
+                    self.assertEqual(image[8:12] + image[512:], user_image((OUT/f"{name}.exe").read_bytes()))
+                    self.assertEqual(crc32(image), checksum)
+                    self.assertEqual(access, int(name in {"wc","grep"}))
+
+    def test_catalog_inputs(self):
+        self.assertEqual(list(PROGRAMS), ["calc", "wc", "grep"])
+        for name in PROGRAMS:
+            self.assertEqual((OUT/f"{name}.bin").stat().st_size, 8196)
 
     def test_invalid_headers(self):
         payload = (OUT/"calc.exe").read_bytes()
