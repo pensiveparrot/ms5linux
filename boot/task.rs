@@ -52,7 +52,7 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
-    if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17 | 19) {
+    if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17 | 19 | 20) {
         return crate::schedule::operation(op, ptr);
     }
     if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::application()) {
@@ -160,6 +160,7 @@ unsafe fn timer() {
 pub unsafe fn run(root: Root) -> ! {
     ROOT = Some(root);
     timer();
+    crate::schedule::reset_shell_tls();
     let entry = BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize;
     // IRETQ loads user SS:RSP, enables interrupts with IOPL zero and enters user CS.
     // A synthetic return slot preserves Win64 entry alignment.

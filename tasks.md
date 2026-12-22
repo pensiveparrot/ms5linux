@@ -14,7 +14,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Install bootstrap page tables, a guarded stack and exception handlers. Exercise write protection, guard faults and NX in VirtualBox.
 - [x] Enter the built-in serial shell at ring 3, validate syscall buffers and exercise periodic xAPIC interrupts.
 - [x] Preempt two built-in ring-3 tasks on one CPU. Test distinct stack mappings, worker exit, three fault paths and shell restart.
-- [x] Load a separate calculator from a read-only partition. Reuse its seven frames after exit, fault or rejected load. Exercise integer operations and damaged code in VirtualBox.
+- [x] Load a separate calculator from a read-only partition. Reuse its initial frames after exit, fault or rejected load. Exercise integer operations and damaged code in VirtualBox.
 - [x] Launch calc, wc and grep by catalog name. Verify per-program damage rejection and read-only file snapshots.
 - [x] Test copying, renaming and appending text files, including name collisions, capacity limits and cold restart.
 - [x] Expand text storage to 32 files, flush records before publishing a generation, test capacity, recover from data-sector damage and boot an upgraded v1 fixture.
@@ -26,7 +26,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Allocate child frames dynamically from the remaining conventional memory below 4 GiB. Recover from a partial allocation and verify frame counts across launches, exits and faults.
 - [x] Map and unmap up to 16 private pages per child. Test quotas, zeroed reuse, isolation across preemption and teardown with outstanding mappings.
 - [x] Back child reservations on demand. Test shared zero reads, copy-on-write, direct first writes and failure after unmap alongside a healthy sibling.
-- [ ] Generalize executable loading beyond the build catalog and support extended register state and per-task TLS.
+- [x] Give the shell and children private thread-local pages. Verify FS offsets across timer switches, page faults, slot reuse and shell restart.
+- [ ] Generalize executable loading beyond the build catalog and support extended register state and loader-managed thread-local initialization.
 - [x] Render the shell on the EFI framebuffer and use a US PS/2 keyboard. Compare startup and command screenshots with COM1 enabled and disabled.
 - [ ] Implement verified EFI boot and device interrupts. Replace polled input and test more keyboard layouts and display modes.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.

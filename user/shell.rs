@@ -171,7 +171,13 @@ pub extern "win64" fn shell() -> ! {
         worker(mode);
     }
     // Check unknown operations, supervisor pointers and a crossing end address.
-    if call(16, 0, 0) != usize::MAX
+    let initial: usize;
+    unsafe {
+        asm!("mov {}, fs:[0]",out(reg) initial,options(nostack,preserves_flags));
+        asm!("mov qword ptr fs:[0], 1", options(nostack, preserves_flags));
+    }
+    if initial != 0
+        || call(16, 0, 0) != usize::MAX
         || call(17, 0, 0) != usize::MAX
         || call(7, 4, 0) != usize::MAX
         || call(99, 0, 0) != usize::MAX

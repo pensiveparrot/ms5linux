@@ -138,33 +138,40 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     let code = frames.table()?;
     let constants = frames.table()?;
     let stack = frames.table()?;
+    let tls = frames.table()?;
     let source = crate::task::IMAGE.as_ptr().add(4);
     core::ptr::copy_nonoverlapping(source, code.as_mut_ptr().cast::<u8>(), PAGE);
     core::ptr::copy_nonoverlapping(source.add(PAGE), constants.as_mut_ptr().cast::<u8>(), PAGE);
     pt[1] = code.as_ptr() as u64 | 5;
     pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
+    pt[crate::process::TLS_PAGE] = tls.as_ptr() as u64 | 7 | NX;
     crate::process::configure(pdpt.as_ptr(), zero);
     // Exercise a real partial allocation before admitting the rest of RAM.
-    for _ in 0..6 {
+    let partial = crate::process::START_FRAMES - 1;
+    for _ in 0..partial {
         crate::frames::admit(frames.next_page()?)?;
     }
-    if crate::process::Space::load(None, &[]).is_some() || crate::frames::free() != 6 {
+    if crate::process::Space::load(None, &[]).is_some() || crate::frames::free() != partial {
         return None;
     }
     while let Some(addr) = frames.next_page() {
         crate::frames::admit(addr)?;
     }
-    if crate::frames::free() < crate::process::SLOTS * 7 {
+    if crate::frames::free() < crate::process::SLOTS * crate::process::START_FRAMES {
         return None;
     }
-    crate::schedule::configure(root.as_ptr() as usize, stack.as_ptr() as usize);
+    crate::schedule::configure(
+        root.as_ptr() as usize,
+        stack.as_ptr() as usize,
+        tls.as_ptr() as usize,
+    );
     // Enable NX and supervisor write protection. Clear PGE to evict any
-    // inherited global translations. The new stack has Win64 shadow space.
+    // inherited global translations. Clear FSGSBASE so only the kernel sets FS_BASE.
     asm!(
         "mov ecx, 0xc0000080", "rdmsr", "or eax, 0x800", "and eax, -2", "wrmsr",
         "mov rax, cr0", "or rax, 0x10000", "mov cr0, rax",
-        "mov rax, cr4", "and rax, -129", "mov cr4, rax",
+        "mov rax, cr4", "and rax, -129", "btr rax, 16", "mov cr4, rax",
         "mov cr3, r8", "mov rsp, r9", "sub rsp, 32",
         "call {start}", "ud2",
         start = sym crate::kernel::start,

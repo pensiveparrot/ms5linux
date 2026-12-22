@@ -112,7 +112,7 @@ def exercise(conn, log, phase, token, vm):
         return int(output.split(b"\r\n")[-2], 16)
 
     baseline = free_frames()
-    if not 92 <= baseline < 1 << 20:
+    if not 96 <= baseline < 1 << 20:
         raise RuntimeError("invalid available frame count")
 
     def ticks():
@@ -136,6 +136,11 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"run vmem\r")
     receive(b"ms5> ", report)
     if phase == "write":
+        for pair in (b"vmem tls A | vmem tls B", b"vmem tls B | vmem tls A"):
+            conn.sendall(b"pair " + pair + b"\r")
+            reply = receive(b"ms5> ", b"tls A: offset 8 preserved\r\n")
+            if b"tls B: offset 4088 preserved\r\n" not in reply or b"error:" in reply:
+                raise RuntimeError("task-local storage lost on switch or slot reuse")
         conn.sendall(b"pair vmem stale | vmem\r")
         reply = receive(b"ms5> ", b"error: program failed")
         if reply.count(report) != 1 or free_frames() != baseline:
@@ -176,9 +181,11 @@ def exercise(conn, log, phase, token, vm):
 
             (b"pwd", b"/ (ahci)"), absent,
             (b"write marker " + token, b"flushed"),
+            (b"run vmem tls B", b"tls B: offset 4088 preserved"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
             marker,
             (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok"),
+            (b"run vmem tls A", b"tls A: offset 8 preserved"),
             (b"write note old text", b"flushed"),
             (b"pair | wc note", b"error: program unavailable"),
             (b"pair wc note |", b"error: program unavailable"),

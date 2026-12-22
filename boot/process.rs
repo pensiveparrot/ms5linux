@@ -12,8 +12,11 @@ use core::{
 
 const NX: usize = 1 << 63;
 pub const SLOTS: usize = 4;
+pub const START_FRAMES: usize = 8;
+pub const TLS_PAGE: usize = 24;
 const HEAP_START: usize = 6;
 const HEAP_PAGES: usize = 16;
+const _: () = assert!(HEAP_START + HEAP_PAGES < TLS_PAGE && TLS_PAGE < 511);
 static mut SUPERVISOR: *const u64 = core::ptr::null();
 
 // A single permanently reserved frame. Both the kernel identity mapping and
@@ -33,7 +36,7 @@ enum Page {
 }
 
 pub struct Space {
-    pages: [Frame; 7],
+    pages: [Frame; START_FRAMES],
     heap: [Page; HEAP_PAGES],
     pub entry: usize,
 }
@@ -57,11 +60,12 @@ impl Space {
                 Frame::take()?,
                 Frame::take()?,
                 Frame::take()?,
+                Frame::take()?,
             ],
             heap: [const { Page::Absent }; HEAP_PAGES],
             entry: 0,
         };
-        let [root, pdpt, pd, pt, code, constants, stack] =
+        let [root, pdpt, pd, pt, code, constants, stack, tls] =
             space.pages.each_ref().map(Frame::address);
         space.entry = if let Some((volume, slot)) = program {
             if crate::disk::reads_file(slot) {
@@ -91,6 +95,7 @@ impl Space {
         *(pt as *mut usize).add(1) = code | 5;
         *(pt as *mut usize).add(2) = constants | 5 | NX;
         *(pt as *mut usize).add(4) = stack | 7 | NX;
+        *(pt as *mut usize).add(TLS_PAGE) = tls | 7 | NX;
         Some(space)
     }
 

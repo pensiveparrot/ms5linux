@@ -34,6 +34,7 @@ struct Child {
     context: Context,
     space: Option<Space>,
     mode: usize,
+    tls_offset: usize,
     preempted: bool,
     exit: usize,
     result: usize,
@@ -46,6 +47,7 @@ impl Child {
         context: EMPTY,
         space: None,
         mode: 0,
+        tls_offset: 0,
         preempted: false,
         exit: 0,
         result: 0,
@@ -59,11 +61,32 @@ static mut CHILDREN: [Child; SLOTS] = [const { Child::EMPTY_SLOT }; SLOTS];
 static mut CURRENT: usize = 0;
 static mut SHELL_ROOT: usize = 0;
 static mut SHELL_STACK: usize = 0;
+static mut SHELL_TLS: usize = 0;
+static mut SHELL_OFFSET: usize = 0;
 static mut RESTARTING: bool = false;
 
-pub unsafe fn configure(shell: usize, shell_stack: usize) {
+pub unsafe fn configure(shell: usize, shell_stack: usize, tls: usize) {
     SHELL_ROOT = shell;
     SHELL_STACK = shell_stack;
+    SHELL_TLS = tls;
+}
+
+// The kernel does not use FS. Load the user data selector before writing
+// IA32_FS_BASE, since loading a selector can reset the hidden base.
+unsafe fn activate_tls(offset: usize) {
+    let base = BASE | (crate::process::TLS_PAGE << 12) | offset;
+    asm!(
+        "mov fs, {selector:x}", "wrmsr",
+        selector = in(reg) 0x2bu16,
+        in("eax") base as u32, in("ecx") 0xc0000100u32, in("edx") (base >> 32) as u32,
+        options(nostack,preserves_flags)
+    );
+}
+
+pub unsafe fn reset_shell_tls() {
+    SHELL_OFFSET = 0;
+    write_bytes(SHELL_TLS as *mut u8, 0, 4096);
+    activate_tls(0);
 }
 
 // A second shell fault before reaching input means boot is looping.
@@ -179,6 +202,18 @@ pub unsafe fn launch(root: &mut crate::fs::Root, op: usize, data: &[u8]) -> usiz
 }
 
 pub unsafe fn operation(op: usize, arg: usize) -> usize {
+    if op == 20 {
+        if arg >= 4096 || arg % 8 != 0 || CURRENT > SLOTS {
+            return usize::MAX;
+        }
+        let offset = if child() {
+            &mut CHILDREN[CURRENT - 1].tls_offset
+        } else {
+            &mut *addr_of_mut!(SHELL_OFFSET)
+        };
+        activate_tls(arg);
+        return core::mem::replace(offset, arg);
+    }
     if child() {
         if CURRENT > SLOTS {
             crate::halt();
@@ -253,6 +288,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         }
         RESTARTING = true;
         reset_children();
+        reset_shell_tls();
         write_bytes(SHELL_STACK as *mut u8, 0, 4096);
         initialize(
             frame,
@@ -292,12 +328,14 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
 
     // Visit higher slots, then wrap to the shell. Skip finished slots.
     let mut root = SHELL_ROOT;
+    let mut tls_offset = SHELL_OFFSET;
     CURRENT = 0;
     for i in previous..SLOTS {
         let c = &slots[i];
         if let Some(space) = &c.space {
             CURRENT = i + 1;
             root = space.root();
+            tls_offset = c.tls_offset;
             copy_nonoverlapping(&c.context, frame, 1);
             break;
         }
@@ -306,6 +344,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
     }
     asm!("mov cr3, {}",in(reg) root,options(nostack));
+    activate_tls(tls_offset);
     // Never release the active page tables.
     if previous != 0 && slots[previous - 1].result != 0 {
         slots[previous - 1].space = None;
