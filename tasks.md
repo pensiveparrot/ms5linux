@@ -114,6 +114,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Persist a cumulative route budget in the offline MS5P simulator. Charge fragment reservations and retries atomically. Test competing destinations, cheaper fallback, rollback and version 5 migration.
 - [x] Resume partial MS5P transfers from the next hop's simulated inventory. Preserve route policy, retry deadlines and charges across relay restart. Test lost receipts and the 256-fragment boundary.
 - [x] Limit aggregate outgoing DATA bytes in the offline MS5P simulator. Share credit across destinations, retries and relay traffic. Test concurrent reservations, clock changes, exact refill, rollback and version 6 migration.
+- [x] Preview one MS5P relay hop in the preinstalled guest inspector. Check payload limits, elapsed milliseconds, encoded lengths, exhausted budgets and unchanged captures on live and persistent boots.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.

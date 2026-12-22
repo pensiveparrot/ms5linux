@@ -112,6 +112,19 @@ def verify_sector_cuts(files):
             raise ValueError(f"wrong installer checkpoint: {phase}")
 
 
+def verify_relay_preview(log, phase):
+    for args, result in (
+        (b"1001 1024", b"Relay preview hops=7 ttl=86398s datagram=43 serial=47 bytes\r\n"
+                       b"Offline preview only. Nothing sent."),
+        (b"86399001 5", b"Relay blocked: lifetime exhausted"),
+        (b"0 4", b"Relay blocked: payload exceeds link limit"),
+        (b"0 2", b"Relay blocked: no hops left"),
+        (b"0 2", b"error: invalid MS5P hex frame"),
+    ):
+        if b"run ms5p capture relay " + args + b"\r\n" + result + b"\r\n" not in log:
+            raise ValueError(f"missing MS5P relay preview: {phase} {args!r}")
+
+
 def package():
     rev = revision()
     target = OUT/f"ms5linux-experimental-{rev[:7]}.zip"
@@ -219,6 +232,7 @@ def package():
                     or b"run ms5p capture\r\nMS5P " + line +
                     b"\r\nOffline inspection only. Identity and delivery unverified.\r\n" not in log):
                 raise ValueError(f"missing guest MS5P inspection: {phase} {fixture}")
+        verify_relay_preview(log, phase)
         if log.count(b"run ms5p capture\r\nerror: invalid MS5P hex frame\r\n") != 3:
             raise ValueError(f"missing guest MS5P refusals: {phase}")
 

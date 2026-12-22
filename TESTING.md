@@ -12,7 +12,9 @@ Run `python tools/test_ms5p.py` from the project root. The suite compiles the fr
 
 ## MS5P guest inspection
 
-Run the [guest inspector](BOOT.md#inspect-an-ms5p-frame) with both shared binary fixtures encoded as hex. Check the reported type, zero-based index, count, payload size, hops, TTL and unverified status. Reject a trailing byte on the serial record, an odd hex length and non-hex text. The boot suites run this sequence on both live configurations, the extended VDI, the fixed machine clone and an installed guest. The archive checks their transcripts. Test old four-program GPT recovery separately at both supported capacities with a damaged primary GPT. Require a fresh five-program destination, preserved file data and an unchanged source.
+Run the [guest inspector](BOOT.md#inspect-an-ms5p-frame) with both shared binary fixtures encoded as hex. Check the reported type, zero-based index, count, payload size, hops, TTL and unverified status. Reject a trailing byte on the serial record, an odd hex length and non-hex text. The boot suites run this sequence on both live configurations, the extended VDI, the fixed machine clone and an installed guest. The archive checks their transcripts.
+
+Exercise the [relay preview](BOOT.md#preview-an-ms5p-relay) on the same captures. Require seven remaining hops, 86,398 seconds and lengths of 43 and 47 bytes after 1,001 ms. Check exact payload fit, one byte over the limit, the final full second and expiry one millisecond later. Reject a zero-hop receipt, trailing serial data, signed or overflowing durations, invalid limits and extra arguments. Read back the original DATA capture unchanged. Test old four-program GPT recovery separately at both supported capacities with a damaged primary GPT. Require a fresh five-program destination, preserved file data and an unchanged source.
 
 ## MS5P offline custody checks
 

@@ -65,15 +65,31 @@ def inspect_ms5p(conn, receive, *, live=False):
     serial = (fixtures/"receipt.serial").read_bytes().hex().upper().encode()
     saved = b"saved in RAM only" if live else b"flushed"
     invalid = b"error: invalid MS5P hex frame"
+    usage = b"usage: run ms5p NAME"
+    preview = b" datagram=43 serial=47 bytes\r\nOffline preview only. Nothing sent.\r\n"
     warning = b"\r\nOffline inspection only. Identity and delivery unverified.\r\n"
     for command, expected in (
         (b"run ms5p", b"usage: run ms5p"),
         (b"run ms5p capture", b"error: absent"),
         (b"write capture " + data, saved),
         (b"run ms5p capture", b"MS5P datagram DATA index=255 count=256 bytes=5 hops=8 ttl=86400s" + warning),
+        (b"run ms5p capture relay 0 5", b"Relay preview hops=7 ttl=86400s" + preview),
+        (b"run ms5p capture relay 1001 1024", b"Relay preview hops=7 ttl=86398s" + preview),
+        (b"run ms5p capture relay 86399000 5", b"Relay preview hops=7 ttl=1s" + preview),
+        (b"run ms5p capture relay 86399001 5", b"Relay blocked: lifetime exhausted"),
+        (b"run ms5p capture relay 0 4", b"Relay blocked: payload exceeds link limit"),
+        (b"run ms5p capture relay 0 0", usage),
+        (b"run ms5p capture relay 0 1025", usage),
+        (b"run ms5p capture relay 4294967296 5", usage),
+        (b"run ms5p capture relay -1 5", usage),
+        (b"run ms5p capture relay 0", usage),
+        (b"run ms5p capture relay 0 5 extra", usage),
+        (b"cat capture", b"\r\n" + data + b"\r\n"),
         (b"write capture " + serial, saved),
         (b"run ms5p capture", b"MS5P serial RECEIPT index=0 count=1 bytes=2 hops=0 ttl=1s" + warning),
+        (b"run ms5p capture relay 0 2", b"Relay blocked: no hops left"),
         (b"append capture 00", saved),
+        (b"run ms5p capture relay 0 2", invalid),
         (b"run ms5p capture", invalid),
         (b"write capture " + data[:-1], saved),
         (b"run ms5p capture", invalid),

@@ -1226,6 +1226,20 @@ Offline inspection only. Identity and delivery unverified.
 
 Supply one frame as contiguous upper- or lowercase hexadecimal digits. A leading zero byte selects the length-prefixed serial format. The file must contain exactly one complete record. A file holds up to 240 hex digits, enough for 120 binary bytes, including up to 82 payload bytes in a datagram or 78 with a serial prefix. Use `append capture HEX` for additional digits within the file limit. The command reads a private file snapshot, checks [MS5P framing](MS5P.md#framing-prototype) and displays header fields. It never prints the protected payload. The shell echoes typed input, so use only synthetic data. A RECEIPT type alone proves no delivery. There are no guest network operations.
 
+### Preview an MS5P relay
+
+Use the DATA capture above with `run ms5p NAME relay ELAPSED_MS PAYLOAD_LIMIT`. Enter elapsed custody time as an unsigned decimal number of milliseconds up to 4294967295 and a payload limit from 1 to 1024 bytes.
+
+~~~text
+run ms5p capture relay 1001 5
+Relay preview hops=7 ttl=86398s datagram=43 serial=47 bytes
+Offline preview only. Nothing sent.
+~~~
+
+The preview subtracts one hop and rounds 1,001 ms up to two seconds. The five-byte payload fits exactly. The datagram includes a 38-byte header and the serial record adds a four-byte prefix. Try `run ms5p capture relay 0 4` to see the link limit refusal. A frame also needs at least one incoming hop and one full second of remaining lifetime after custody.
+
+Each preview starts from the unchanged file. It checks one frame and cannot authorize forwarding, authenticate a peer or establish a route.
+
 ### Adding a native program
 
 After the normal build, create a fresh disk with an unused output filename.
