@@ -70,6 +70,13 @@ fn print_diff(number: u32, reason: &[u8]) {
     print(b"\r\n");
 }
 
+pub(super) enum SectorMode {
+    Verify,
+    Preview,
+    Apply,
+}
+
+const DISK_FULL: &[u8] = b"error: RAM disk full (64 nonzero sectors)\r\n";
 const SECTOR: usize = 512;
 const PER_FRAME: usize = PAGE / SECTOR;
 const DISK_FRAMES: usize = 8;
@@ -155,7 +162,7 @@ impl Scratch {
             return Ok(());
         }
         let slot = found.or_else(|| self.keys.iter().position(Option::is_none))
-            .ok_or(&b"error: RAM disk full (64 nonzero sectors)\r\n"[..])?;
+            .ok_or(DISK_FULL)?;
         let frame = self.data.get_mut(slot / PER_FRAME).ok_or(RANGE)?;
         if frame.is_none() {
             *frame = Some(Page::new(unsafe { Frame::take() }.ok_or(OOM)?));
@@ -596,6 +603,42 @@ impl Table {
 
     fn find_disk(media: &mut Media, id: u32) -> Result<&mut Option<Detached>, &'static [u8]> {
         media.iter_mut().find(|s| s.as_ref().is_some_and(|d| d.id == id)).ok_or(MISSING)
+    }
+
+    // None clears a whole sector. File patches preserve bytes outside the range.
+    pub(super) fn edit_sector(
+        &mut self, id: u32, lba: u32, offset: usize, patch: Option<&[u8]>, mode: SectorMode,
+    ) -> Result<u32, &'static [u8]> {
+        let disk = &mut Self::find_disk(&mut self.media, id)?.as_mut().ok_or(MISSING)?.disk;
+        if lba >= disk.sectors {
+            return Err(b"error: sector outside VM disk\r\n");
+        }
+        let mut sector = [0; SECTOR];
+        disk.read(lba, &mut sector)?;
+        let changed = if let Some(data) = patch {
+            let dst = sector.get_mut(offset..).and_then(|tail| tail.get_mut(..data.len()))
+                .ok_or(&b"error: file does not fit sector\r\n"[..])?;
+            let mut count = 0u32;
+            for (byte, &value) in dst.iter_mut().zip(data) {
+                count = count.saturating_add(u32::from(*byte != value));
+                *byte = value;
+            }
+            count
+        } else {
+            let count = sector.iter().fold(0u32, |n, &b| n.saturating_add(u32::from(b != 0)));
+            sector.fill(0);
+            count
+        };
+        if changed != 0 {
+            match mode {
+                SectorMode::Apply => disk.write(lba, &sector)?,
+                SectorMode::Preview if !disk.keys.contains(&Some(lba)) && disk.occupied() == SLOTS => {
+                    return Err(DISK_FULL);
+                }
+                _ => {}
+            }
+        }
+        Ok(changed)
     }
 
     pub fn discard(&mut self, disk: u32) -> Status {

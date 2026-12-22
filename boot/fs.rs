@@ -317,6 +317,7 @@ enum Review {
     Archive(u32, [u8; 16]),
     RemoveArchive([u8; 16]),
     CompactArchive([u8; 16]),
+    SectorEdit(u32, u32, usize, [u8; 16]),
     Rollback,
     #[cfg(not(live))]
     Repair,

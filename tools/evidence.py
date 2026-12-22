@@ -173,10 +173,15 @@ def package():
 
     packed = files["build/vm-packed.log"]
     imported = files["build/vm-packed-reopen.log"]
-    if not (0 < packed.find(b"packed MiB=8 nonzero=64 files=14")
+    if not (0 < packed.find(b"error: RAM disk full (64 nonzero sectors)")
+            < packed.find(b"Different bytes=24") < packed.find(b"RAM sector updated (volatile)")
+            < packed.find(b"Different bytes=0") < packed.find(b"packed MiB=8 nonzero=64 files=14")
             < packed.find(b"Different sectors=0") < packed.find(b"MS5 halted")
             and 0 < imported.find(b"vm media restore roundtrip")
-            < imported.find(b"Different sectors=0") < imported.find(b"vm sector 1 read 63 0")
+            < imported.find(b"vm media verify 2 0 8 Small") < imported.find(b"Different bytes=0")
+            < imported.find(b"Different sectors=0") < imported.find(b"Changed bytes=32")
+            < imported.find(b"Different sectors=1") < imported.rfind(b"Different bytes=0")
+            < imported.find(b"vm sector 1 read 63 0")
             < imported.find(b"vm verify 1 480 Small") < imported.find(b"Verified bytes=24")
             < imported.find(b"vm media save 3 blank compact")
             < imported.find(b"roundtrip MiB=8 nonzero=64 files=14")
@@ -356,7 +361,13 @@ def package():
                 or log.count(b"error: unknown VM handle") != 8
                 or b"error: RAM disk capacity mismatch" not in log
                 or log.count(b"error: detached disk table full") != 3
-                or b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none" not in log
+                or not (0 < log.find(b"vm media patch 9 536870911 481 session")
+                        < log.find(b"error: preview this sector edit first")
+                        < log.find(b"RAM sector updated (volatile)")
+                        < log.find(b"Different bytes=0") < log.find(b"Changed bytes=64")
+                        < log.find(b"vm media zero 9 536870911 confirm", log.find(b"Changed bytes=64"))
+                        < log.rfind(b"Different bytes=32")
+                        < log.rfind(b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none"))
                 or b"error: insufficient free file slots for archive" not in log
                 or b"cat snap.23\r\noccupied\r\n" not in log
                 or log.count(b"error: invalid or incomplete RAM disk archive") != 5

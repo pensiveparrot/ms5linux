@@ -3,8 +3,9 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 #[path = "vm_caps.rs"]
 mod caps;
-use super::serial;
+use super::{handles::SectorMode, serial};
 
+const EDIT_USAGE: &[u8] = b"vm media patch DISK LBA OFFSET FILE [confirm]\r\nvm media verify DISK LBA OFFSET FILE\r\nvm media zero DISK LBA [confirm]\r\n";
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
 const FIT_USAGE: &[u8] = b"usage: vm fit VCPUS AVAILABLE_RAM_MiB VDI_MiB [NAME ...]\r\n";
@@ -371,6 +372,69 @@ impl Root {
             let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
                 return print(USAGE);
             };
+            if matches!(op, b"patch" | b"verify" | b"zero") {
+                let Some(lba) = words.next().and_then(|s| number(s, 0, u32::MAX)) else {
+                    return print(EDIT_USAGE);
+                };
+                // An empty filename is reserved for zeroing the entire sector.
+                let (offset, name) = if op == b"zero" {
+                    (0, &b""[..])
+                } else {
+                    let (Some(offset), Some(name)) = (words.next().and_then(unsigned), words.next()) else {
+                        return print(EDIT_USAGE);
+                    };
+                    if !valid_name(name) {
+                        return print(EDIT_USAGE);
+                    }
+                    (offset, name)
+                };
+                let confirm = match (words.next(), words.next()) {
+                    (None, None) => false,
+                    (Some(b"confirm"), None) if op != b"verify" => true,
+                    _ => return print(EDIT_USAGE),
+                };
+                let mut key = [0; 16];
+                super::store(&mut key, name);
+                let request = super::Review::SectorEdit(id, lba, offset, key);
+                if confirm && reviewed.as_ref() != Some(&request) {
+                    return print(b"error: preview this sector edit first\r\n");
+                }
+                let data = if name.is_empty() {
+                    None
+                } else {
+                    let Some(bytes) = Self::file_bytes(self.current, name) else {
+                        return print(b"error: absent\r\n");
+                    };
+                    Some(bytes)
+                };
+                let mode = match (op, confirm) {
+                    (b"verify", _) => SectorMode::Verify,
+                    (_, true) => SectorMode::Apply,
+                    _ => SectorMode::Preview,
+                };
+                let changed = match self.handles.edit_sector(id, lba, offset, data, mode) {
+                    Ok(count) => count,
+                    Err(message) => return print(message),
+                };
+                if op == b"verify" {
+                    print(b"Different bytes=");
+                    decimal(changed);
+                    return print(b"\r\n");
+                }
+                if changed == 0 {
+                    return print(b"Sector unchanged\r\n");
+                }
+                if confirm {
+                    return print(b"RAM sector updated (volatile)\r\n");
+                }
+                print(b"Changed bytes=");
+                decimal(changed);
+                print(b"\r\nTo apply, type ");
+                print(line);
+                print(b" confirm\r\n");
+                self.review = Some(request);
+                return;
+            }
             if op == b"update" {
                 let (Some(name), confirm @ (None | Some(b"confirm")), None) =
                     (words.next(), words.next(), words.next()) else {
@@ -649,6 +713,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(EDIT_USAGE);
             print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
             print(b"vm media compact NAME [confirm] | vm media preview DISK NAME [compact]\r\n");
             print(b"vm media save DISK NAME [compact] | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");

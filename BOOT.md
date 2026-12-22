@@ -625,7 +625,24 @@ vm media
 
 Expect two independent blank disks of 8 MiB each and zero different sectors. Creation accepts whole MiB from 1 through 262144. A blank disk reserves no data frame. Inspection shows the planned capacity, bytes allocated for sector data and the nonzero sector numbers in slot order. The first nonzero write allocates a 4096-byte frame. Each frame holds eight sectors. A disk can use up to eight frames (32 KiB). Writing zeros to the last occupied sector of a frame releases that frame.
 
-Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. Attach a disk to a stopped handle to read or write sectors. Detach it again to inspect or compare using its new ID.
+Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. To transfer a sector to or from guest memory, attach the disk to a stopped handle. For direct edits, leave it detached.
+
+The following example copies a shell file into disk 1, checks the result, then clears the entire sector. Review the changed byte count before each confirmation.
+
+~~~text
+write sample hello
+vm media patch 1 0 507 sample
+vm media patch 1 0 507 sample confirm
+vm media verify 1 0 507 sample
+vm media compare 1 2
+vm media zero 1 0
+vm media zero 1 0 confirm
+vm media compare 1 2
+~~~
+
+Sector numbers and byte offsets start at zero. The whole file must fit from the offset through byte 511. Patch preserves all other bytes. Verify reports the number of differing bytes in that range. Expect zero differences for the file and one differing sector between disks until you clear it.
+
+Enter the printed confirmation as the next filesystem command. An unchanged sector needs no confirmation. At the 64-sector limit you can still edit an occupied sector or clear it to free a slot. Saved archives stay unchanged until you explicitly save or update them.
 
 **RAM disks disappear on shell restart or shutdown.** Save an archive first to keep a copy on a persistent root. Use the [offline disk editor](#offline-disk-editor) on the development host for VDI files.
 
