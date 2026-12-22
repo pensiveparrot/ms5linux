@@ -667,6 +667,14 @@ The update reuses existing archive slots, removes unneeded parts and checks all 
 
 To recover the old disk immediately after an update, run `vm media restore backup previous`. This reads the archive from the previous filesystem snapshot into a new detached disk. **Another filesystem save can replace that snapshot.** Keep a separate backup for longer retention. On a live boot both generations are volatile.
 
+### List and remove saved RAM disks
+
+Run `vm media archives` for the current filesystem snapshot or `vm media archives previous` for the preceding snapshot. The shell checks files beginning with `MS5RAM01` and reports each valid archive's capacity in MiB, nonzero sectors and file count. Invalid candidates are listed separately. A missing header cannot be discovered this way. Use `ls` to look for orphaned parts.
+
+To remove a saved archive, preview the exact filenames first. For example, run `vm media remove backup`. Check every listed name. To proceed, type `vm media remove backup confirm` as the next filesystem command. Any intervening filesystem command cancels the preview.
+
+Removal validates the archive again and clears only its listed files in one snapshot commit. It leaves attached and detached RAM disks alone. Damaged archives cannot be removed as a group. After a successful removal, `vm media restore backup previous` can recover a detached copy until the next filesystem save replaces the older snapshot. Removal does not securely erase data.
+
 ### Exchange guest archives with standalone VDIs
 
 Build locally first. Power off the guest, close its media and work on disposable copies. The examples assume `build/working.vdi` holds the `backup` archive saved above. Use unused destination paths.

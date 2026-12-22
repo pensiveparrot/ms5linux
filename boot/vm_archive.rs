@@ -120,8 +120,8 @@ fn read_archive(snapshot: &Snapshot, workspace: &mut [u8], name: &[u8])
 }
 
 impl Root {
-    pub(in crate::fs) fn restore_media(&mut self, name: &[u8], previous: bool)
-        -> Result<u32, &'static [u8]>
+    fn archive_source(&mut self, previous: bool)
+        -> Result<(&Snapshot, &mut [u8], &mut super::Table), &'static [u8]>
     {
         let snapshot = if previous {
             if !self.has_previous {
@@ -131,8 +131,85 @@ impl Root {
         } else {
             &*self.current
         };
-        let workspace = &mut *self.pipeline;
-        self.handles.store_disk(|_| read_archive(snapshot, workspace, name).map(|(disk, _)| disk))
+        Ok((snapshot, self.pipeline, self.handles))
+    }
+
+    pub(in crate::fs) fn restore_media(&mut self, name: &[u8], previous: bool)
+        -> Result<u32, &'static [u8]>
+    {
+        let (snapshot, workspace, handles) = self.archive_source(previous)?;
+        handles.store_disk(|_| read_archive(snapshot, workspace, name).map(|(disk, _)| disk))
+    }
+
+    pub(in crate::fs) fn list_archives(&mut self, previous: bool) -> Status {
+        let (snapshot, workspace, _) = self.archive_source(previous)?;
+        print(b"Archive generation=");
+        decimal(snapshot.version());
+        print(b"\r\n");
+        let mut valid = 0u32;
+        let mut invalid = 0u32;
+        for file in &snapshot.files {
+            if !file.text.starts_with(MAGIC) {
+                continue;
+            }
+            let name = unpack(&file.name);
+            match read_archive(snapshot, workspace, name) {
+                Ok((disk, parts)) => {
+                    print(name);
+                    print(b" MiB=");
+                    decimal(disk.sectors / 2048);
+                    print(b" nonzero=");
+                    decimal(disk.keys.iter().flatten().count() as u32);
+                    print(b" files=");
+                    decimal(parts as u32);
+                    print(b"\r\n");
+                    valid = valid.saturating_add(1);
+                }
+                Err(super::OOM) => return Err(super::OOM),
+                Err(_) => {
+                    print(b"Invalid archive: ");
+                    print(name);
+                    print(b"\r\n");
+                    invalid = invalid.saturating_add(1);
+                }
+            }
+        }
+        print(b"Archives valid=");
+        decimal(valid);
+        print(b" invalid=");
+        decimal(invalid);
+        print(b"\r\n");
+        Ok(())
+    }
+
+    pub(in crate::fs) fn remove_archive(
+        &mut self, name: &[u8], confirm: bool, reviewed: Option<Review>,
+    ) -> Status {
+        if !valid_name(name) || name.len() > 13 {
+            return Err(BAD_NAME);
+        }
+        let request = Review::RemoveArchive(part(name, 0));
+        if confirm {
+            if reviewed != Some(request) {
+                return Err(b"error: preview removal of this archive first\r\n");
+            }
+            let (_, parts) = read_archive(self.current, self.pipeline, name)?;
+            self.publish_media(name, parts, 0);
+            return Ok(());
+        }
+        let (_, parts) = read_archive(self.current, self.pipeline, name)?;
+        print(b"Remove archive files=");
+        decimal(parts as u32);
+        print(b"\r\n");
+        for i in 0..parts {
+            print(unpack(&part(name, i)));
+            print(b"\r\n");
+        }
+        print(b"To remove, type vm media remove ");
+        print(name);
+        print(b" confirm\r\n");
+        self.review = Some(request);
+        Ok(())
     }
 
     // Only a fully validated archive can contribute reusable slots.

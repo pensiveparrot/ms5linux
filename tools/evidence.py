@@ -82,7 +82,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, "vm-exchange", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
+    for phase in (*phases, "vm-exchange", "vm-removed", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -166,8 +166,20 @@ def package():
     if not (0 < exchanged.find(b"vm media restore imported\r\n")
             < exchanged.find(b"Different sectors=0\r\n") < exchanged.find(b"vm media attach 1 2\r\n")
             < exchanged.find(b"vm sector 1 read 16383 0\r\n") < exchanged.find(b"Verified bytes=240\r\n")
-            < exchanged.find(b"write exchanged ok\r\nflushed\r\n") < exchanged.find(b"MS5 halted")):
+            < exchanged.find(b"write exchanged ok\r\nflushed\r\n")
+            < exchanged.find(b"Remove archive files=3\r\nimported\r\nimported.01\r\nimported.02\r\n")
+            < exchanged.find(b"ms5> vm media remove imported confirm\r\n")
+            < exchanged.rfind(b"flushed\r\n") < exchanged.find(b"MS5 halted")):
         raise ValueError("missing VDI exchange evidence")
+
+    removed = files["build/vm-removed.log"]
+    if not (0 < removed.find(b"Archive generation=2\r\nbackup MiB=8 nonzero=1 files=3\r\nArchives valid=1 invalid=0")
+            < removed.find(b"Archive generation=1\r\n") < removed.find(b"Archives valid=2 invalid=0")
+            < removed.find(b"cat imported.02\r\nerror: absent")
+            < removed.find(b"vm media restore imported previous\r\n")
+            < removed.find(b"Different sectors=0\r\n") < removed.find(b"cat exchanged\r\nok\r\n")
+            < removed.find(b"write checked ok\r\nflushed\r\n") < removed.find(b"MS5 halted")):
+        raise ValueError("missing archive removal and recovery evidence")
 
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
     if (loaded.count(b"Verified bytes=240") != 4
@@ -298,7 +310,14 @@ def package():
                 or b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none" not in log
                 or b"error: insufficient free file slots for archive" not in log
                 or b"cat snap.23\r\noccupied\r\n" not in log
-                or log.count(b"error: invalid or incomplete RAM disk archive") != 3
+                or log.count(b"error: invalid or incomplete RAM disk archive") != 5
+                or log.count(b"error: preview removal of this archive first") != 3
+                or b"Invalid archive: snap" not in log or b"Archives valid=1 invalid=1" not in log
+                or not (0 < log.find(b"Remove archive files=24\r\nsnap\r\nsnap.01\r\n")
+                        < log.find(b"slots used=8 free=24", log.find(b"Remove archive files=24"))
+                        < log.find(b"Archives valid=0 invalid=0")
+                        < log.find(b"vm media archives previous\r\n")
+                        < log.find(b"cat snap.24\r\nuntouched\r\n"))
                 or log.count(b"error: preview this disk and archive first") != 4
                 or not (0 < log.find(b"Changed sectors=8 file slots=24 -> 1\r\n")
                         < log.find(b"vm media restore snap previous\r\n")

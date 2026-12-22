@@ -315,6 +315,7 @@ pub unsafe fn recover(
 enum Review {
     File(usize),
     Archive(u32, [u8; 16]),
+    RemoveArchive([u8; 16]),
     Rollback,
     #[cfg(not(live))]
     Repair,

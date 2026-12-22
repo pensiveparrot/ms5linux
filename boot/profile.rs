@@ -323,7 +323,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media save DISK NAME | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media save DISK NAME | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
@@ -335,6 +335,27 @@ impl Root {
                 }
                 Err(message) => print(message),
             };
+            if op == b"archives" {
+                let previous = match (words.next(), words.next()) {
+                    (None, None) => false,
+                    (Some(b"previous"), None) => true,
+                    _ => return print(USAGE),
+                };
+                if let Err(message) = self.list_archives(previous) {
+                    print(message);
+                }
+                return;
+            }
+            if op == b"remove" {
+                let (Some(name), confirm @ (None | Some(b"confirm")), None) =
+                    (words.next(), words.next(), words.next()) else {
+                    return print(USAGE);
+                };
+                if let Err(message) = self.remove_archive(name, confirm.is_some(), reviewed) {
+                    print(message);
+                }
+                return;
+            }
             if op == b"restore" {
                 return match (words.next(), words.next(), words.next()) {
                     (Some(name), None, None) => announce(self.restore_media(name, false)),
@@ -622,6 +643,7 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
             print(b"vm media save DISK NAME | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");
             print(b"vm media [create MiB | clone DISK | inspect DISK | compare LEFT RIGHT]\r\n");
             print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");

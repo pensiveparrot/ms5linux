@@ -171,6 +171,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Discover and explicitly copy completed VDIs left before the host creation intent. Test fixed and dynamic copies, preserve unverified originals and reject incomplete stages. Boot a salvaged dynamic copy twice on the external host.
 - [x] Detect pending host-editor writes in the managed inventory and replay a reviewed sector under lock. Test interrupted allocation, storage exhaustion, invalid journals and persistence through an external cold boot.
 - [x] Interrupt fixed and dynamic clone writes before and after the editor publishes a staged name. Refuse scratch-only files and unexpected links. Salvage independent copies during cleanup and verify persistence on external cold boot.
+- [x] List validated guest archives by snapshot and remove one confirmed archive in a single commit. Check full storage, similarly named files, detached copies and previous-version recovery on cold boot.
 - [ ] Qualify reference checks across external managers, physical power loss and guest-side disk deletion.
 - [ ] Pass the host execution, recovery and removal suites in [TESTING.md](TESTING.md). Repeat with fixed storage.
 - [ ] Implement and qualify Linux, Windows and macOS application paths separately. Record per-version gaps and overhead.

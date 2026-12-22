@@ -511,6 +511,23 @@ def exercise(conn, log, phase, token, vm):
             (b"vm verify 1 0 original", b"Verified bytes=240"),
             (b"vm close 1", b"VM handle closed"),
             (b"write exchanged ok", b"flushed"),
+            (b"vm media archives", b"Archives valid=2 invalid=0"),
+            (b"vm media remove imported", b"Remove archive files=3\r\nimported\r\nimported.01\r\nimported.02\r\n"),
+            (b"vm media remove imported confirm", b"flushed"),
+        ],
+        "vm-removed": [
+            (b"vm media archives", b"Archive generation=2\r\nbackup MiB=8 nonzero=1 files=3\r\nArchives valid=1 invalid=0"),
+            (b"vm media archives previous", b"Archives valid=2 invalid=0"),
+            (b"vm media restore imported", b"error: absent"),
+            (b"cat imported.01", b"error: absent"),
+            (b"cat imported.02", b"error: absent"),
+            (b"vm media restore imported previous", b"Detached RAM disk 1"),
+            (b"vm media restore backup", b"Detached RAM disk 2"),
+            (b"vm media compare 1 2", b"Different sectors=0"),
+            (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
+            (b"vm media discard 2 confirm", b"Detached RAM disk discarded"),
+            (b"cat exchanged", b"\r\nok\r\n"),
+            (b"write checked ok", b"flushed"),
         ],
         "vm-load": [
             (b"vm create Demo 1 512 dynamic 8", b"flushed"),
@@ -1213,6 +1230,7 @@ def compact_boot(image, token):
         exchange(compact, "imported", rebuilt, source=exported)
         try:
             boot(rebuilt, "vm-exchange", token, ram_mib=1024)
+            boot(rebuilt, "vm-removed", token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", rebuilt, check=False)
         if not compare(image, fixed)["equal"]:
