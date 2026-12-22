@@ -139,6 +139,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Pause, resume and stop per-handle serial diagnostics. Retain the total instruction limit and pending output, block conflicting mutations and isolate simultaneous sessions.
 - [x] Queue virtual COM1 input independently per software session. Check empty reads, bounded input, pause and resume, queue wraparound and isolation across handles.
 - [x] Retain eight software diagnostic exits without guest payloads. Test fault offsets, completed counts, eviction, filtering, handle closure and shell restart.
+- [x] Poll virtual COM1 line status in the software diagnostic. Test conditional branches, queue preservation, output capacity, polling limits and exit records on live boots.
 - [ ] Implement hardware guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06

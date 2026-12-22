@@ -117,6 +117,7 @@ struct Cpu {
     ip: usize,
     dx: u16,
     al: u8,
+    zero: bool,
 }
 
 enum Exit {
@@ -140,12 +141,15 @@ impl Cpu {
             0xb0 => self.al = self.fetch(code)?,
             0xec => return Ok(Exit::In(self.dx)),
             0xee => return Ok(Exit::Out(self.dx, self.al)),
-            0xeb => {
+            0xa8 => self.zero = self.al & self.fetch(code)? == 0,
+            op @ (0x74 | 0x75 | 0xeb) => {
                 let delta = self.fetch(code)? as i8;
-                self.ip = self
-                    .ip
-                    .checked_add_signed(delta as isize)
-                    .ok_or(Fault::Fetch)?;
+                if op == 0xeb || (op == 0x74) == self.zero {
+                    self.ip = self
+                        .ip
+                        .checked_add_signed(delta as isize)
+                        .ok_or(Fault::Fetch)?;
+                }
             }
             0xf4 => return Ok(Exit::Halt),
             _ => return Err(Fault::Opcode),
@@ -259,6 +263,12 @@ impl Session {
                     };
                     self.cpu.al = byte;
                 }
+                Exit::In(0x3fd) => {
+                    // Virtual line status: data ready, holding register and transmitter empty.
+                    let ready = u8::from(self.input.len != 0);
+                    let transmit = if self.used < self.output.len() { 0x60 } else { 0 };
+                    self.cpu.al = transmit | ready;
+                }
                 Exit::In(_) => return Err(Fault::Port),
                 Exit::Continue => {}
                 Exit::Halt => {
@@ -345,6 +355,45 @@ mod tests {
         let mut outputs = Session::new(&[0xba, 0xf8, 3, 0xb0, 65, 0xee, 0xeb, 0xfd]).unwrap();
         assert_eq!(outputs.advance(130), Ok(None));
         assert_eq!(outputs.advance(1), Err(Fault::OutputFull));
+    }
+
+    #[test]
+    fn polling_preserves_flags_input_and_budget() {
+        let mut bytes = [0; 14];
+        let code = decode(b"bafd03eca80174fbbaf803eceef4", &mut bytes).unwrap();
+        let mut s = Session::new(code).unwrap();
+        assert_eq!(s.advance(4), Ok(None));
+        assert_eq!(s.cpu.al, 0x60);
+        assert!(!s.waiting());
+        s.enqueue(b"AB").unwrap();
+        assert_eq!(s.advance(2), Ok(None));
+        assert_eq!(s.cpu.al, 0x61);
+        assert_eq!(s.queued(), 2);
+        assert_eq!(s.advance(5), Ok(Some(&b"A"[..])));
+        assert_eq!(s.queued(), 1);
+        assert_eq!(s.remaining(), 245);
+        let mut empty = Session::new(code).unwrap();
+        assert_eq!(empty.advance(256), Err(Fault::Limit));
+    }
+
+    #[test]
+    fn line_status_tracks_capacity_and_denies_writes() {
+        let mut s = Session::new(&[0xba, 0xfd, 3, 0xec, 0xee]).unwrap();
+        s.used = s.output.len();
+        assert_eq!(s.advance(2), Ok(None));
+        assert_eq!(s.cpu.al, 0);
+        assert_eq!(s.advance(1), Err(Fault::Port));
+    }
+
+    #[test]
+    fn conditional_jumps_fetch_displacements_and_check_targets() {
+        for code in [&[0xa8][..], &[0x74], &[0x75, 0xfd], &[0x75, 127]] {
+            assert_eq!(Session::new(code).unwrap().advance(3), Err(Fault::Fetch));
+        }
+        // TEST preserves AL. JNZ skips the invalid opcode.
+        let mut s = Session::new(&[0xb0, 1, 0xa8, 1, 0x75, 1, 0xff, 0xf4]).unwrap();
+        assert_eq!(s.advance(4), Ok(Some(&b""[..])));
+        assert_eq!(s.cpu.al, 1);
     }
 
     #[test]

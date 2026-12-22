@@ -181,6 +181,8 @@ def exercise(conn, log, phase, token, vm):
         (b"vm hex 1 30 Label", b"Loaded bytes=7"),
         (b"write Label baf803eceeeceeeceef4", b"saved in RAM only"),
         (b"vm hex 1 40 Label", b"Loaded bytes=10"),
+        (b"write Label bafd03eca80174fbbaf803eceef4", b"saved in RAM only"),
+        (b"vm hex 1 60 Label", b"Loaded bytes=14"),
         (b"vm protect 1 0 1 ro", b"VM page permissions updated"),
         (b"vm ex\t", b"No recorded serial exits"),
         (b"vm exits 0", b"usage: vm exits [ID]"),
@@ -228,6 +230,11 @@ def exercise(conn, log, phase, token, vm):
         (b"vm exits", b"handle 1 exit=port offset=5 completed=2\r\n"
          b"handle 1 exit=limit offset=0 completed=256\r\n"
          b"handle 1 exit=fetch offset=9 completed=5\r\n"),
+        (b"vm serial 1 60 14 4", b"Software serial paused, instructions remaining=252"),
+        (b"vm input 1 Q", b"Virtual COM1 queued=1"),
+        (b"vm resume 1", b"Software x86 HLT, virtual COM1: Q"),
+        (b"vm exits 1", b"handle 1 exit=halt offset=13 completed=11"),
+        (b"vm serial 1 60 14", b"error: VM instruction limit"),
         (b"vm protect 1 0 1 rw", b"VM page permissions updated"),
         (b"rm Label", b"saved in RAM only"),
         (b"write slot0 MS5VM001 1 512 fixed 262145", b"saved in RAM only"),
@@ -310,13 +317,13 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"vm handles", b"VM handles=0"),
         (b"vm exits 1", b"handle 1 exit=shell-reset offset=3 completed=1\r\n"
+         b"handle 1 exit=limit offset=6 completed=256\r\n"
+         b"handle 1 exit=halt offset=13 completed=11\r\n"
          b"handle 1 exit=port offset=5 completed=2\r\n"
          b"handle 1 exit=limit offset=0 completed=256\r\n"
          b"handle 1 exit=fetch offset=9 completed=5\r\n"
          b"handle 1 exit=stop offset=3 completed=1\r\n"
-         b"handle 1 exit=stop offset=0 completed=1\r\n"
-         b"handle 1 exit=halt offset=9 completed=8\r\n"
-         b"handle 1 exit=stop offset=5 completed=3\r\nms5> "),
+         b"handle 1 exit=stop offset=0 completed=1\r\nms5> "),
         (b"vm exits 5", b"No recorded serial exits"),
         (b"vm close 5", b"error: unknown VM handle"),
         (b"vm open Lab", b"Stopped VM handle 6"),
