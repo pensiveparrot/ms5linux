@@ -12,15 +12,47 @@ Run from the repository root with Python 3.13.17, rustc 1.100.1 for x86_64-pc-wi
 python tools/build.py
 python tools/test_build.py
 python tools/test_vdi.py
+python tools/test_machine.py
 python tools/smoke.py
 python tools/power_test.py
+python tools/machine_smoke.py
 ~~~
 
-After all five commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random persistence marker. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all seven commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
+
+## Offline machine profiles
+
+The development host can prepare stopped machines without a hypervisor. The manager cannot start guests. It uses the same Python standard library and first-party VDI codec as the image builder. It stores a versioned registry in ~/.ms5linux/machines. Pass --root DIRECTORY before the action for a separate private registry. Use a trusted local filesystem that supports hard links.
+
+~~~powershell
+python tools/machine.py create Installer --review
+python tools/machine.py create Installer
+python tools/machine.py list
+python tools/machine.py show Installer
+python tools/machine.py check Installer
+~~~
+
+Creation defaults to the M2 sizing preset with two vCPUs, 4096 MiB RAM and a blank 65536 MiB dynamic VDI. Use --size-mib for a different dynamic capacity, --fixed-mib for a fully allocated disk or --disk PATH to attach an existing stopped disk. Creation checks free space for initial allocation. Allow additional space for later dynamic growth. Each machine records a stable ID, UEFI, AHCI, PS/2 and 128 MiB video memory. Networking and shared folders are disabled. Use the name or ID for later commands. A review previews settings with a provisional ID. It creates no disk or saved profile. Omit --review to save.
+
+Use your own ISO 9660 image for the next example. The project has no installer ISO yet. The manager reads the primary descriptor signature and stores the ISO path and SHA-256 digest. This checks media identity only. Bootability remains unverified.
+
+~~~powershell
+python tools/machine.py configure Installer --iso .\installer.iso --boot-first iso --review
+python tools/machine.py configure Installer --iso .\installer.iso --boot-first iso
+python tools/machine.py configure Installer --eject --boot-first disk
+python tools/machine.py configure Installer --detach-disk
+python tools/machine.py unregister Installer
+~~~
+
+The manager accepts 1 through the host's logical CPU count and at least 512 MiB guest RAM. This prototype reserves 1024 MiB for the host plus video memory. Saving compares against total RAM. The check command uses currently available RAM, verifies the disk ID and geometry, rehashes attached optical media and reports execution_available as false. Use --cpus and --ram-mib to adjust the request. A successful check reserves no resources. The registry records attachments rather than tracking other applications that might open the media later.
+
+A registry lock serializes updates. The tool stages and flushes new files, publishes a new disk before replacing the registry and preserves existing media on cancellation or failure. A process interruption between publications can leave an unattached VDI. Inspect it before reuse. Detaching, ejecting and unregistering never delete media. A missing disk can be disassociated by unregistering its profile. Registry updates rewrite the machine list. Optical verification reads the entire ISO. Physical host restart and power-loss durability remain unqualified.
+
+The external profile smoke test uses a disposable bootable clone and a 1024 MiB profile. It reopens the registry in fresh processes and passes the recorded CPU count, RAM and disk to the VirtualBox test harness. Compare machine-write.log and machine-restart.log for the persisted marker. The production manager has no VirtualBox dependency.
 
 ## Offline disk editor
 
@@ -71,7 +103,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `999c1256d9987abc2207a3a4a1361a2664fc23ff21da40ed72fc85f13688b5c2`. Thirteen base, three extension and ten diagnostic storage VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `999c1256d9987abc2207a3a4a1361a2664fc23ff21da40ed72fc85f13688b5c2`. Thirteen base, three extension, ten diagnostic storage and two profile VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.

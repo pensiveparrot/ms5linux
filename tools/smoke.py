@@ -348,7 +348,7 @@ def exercise(conn, log, phase, token, vm):
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
 
-def boot(disk, phase, token, runner=exercise):
+def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2):
     vm = "ms5-test-" + uuid.uuid4().hex
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -357,8 +357,8 @@ def boot(disk, phase, token, runner=exercise):
         port = server.getsockname()[1]
         vbox("createvm", "--name", vm, "--basefolder", OUT, "--register")
         try:
-            vbox("modifyvm", vm, "--firmware", "efi64", "--memory", "4096",
-                 "--cpus", "2", "--ioapic", "on", "--nic1", "none",
+            vbox("modifyvm", vm, "--firmware", "efi64", "--memory", str(ram_mib),
+                 "--cpus", str(cpus), "--ioapic", "on", "--nic1", "none",
                  "--graphicscontroller", "vmsvga", "--vram", "128",
                  "--uart1", "0x3F8", "4", "--uartmode1", "tcpclient", f"127.0.0.1:{port}")
             vbox("storagectl", vm, "--name", "SATA", "--add", "sata")

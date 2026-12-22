@@ -60,7 +60,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
-- [ ] Add the machine registry, resource checks, creation wizard, ISO attachment and persistent boot settings. Test cancellation and host restart.
+- [x] Create and review stopped machine profiles on the development host. Save CPU, RAM, VDI identity, read-only ISO and boot order. Test cancellation, process restart, media changes and two external boots.
+- [ ] Integrate the registry and creation wizard into the guest desktop, isolate firmware variables per VM and qualify host restart with a bootable installer ISO.
 - [ ] Prototype kernel VM handles, guest memory isolation and vCPU exits. Demonstrate serial output on each proposed CPU backend separately.
 
 ## M5 · Execution and compatibility — OS-05, VM-04 to VM-06

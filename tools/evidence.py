@@ -34,7 +34,8 @@ def evidence_files():
     yield ROOT/"BOOT.md"
     yield OUT/"ms5linux-x86_64.vdi"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
-              "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra")
+              "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra",
+              "machine-write", "machine-restart")
     for phase in (*phases, *MODES):
         yield OUT/f"{phase}.log"
     for stage in ("irq-timeout", *STAGES):
@@ -66,6 +67,10 @@ def package():
             raise ValueError(f"mismatched marker: {phase}")
     if b"cat marker\r\nerror: absent" not in files["build/control.log"]:
         raise ValueError("missing untouched control")
+
+    profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/machine-write.log"])
+    if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files["build/machine-restart.log"]:
+        raise ValueError("missing or mismatched machine profile marker")
 
     with TemporaryDirectory(dir=OUT) as directory:
         extension = Path(directory)/"ms5linux-echo.vdi"

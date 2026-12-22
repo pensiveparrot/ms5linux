@@ -1,0 +1,276 @@
+"""Manage stopped ms5linux machine profiles offline. VM execution is unavailable."""
+import argparse
+from contextlib import contextmanager, ExitStack
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path
+from shutil import disk_usage
+import stat
+from tempfile import TemporaryDirectory
+from uuid import UUID, uuid4
+
+import vdi
+
+DEFAULT = Path.home() / ".ms5linux" / "machines"
+DEVICES = dict(firmware="x86_64-uefi", storage="ahci", video_mib=128,
+               input="ps2", network=False, shared_folders=False)
+
+
+def limits(available=False):
+    """Keep one GiB and the framebuffer outside guest RAM."""
+    if os.name == "nt":
+        import ctypes
+        # MEMORYSTATUSEX has two DWORDs followed by seven DWORDLONGs.
+        status = (ctypes.c_uint64 * 8)()
+        status[0] = ctypes.sizeof(status)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise ctypes.WinError()
+        memory = status[2 if available else 1]
+    else:
+        pages = os.sysconf("SC_AVPHYS_PAGES" if available else "SC_PHYS_PAGES")
+        memory = pages * os.sysconf("SC_PAGE_SIZE")
+    return os.process_cpu_count() or 1, memory // vdi.BLOCK - 1024 - DEVICES["video_mib"]
+
+
+def resources(cpu, ram, *, available=False):
+    cores, memory = limits(available)
+    if not 1 <= cpu <= cores:
+        raise ValueError(f"choose between 1 and {cores} vCPUs")
+    if memory < 512:
+        raise ValueError("insufficient host memory, free RAM before retrying")
+    if not 512 <= ram <= memory:
+        raise ValueError(f"choose between 512 and {memory} MiB of guest RAM")
+
+
+def optical(path):
+    if (path.suffix.lower() != ".iso"
+            or (os.name == "nt" and (str(path).startswith("\\\\") or os.path.isreserved(path)))
+            or not stat.S_ISREG(path.lstat().st_mode)):
+        raise ValueError("select a regular .iso file")
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        stream.seek(16 * 2048)
+        if before.st_size % 2048 or stream.read(7) != b"\x01CD001\x01":
+            raise ValueError("expected an ISO 9660 primary descriptor at sector 16")
+        stream.seek(0)
+        digest = file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("ISO changed during inspection")
+    return dict(path=str(path.absolute()), sha256=digest, read_only=True)
+
+
+@contextmanager
+def registry(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (root/"registry.lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = root/"machines.json"
+        try:
+            doc = json.loads(path.read_text(encoding="utf8"))
+        except FileNotFoundError:
+            doc = dict(version=1, machines={})
+        try:
+            if doc["version"] != 1 or not isinstance(doc["machines"], dict):
+                raise ValueError("unsupported registry version or format")
+            names, disks = set(), set()
+            for key, item in doc["machines"].items():
+                if (str(UUID(key)) != key or item["id"] != key or item["devices"] != DEVICES
+                        or not isinstance(item["name"], str) or type(item["cpus"]) is not int
+                        or type(item["ram_mib"]) is not int or item["state"] != "stopped"):
+                    raise ValueError("invalid machine configuration")
+                name = item["name"].casefold()
+                if not name.strip() or name in names:
+                    raise ValueError("empty or duplicate machine name")
+                names.add(name)
+                media = [kind for kind in ("disk", "iso") if item[kind] is not None]
+                if type(item["boot_order"]) is not list or sorted(item["boot_order"]) != media:
+                    raise ValueError("invalid saved boot order")
+                for kind in media:
+                    if not Path(item[kind]["path"]).is_absolute():
+                        raise ValueError("expected absolute media path")
+                if item["disk"]:
+                    disk_id = UUID(item["disk"]["uuid"])
+                    if (disk_id in disks or item["disk"]["format"] not in ("dynamic", "fixed")
+                            or type(item["disk"]["capacity_bytes"]) is not int):
+                        raise ValueError("duplicate or invalid disk attachment")
+                    disks.add(disk_id)
+                if item["iso"] and (item["iso"]["read_only"] is not True
+                                    or len(item["iso"]["sha256"]) != 64):
+                    raise ValueError("expected read-only ISO")
+        except (TypeError, KeyError, AttributeError) as error:
+            raise ValueError("invalid machine registry") from error
+        yield doc
+
+
+def save(root, doc, new_disk=None):
+    with TemporaryDirectory(dir=root) as folder:
+        if new_disk is not None:
+            image_path = Path(folder)/"new.vdi"
+            target = Path(new_disk["path"])
+            image = vdi.create(image_path, new_disk["capacity_bytes"] // vdi.BLOCK,
+                               fixed=new_disk["format"] == "fixed")
+            new_disk["uuid"] = str(image.disk_id)
+        stage = Path(folder)/"machines.json"
+        with stage.open("x", encoding="utf8") as stream:
+            json.dump(doc, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if new_disk is not None:
+            os.link(image_path, target)
+        try:
+            os.replace(stage, root/"machines.json")
+        except OSError:
+            if new_disk is not None and target.exists() and target.samefile(image_path):
+                target.unlink()
+            raise
+
+
+def disk_info(stack, path):
+    stream = stack.enter_context(vdi.locked(path))
+    return dict(path=str(path.absolute()), **vdi.parse(stream).info())
+
+
+def verify_media(item, stack, *, verify_iso=True):
+    if item["disk"]:
+        current = disk_info(stack, Path(item["disk"]["path"]))
+        for key in ("uuid", "capacity_bytes", "format"):
+            if current[key] != item["disk"][key]:
+                raise ValueError("disk identity or geometry changed, review attachment")
+        item["disk"] = current
+    if verify_iso and item["iso"] and optical(Path(item["iso"]["path"])) != item["iso"]:
+        raise ValueError("ISO changed, review attachment")
+
+
+def find(machines, selector):
+    matches = [item for item in machines.values()
+               if selector == item["id"] or selector.casefold() == item["name"].casefold()]
+    if len(matches) != 1:
+        raise ValueError("select one registered machine by name or ID")
+    return matches[0]
+
+
+def run(args):
+    root = args.root.absolute()
+    with registry(root) as doc, ExitStack() as stack:
+        machines = doc["machines"]
+        action = args.action
+        if action == "list":
+            return list(machines.values())
+        creating = action == "create"
+        if creating:
+            name = args.name.strip()
+            if not name or len(name) > 80 or not name.isprintable():
+                raise ValueError("choose a printable name of 1 to 80 characters")
+            if any(name.casefold() in (m["name"].casefold(), m["id"]) for m in machines.values()):
+                raise ValueError("machine name already registered")
+            item = dict(id=str(uuid4()), name=name, cpus=2, ram_mib=4096, devices=DEVICES,
+                        state="stopped", boot_order=[], disk=None, iso=None)
+        else:
+            item = find(machines, args.name)
+            if action == "show":
+                return item
+            if action == "unregister":
+                del machines[item["id"]]
+                save(root, doc)
+                return dict(unregistered=item["id"], media_preserved=True)
+            if action == "check":
+                resources(item["cpus"], item["ram_mib"], available=True)
+                if not item["boot_order"]:
+                    raise ValueError("attach a disk or ISO before checking this profile")
+                verify_media(item, stack)
+                return dict(machine=item, execution_available=False)
+
+        if args.cpus is not None:
+            item["cpus"] = args.cpus
+        if args.ram_mib is not None:
+            item["ram_mib"] = args.ram_mib
+        resources(item["cpus"], item["ram_mib"])
+        verify_media(item, stack, verify_iso=not (args.iso or args.eject))
+        if args.iso:
+            item["iso"] = optical(args.iso)
+        elif args.eject:
+            item["iso"] = None
+        if args.detach_disk:
+            item["disk"] = None
+        if args.disk and (not item["disk"] or Path(item["disk"]["path"]) != args.disk.absolute()):
+            item["disk"] = disk_info(stack, args.disk)
+            if any(other["disk"] and other["disk"]["uuid"] == item["disk"]["uuid"]
+                   for other in machines.values() if other["id"] != item["id"]):
+                raise ValueError("disk already attached, detach or clone it first")
+        new_disk = creating and not args.disk
+        if new_disk:
+            fixed = args.fixed_mib is not None
+            size = args.fixed_mib if fixed else args.size_mib
+            if size is None:
+                size = 65536
+            if not 1 <= size <= vdi.MAX_BLOCKS:
+                raise ValueError(f"choose between 1 and {vdi.MAX_BLOCKS} MiB of disk capacity")
+            target = root/(item["id"]+".vdi")
+            allocated = size if fixed else 0
+            required = vdi.DATA + allocated*vdi.BLOCK
+            if disk_usage(root).free < required:
+                raise ValueError(f"free at least {required // vdi.BLOCK} MiB for this disk")
+            item["disk"] = dict(path=str(target), format="fixed" if fixed else "dynamic",
+                                capacity_bytes=size*vdi.BLOCK, allocated_blocks=allocated,
+                                file_bytes=required)
+        order = [k for k in ("iso", "disk") if item[k]]
+        first = args.boot_first or next(iter(item["boot_order"]), None)
+        if args.boot_first and first not in order:
+            raise ValueError("attach the selected boot medium first")
+        if first in order:
+            order.sort(key=lambda k: k != first)
+        item["boot_order"] = order
+        if args.review:
+            return dict(saved=False, machine=item)
+        machines[item["id"]] = item
+        save(root, doc, item["disk"] if new_disk else None)
+        return item
+
+
+def parser():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--root", type=Path, default=DEFAULT, help="private registry directory")
+    actions = cli.add_subparsers(required=True, dest="action")
+    actions.add_parser("list", help="show all saved profiles")
+    descriptions = dict(create="prepare a stopped machine with a new or existing disk",
+                        configure="change resources, attachments and boot order",
+                        show="show saved settings without accessing the media",
+                        check="verify available RAM and current media",
+                        unregister="forget settings and preserve all media")
+    for action, description in descriptions.items():
+        sub = actions.add_parser(action, help=description)
+        sub.add_argument("name", help="display name" if action == "create" else "name or machine ID")
+        if action not in ("create", "configure"):
+            continue
+        sub.add_argument("--cpus", type=int, help="virtual processors, default 2 at creation")
+        sub.add_argument("--ram-mib", type=int, help="guest memory, default 4096 at creation")
+        sub.add_argument("--boot-first", choices=("disk", "iso"))
+        sub.add_argument("--review", action="store_true", help="preview without saving")
+        disk = sub.add_mutually_exclusive_group()
+        disk.add_argument("--disk", type=Path, help="attach an existing standalone VDI")
+        optical = sub.add_mutually_exclusive_group()
+        optical.add_argument("--iso", type=Path, help="attach read-only ISO 9660 media")
+        if action == "create":
+            disk.add_argument("--size-mib", type=int, help="new dynamic disk, default 65536")
+            disk.add_argument("--fixed-mib", type=int, help="write a fully allocated disk of this size")
+            sub.set_defaults(detach_disk=False, eject=False)
+        else:
+            disk.add_argument("--detach-disk", action="store_true")
+            optical.add_argument("--eject", action="store_true")
+    return cli
+
+
+if __name__ == "__main__":
+    cli = parser()
+    try:
+        print(json.dumps(run(cli.parse_args()), indent=2))
+    except (ValueError, OSError) as error:
+        cli.error(str(error))
