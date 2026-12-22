@@ -584,6 +584,32 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call(*action)
 
+    def test_grow_clone(self):
+        vdi.write_sector(self.disk, 6143, b"a"*512)
+        original = self.disk.read_bytes()
+        args = ("clone-disk", "--disk", self.disk, "--format", "fixed")
+        with self.assertRaisesRegex(ValueError, "clone capacity"):
+            self.call(*args, "--size-mib", 2)
+        plan = self.call(*args, "--size-mib", 4, "--review")
+        self.assertFalse(self.call("disks"))
+        fixed = self.call(*args, "--size-mib", 4)
+        self.assertEqual(fixed["file_bytes"], plan["disk"]["file_bytes"])
+        self.assertEqual(fixed["allocated_blocks"], 4)
+        sparse = self.call("clone-disk", "--disk-id", fixed["uuid"], "--size-mib", 5,
+                           "--format", "dynamic")
+        self.assertEqual(sparse["allocated_blocks"], 1)
+        self.call("create", "Lab", "--disk-id", sparse["uuid"], "--cpus", 1, "--ram-mib", 512)
+        request = ("clone-profile", "Lab", "Copy", "--size-mib", 6)
+        preview = self.call(*request, "--review")
+        self.assertEqual(preview["machine"]["disk"]["capacity_bytes"], 6*vdi.BLOCK)
+        self.call(*request)
+        for name, size in (("Lab", 5), ("Copy", 6)):
+            disk = self.call("check", name)["machine"]["disk"]
+            self.assertEqual(disk["capacity_bytes"], size*vdi.BLOCK)
+            self.assertEqual(vdi.read_sector(Path(disk["path"]), 6143), b"a"*512)
+            self.assertEqual(vdi.read_sector(Path(disk["path"]), size*2048-1), bytes(512))
+        self.assertEqual(self.disk.read_bytes(), original)
+
     def test_clone_conversion_and_independence(self):
         # Allocate the final logical block first, including an allocated
         # all-zero block and a nonzero block at both ends of the image.
@@ -795,6 +821,8 @@ class Profiles(unittest.TestCase):
         live = self.call("create", "Live", "--diskless", "--iso", self.iso)
         with self.assertRaisesRegex(ValueError, "diskless"):
             self.call("clone-profile", "Live", "Copy", "--format", "dynamic")
+        with self.assertRaisesRegex(ValueError, "diskless"):
+            self.call("clone-profile", "Live", "Copy", "--size-mib", 8)
         copy = self.call("clone-profile", "live", "Copy")
         self.assertIsNone(copy["disk"])
         self.assertEqual(copy["iso"], live["iso"])

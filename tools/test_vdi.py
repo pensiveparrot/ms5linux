@@ -104,6 +104,44 @@ class Disks(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         image.read(stream, i)
 
+    def test_grow_clone(self):
+        create(self.source, 2)
+        write_sector(self.source, 4095, b"x"*512)
+        original = self.source.read_bytes()
+        for fixed in (True, False, None):
+            with self.subTest(fixed=fixed):
+                plan = clone(self.source, self.target, fixed, size_mib=5, review=True)
+                self.assertFalse(self.target.exists())
+                self.assertEqual(plan["file_bytes"], DATA + (5 if fixed else 1)*BLOCK)
+                result = clone(self.source, self.target, fixed, size_mib=5)
+                self.assertEqual(result.info()["capacity_bytes"], 5*BLOCK)
+                self.assertEqual(self.target.stat().st_size, plan["file_bytes"])
+                self.assertEqual(read_sector(self.target, 4095), b"x"*512)
+                for sector in (4096, 10239):
+                    self.assertEqual(read_sector(self.target, sector), bytes(512))
+                write_sector(self.target, 10239, b"y"*512)
+                self.assertEqual(read_sector(self.target, 10239), b"y"*512)
+                self.assertEqual(self.source.read_bytes(), original)
+                self.target.unlink()
+
+    def test_clone_capacity_limits(self):
+        create(self.source, 2)
+        for size in (1, MAX_BLOCKS+1):
+            for review in (False, True):
+                with self.assertRaisesRegex(ValueError, "clone capacity"):
+                    clone(self.source, self.target, size_mib=size, review=review)
+        with patch("vdi.disk_usage") as usage:
+            usage.return_value.free = DATA + 2*BLOCK
+            plan = clone(self.source, self.target, True, size_mib=3, review=True)
+            self.assertEqual(plan["shortfall_bytes"], BLOCK)
+            with self.assertRaises(OSError):
+                clone(self.source, self.target, True, size_mib=3)
+        write_sector(self.source, 0, b"MS5NEW01" + bytes(504))
+        with self.assertRaisesRegex(ValueError, "prepared installer"):
+            clone(self.source, self.target, size_mib=3)
+        self.assertFalse(self.target.exists())
+        clone(self.source, self.target, size_mib=2)
+
     def test_independent_clone(self):
         marker = b"MS5" + ZERO[3:]
         source = publish(self.source, 4, [2], lambda _: marker)

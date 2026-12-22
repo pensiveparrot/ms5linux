@@ -1254,6 +1254,19 @@ Review reports the planned format, capacity, mapped block count, VDI length (`fi
 
 Use `--dynamic` to scan mapped blocks and omit those containing only zeros. This works on both fixed and dynamic sources. It preserves guest-visible bytes and capacity. It cannot reclaim deleted file contents that still contain nonzero bytes. Use `--fixed` to write all blocks. Omit both options to keep the source allocation type and mapped zero blocks. All three modes accept `--review`. Expect `equal` true and `same_uuid` false before booting the copy.
 
+### Grow a disk while cloning
+
+Use `--size-mib` with `vdi.py clone`, `machine.py clone-disk` or `machine.py clone-profile` to set the **total** capacity of the new disk. For example, grow a 64 MiB standalone data disk to 128 MiB.
+
+~~~powershell
+python tools/vdi.py clone build/data.vdi build/larger.vdi --size-mib 128 --dynamic --review
+python tools/vdi.py clone build/data.vdi build/larger.vdi --size-mib 128 --dynamic
+~~~
+
+The source stays unchanged. New sectors read as zero. Dynamic disks leave the added space unmapped. Fixed disks require space for the entire new capacity. Omit the option to keep the original size. Shrinking, growing prepared installer targets and capacities above 262144 MiB are refused.
+
+This changes only the virtual disk capacity. Partitions and filesystems retain their original sizes. A GPT backup header remains at its original sector. Use the guest's partitioning tools to relocate it before using the extra space. Keep the specified disk size for ms5linux installation and recovery. The disk comparison command requires equal capacities.
+
 ### Compare stopped virtual disks
 
 Power off both machines and release the disk files. Compare two distinct standalone files of the same virtual capacity. The second example uses the UUIDs from `python tools/machine.py disks` for two disks in one registry.

@@ -101,6 +101,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Estimate initial and fully allocated VDI lengths for individual guest plans and total valid saved plans with `vm space`. Compare installer size with a host import.
 - [x] Share VDI allocation reports between the standalone editor and manager. Check compact savings against a bootable copy and refuse scans with pending writes.
 - [x] Preview standalone VDI clones and compact fixed or dynamic sources by omitting zero blocks. Verify destination space, independent UUIDs, logical equality and cold boot persistence.
+- [x] Grow standalone, managed and profile disk clones without modifying the source. Check fixed allocation, sparse extensions, restart and VirtualBox capacity.
 - [x] Compare stopped fixed and dynamic VDIs by path or managed UUID. Check logical equality, sector ranges, independent guest edits and cold boot after journal replay.
 - [x] Detach and reattach volatile disks between stopped guest handles. Check single ownership, capacity matching, confirmed discard, slot exhaustion and restart cleanup.
 - [x] Create, inspect, clone and compare detached RAM disks without opening a VM. Exercise sparse order, clone isolation, allocation failure and maximum capacity.

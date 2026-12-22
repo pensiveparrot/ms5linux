@@ -370,13 +370,28 @@ def nonzero_blocks(stream, image):
             yield index
 
 
-def clone(source, target, fixed=None, *, review=False):
+def clone_capacity(stream, image, size_mib):
+    original = len(image.slots)
+    if size_mib is None:
+        return original
+    if not original <= size_mib <= MAX_BLOCKS:
+        raise ValueError(f"clone capacity must be {original}..{MAX_BLOCKS} MiB")
+    if size_mib > original and image.read(stream, 0).startswith(b"MS5NEW01"):
+        raise ValueError("cannot expand a prepared installer target")
+    return size_mib
+
+
+def clone_block(stream, image, index):
+    return image.read(stream, index) if index < len(image.slots) else ZERO
+
+
+def clone(source, target, fixed=None, *, review=False, size_mib=None):
     check_path(target)
     if os.path.lexists(target):
         raise FileExistsError(target)
     with locked(source) as stream:
         image = parse(stream)
-        blocks = len(image.slots)
+        blocks = clone_capacity(stream, image, size_mib)
         output_fixed = image.fixed if fixed is None else fixed
         if output_fixed:
             indices = range(blocks)
@@ -394,7 +409,7 @@ def clone(source, target, fixed=None, *, review=False):
                         shortfall_bytes=max(0, required-free))
         if required > free:
             raise OSError(f"clone requires {required} bytes, only {free} available")
-        return publish(target, blocks, indices, lambda i: image.read(stream, i), fixed=output_fixed)
+        return publish(target, blocks, indices, lambda i: clone_block(stream, image, i), fixed=output_fixed)
 
 
 def compare_images(left_stream, left, right_stream, right):
@@ -453,6 +468,7 @@ def main():
         if name == "create":
             sub.add_argument("--fixed", action="store_true")
         if name == "clone":
+            sub.add_argument("--size-mib", type=int, help="new capacity, at least source size; partitions unchanged")
             mode = sub.add_mutually_exclusive_group()
             mode.add_argument("--fixed", action="store_true", default=None, help="materialize every block")
             mode.add_argument("--dynamic", dest="fixed", action="store_false", default=None,
@@ -477,9 +493,9 @@ def main():
             image = create(args.path, args.mib, args.fixed)
         elif args.action == "clone":
             if args.review:
-                print(json.dumps(clone(args.path, args.target, args.fixed, review=True), indent=2))
+                print(json.dumps(clone(args.path, args.target, args.fixed, review=True, size_mib=args.size_mib), indent=2))
                 return
-            image = clone(args.path, args.target, args.fixed)
+            image = clone(args.path, args.target, args.fixed, size_mib=args.size_mib)
         else:
             with locked(args.path) as stream:
                 image = parse(stream)

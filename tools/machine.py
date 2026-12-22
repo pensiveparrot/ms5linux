@@ -230,13 +230,14 @@ def disk_space(doc, stack, key, scan):
     return info
 
 
-def clone_builder(stream, source, fixed, *, marker=None):
+def clone_builder(stream, source, fixed, *, size=None, marker=None):
     # Keep the source locked until save.
-    size = len(source.slots)
+    if size is None:
+        size = len(source.slots)
     mapped = range(size) if fixed else list(vdi.nonzero_blocks(stream, source))
 
     def read(index):
-        block = source.read(stream, index)
+        block = vdi.clone_block(stream, source, index)
         if index == 0 and marker is not None:
             return marker + block[512:]
         return block
@@ -285,8 +286,9 @@ def standalone_disk(root, doc, stack, args):
             if args.disk_id is not None and source_info["uuid"] != args.disk_id:
                 raise ValueError("clone source identity changed")
             fixed = source.fixed if args.format is None else args.format == "fixed"
-        size = len(source.slots)
-        allocated, builder = clone_builder(stream, source, fixed)
+        requested = args.size_mib if args.action == "clone-disk" else None
+        size = vdi.clone_capacity(stream, source, requested)
+        allocated, builder = clone_builder(stream, source, fixed, size=size)
     disk = plan_disk(root, str(uuid4()), size, fixed, allocated)
     if args.action == "salvage-disk":
         binding = json.dumps(["salvage-disk", source_info], sort_keys=True)
@@ -572,9 +574,10 @@ def clone_profile(root, doc, stack, args, item):
         if "target_id" in source["disk"] or image.read(stream, 0).startswith(b"MS5NEW01"):
             raise ValueError("use the installer preset for a prepared target")
         fixed = image.fixed if args.format is None else args.format == "fixed"
-        allocated, builder = clone_builder(stream, image, fixed)
-        item["disk"] = plan_disk(root, item["id"], len(image.slots), fixed, allocated)
-    elif args.format is not None:
+        size = vdi.clone_capacity(stream, image, args.size_mib)
+        allocated, builder = clone_builder(stream, image, fixed, size=size)
+        item["disk"] = plan_disk(root, item["id"], size, fixed, allocated)
+    elif args.format is not None or args.size_mib is not None:
         raise ValueError("cannot convert a diskless profile")
     if args.review:
         return dict(saved=False, machine=item, source_id=source["id"], clone_source=source["disk"])
@@ -743,6 +746,7 @@ def parser():
     actions = cli.add_subparsers(required=True, dest="action")
     actions.add_parser("list", help="show all saved profiles")
     clone = actions.add_parser("clone-profile", help="copy a stopped profile with an independent VDI")
+    clone.add_argument("--size-mib", type=int, help="grow the copied disk only; partitions unchanged")
     clone.add_argument("source", help="source profile name or ID")
     clone.add_argument("name", help="new profile name")
     clone.add_argument("--format", choices=("fixed", "dynamic"), help="default to the source disk format")
@@ -783,6 +787,7 @@ def parser():
     create = actions.add_parser("create-disk", help="create a detached managed VDI without a VM")
     create.add_argument("--size-mib", type=int, default=65536, help="virtual capacity, default 65536")
     clone = actions.add_parser("clone-disk", help="make an independent detached copy of a stopped VDI")
+    clone.add_argument("--size-mib", type=int, help="grow the copied disk only; partitions unchanged")
     source = clone.add_mutually_exclusive_group(required=True)
     source.add_argument("--disk", type=Path, help="source VDI path")
     source.add_argument("--disk-id", help="source UUID from disks")

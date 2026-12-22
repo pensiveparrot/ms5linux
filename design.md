@@ -134,6 +134,8 @@ Standalone inspection and managed disk space queries use the same locked allocat
 
 The offline editor and managed disk builder share the logical nonzero block scan for compact dynamic copies. A review holds the source lock and counts one MiB per selected block plus two MiB of metadata. Fixed copies use the virtual block count. Default dynamic copies use the existing mapped block count. Execution repeats selection and checks free space on the destination volume before staging. Neither path rewrites the original image.
 
+Standalone, detached managed and stopped profile clones accept an optional destination capacity in MiB. Under the source lock, reject smaller disks, capacities above the map limit and expansion of prepared installer targets. Preserve the logical prefix byte for byte. Leave the extension unmapped for dynamic disks and materialize zero blocks for fixed disks. Publication verifies mapped blocks before exposing the new disk. Partition metadata and filesystem geometry are outside this operation.
+
 ### Offline disk comparison
 
 Both front ends use the same logical VDI reader. The manager checks the registered file identities under the registry lock. The comparison holds both image locks, validates equal capacities and walks corresponding logical blocks. Pairs of unallocated or explicit zero slots require no data reads. Equal blocks skip sector scanning. Adjacent changed sectors form one range even across block boundaries. The scan counts every difference and retains only the first 16 ranges. Apart from the validated maps, memory use stays bounded independently of disk size and fragmentation.

@@ -190,7 +190,43 @@ def scratch_boot(kind):
         print(f"PASS {kind} scratch recovery and cold restart, sources unchanged")
 
 
+def grown_clones():
+    """Check VirtualBox capacity and identity, then verify each logical block locally."""
+    with TemporaryDirectory(dir=smoke.OUT) as directory:
+        root = Path(directory)
+        manager = partial(run_manager, root)
+        source = root/"original.vdi"
+        vdi.create(source, 2)
+        marker = bytes(range(256))*2
+        vdi.write_sector(source, 4095, marker)
+        before = source.read_bytes()
+        fixed = manager("clone-disk", "--disk", source, "--size-mib", "4", "--format", "fixed")
+        manager("create", "Base", "--disk-id", fixed["uuid"], "--cpus", "1", "--ram-mib", "512")
+        manager("clone-profile", "Base", "Larger", "--format", "dynamic", "--size-mib", "6")
+        for name, size in (("Base", 4), ("Larger", 6)):
+            disk = manager("check", name)["machine"]["disk"]
+            path = Path(disk["path"])
+            if disk["capacity_bytes"] != size*vdi.BLOCK:
+                raise RuntimeError("expanded capacity lost on restart")
+            try:
+                report = smoke.vbox("showmediuminfo", "disk", path).stdout
+                if f"Capacity: {size} MBytes" not in " ".join(report.split()) or disk["uuid"] not in report:
+                    raise RuntimeError("VirtualBox disagrees with manager capacity or disk identity")
+            finally:
+                smoke.vbox("closemedium", "disk", path, check=False)
+            with vdi.locked(path) as stream:
+                image = vdi.parse(stream)
+                for i in range(size):
+                    expected = bytes(vdi.BLOCK-512) + marker if i == 1 else vdi.ZERO
+                    if image.read(stream, i) != expected:
+                        raise RuntimeError("unexpected original bytes or expanded disk tail")
+        if source.read_bytes() != before:
+            raise RuntimeError("expanded clone changed its source")
+        print("PASS expanded fixed and dynamic clones through VirtualBox")
+
+
 def run():
+    grown_clones()
     with TemporaryDirectory(dir=smoke.OUT) as directory:
         root = Path(directory)
         source = smoke.OUT/"ms5linux-x86_64.vdi"
