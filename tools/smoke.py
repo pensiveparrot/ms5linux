@@ -46,12 +46,40 @@ def wait_poweroff(vm):
     while time.monotonic() < deadline:
         state = vbox("showvminfo", vm, "--machinereadable", check=False)
         # VBox briefly loses the console lock as the VM powers down.
-        if state.returncode and "VBOX_E_INVALID_OBJECT_STATE" in state.stderr:
+        if state.returncode and ("VBOX_E_INVALID_OBJECT_STATE" in state.stderr
+                                 or ("The object is not ready" in state.stderr
+                                     and "session state: Unlocked" in state.stderr)):
             continue
         state.check_returncode()
         if 'VMState="poweroff"' in state.stdout.splitlines():
             return
     raise RuntimeError("guest did not power down")
+
+
+def inspect_ms5p(conn, receive, *, live=False):
+    fixtures = OUT.parent/"protocol/ms5p"
+    data = (fixtures/"data.bin").read_bytes().hex().encode()
+    serial = (fixtures/"receipt.serial").read_bytes().hex().upper().encode()
+    saved = b"saved in RAM only" if live else b"flushed"
+    invalid = b"error: invalid MS5P hex frame"
+    warning = b"\r\nOffline inspection only. Identity and delivery unverified.\r\n"
+    for command, expected in (
+        (b"run ms5p", b"usage: run ms5p"),
+        (b"run ms5p capture", b"error: absent"),
+        (b"write capture " + data, saved),
+        (b"run ms5p capture", b"MS5P datagram DATA index=255 count=256 bytes=5 hops=8 ttl=86400s" + warning),
+        (b"write capture " + serial, saved),
+        (b"run ms5p capture", b"MS5P serial RECEIPT index=0 count=1 bytes=2 hops=0 ttl=1s" + warning),
+        (b"append capture 00", saved),
+        (b"run ms5p capture", invalid),
+        (b"write capture " + data[:-1], saved),
+        (b"run ms5p capture", invalid),
+        (b"write capture xx", saved),
+        (b"run ms5p capture", invalid),
+        (b"rm capture", saved),
+    ):
+        conn.sendall(command + b"\r")
+        receive(b"ms5> ", expected)
 
 
 def exercise(conn, log, phase, token, vm):
@@ -221,7 +249,9 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok")
     conn.sendall(b"apps\r")
-    listing = receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\nvmem\r\n")
+    listing = receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\nvmem\r\nms5p\r\n")
+    if phase == "extended":
+        inspect_ms5p(conn, receive)
     if (b"\r\necho\r\n" in listing) != (phase in ("extended", "bad-extra")):
         raise RuntimeError("unexpected extension list")
     report = b"vmem: 16 reserved, 8 zero-page reads, 8 copy-on-write, 8 direct writes, 16 released\r\n"

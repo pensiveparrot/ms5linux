@@ -51,7 +51,7 @@ def check_tools():
 
 def sources():
     paths = [*ROOT.glob("boot/*.rs"), *ROOT.glob("user/*.rs"),
-             ROOT/"tools/build.py", ROOT/"tools/live_iso.py", ROOT/"tools/vdi.py"]
+             ROOT/"protocol/ms5p/lib.rs", ROOT/"tools/build.py", ROOT/"tools/live_iso.py", ROOT/"tools/vdi.py"]
     return {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
 
 
@@ -73,7 +73,7 @@ def reproduce(local=False):
         root = Path(folder).resolve()
         for name, data in normalized.items():
             dest = root/name
-            dest.parent.mkdir(exist_ok=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
         env = dict(os.environ, RUST_TOOLCHAIN=str(toolchain()[0].parent.parent.resolve()))
         subprocess.run([sys.executable, "-ESsB", root/"tools/build.py"], cwd=root,

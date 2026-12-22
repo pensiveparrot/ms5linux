@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the disk catalog of four built-ins and up to eight extensions. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the disk catalog of five built-ins and up to eight extensions. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -35,7 +35,7 @@ Use the Windows x86-64 tools listed above. The normal developer build records ve
 python tools/reproduce.py --local --output build/reference.json
 ~~~
 
-The verifier copies the Rust sources from boot and user plus tools/build.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 34 source files and 21 generated outputs, including the application catalog, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
+The verifier copies the Rust sources from boot and user plus protocol/ms5p/lib.rs, tools/build.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 36 source files and 22 generated outputs, including the application catalog, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
 
 With `--local`, the verifier also checks the original source bytes and existing build outputs against build/manifest.json and compares all generated hashes to the clean rebuild. Without that flag it works in a fresh checkout with no build directory. For a second host, check out the same revision, copy only the reference report from the first host and run the following command.
 
@@ -62,7 +62,7 @@ shutdown
 
 The shell reports saved in RAM only. Expect three words, 14 bytes and the answer 42. After a new boot, cat note reports an absent file. A shell task restart within a session preserves RAM files. Use a disposable copy of the VDI instead for persistent work.
 
-The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads four embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot in memory and retains the 32-file and 240-byte limits. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
+The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads five embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot in memory and retains the 32-file and 240-byte limits. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
 
 tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside a 4 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
 
@@ -78,11 +78,11 @@ python tools/prepare_target.py build/test-target.vdi
 
 2. Create a disposable EFI64 VM with two vCPUs, 4096 MiB RAM and no network. Attach test-target.vdi at SATA port zero and ms5linux-installer-x86_64.iso as the DVD at SATA port one. Select DVD boot and skip unattended installation.
 3. Compare the displayed ID with the helper output. To cancel press Esc. To proceed type uppercase ERASE, a space and the exact ID, then Enter. Any mismatch cancels immediately. Confirmation uses the firmware keyboard or COM1. There is no default selection for unmarked disks.
-4. Wait for the installation verified message. Power off the VM, disconnect the ISO and boot from the installed VDI. Write a file, run shutdown and start the VM again. Verify the file with cat. The installed guest has the persistent prototype shell and four programs, with no login or desktop.
+4. Wait for the installation verified message. Power off the VM, disconnect the ISO and boot from the installed VDI. Write a file, run shutdown and start the VM again. Verify the file with cat. The installed guest has the persistent prototype shell and five programs, with no login or desktop.
 
 The first-party installer uses UEFI Block I/O before exiting firmware. The helper creates a new dynamic 64 GiB VDI with a preparation record in sector zero. It binds the target to this build's sector plan using CRC32. Firmware requires one matching non-removable writable whole disk with 512-byte sectors. The installer compares the handle, protocol address, media ID and preparation ID after confirmation, then checks planned sectors again. Only zero sectors and exact matches can precede a write outside the preparation sector. This is an opt-in test fixture. The marker and CRC provide no authentication and the installer does not scan every unallocated sector, detect encryption or support arbitrary disks.
 
-The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 34 KiB of application records. The rest remains unpartitioned. The disk still holds at most 32 text files. The kernel and applications come from the persistent build. A sparse plan stores one 64-bit LBA and 512 data bytes per record, including explicit zeros for both GPT tables, file data and the root. Each changed sector is read back. The installer flushes the payload, backup GPT header and primary GPT header separately. It then rereads every planned sector except the marker and requires an exact match, including planned zeros. It rechecks the entire marker before replacing it with the protective MBR and flushing the completed disk.
+The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 42.5 KiB of application records. The rest remains unpartitioned. The disk still holds at most 32 text files. The kernel and applications come from the persistent build. A sparse plan stores one 64-bit LBA and 512 data bytes per record, including explicit zeros for both GPT tables, file data and the root. Each changed sector is read back. The installer flushes the payload, backup GPT header and primary GPT header separately. It then rereads every planned sector except the marker and requires an exact match, including planned zeros. It rechecks the entire marker before replacing it with the protective MBR and flushing the completed disk.
 
 If interrupted during installation, keep the original disk and matching media together. The same installer can resume after renewed confirmation when the marker is intact and all planned sectors are empty or match. Never recreate a marker on a used disk. Stop on any conflict and preserve the image for inspection. After the final MBR flush, remove the DVD and boot the installed disk. If the marker is missing and the disk does not boot, preserve it for inspection. Torn sectors, volatile drive caches and physical power loss remain unqualified. No general journal, package rollback, resizing or account provisioning is provided.
 
@@ -100,7 +100,7 @@ python tools/prepare_target.py --inspect build/target.vdi
 
 The report excludes sector zero from the nonzero counts. It cannot establish ownership, detect unrelated data outside the plan or guarantee bootability. It never repairs a disk.
 
-The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It injects five failure modes at each of 220 sector writes and four flushes. It models a missing or persisted write, loss of all or alternating unflushed sectors, and a partial prefix write. Each of the 220 writes has a boundary that leaves a sector different from both the old and new contents. The installer must reject these conflicts before confirmation. Other outcomes require a successful retry or an already complete disk with no preparation marker. Physical cache behavior and arbitrary byte corruption remain unqualified.
+The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It injects five failure modes at each of 225 sector writes and four flushes. It models a missing or persisted write, loss of all or alternating unflushed sectors, and a partial prefix write. Each of the 225 writes has a boundary that leaves a sector different from both the old and new contents. The installer must reject these conflicts before confirmation. Other outcomes require a successful retry or an already complete disk with no preparation marker. Physical cache behavior and arbitrary byte corruption remain unqualified.
 
 The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
 
@@ -120,7 +120,7 @@ python tools/vdi.py clone build/test-target.vdi build/recovery-copy.vdi
 
 Recovery requires one fixed-media whole disk of exactly 64 GiB with 512-byte sectors. It refuses a preparation marker, multiple candidates and unknown layouts. It compares the primary GPT header and array with the build's reference, then tries the backup if needed. It reads the two 17-sector snapshots from the known root offset. CRC32, reserved bytes, filename, padding and UTF-8 checks use the persistent guest validator. Equal generations with different valid contents stop recovery. One valid snapshot or two identical copies give one choice. A firmware read error while loading the snapshots stops the session.
 
-The selected copy starts a new RAM history. After firmware exit the recovery kernel uses the live backend and four embedded applications. No AHCI driver is active in this session. This is a file inspection tool for the experimental layout. It provides no authentication, device repair, export from RAM or system package rollback.
+The selected copy starts a new RAM history. After firmware exit the recovery kernel uses the live backend and five embedded applications. No AHCI driver is active in this session. This is a file inspection tool for the experimental layout. It provides no authentication, device repair, export from RAM or system package rollback.
 
 ## Offline file recovery
 
@@ -133,9 +133,11 @@ python tools/rescue.py build/test-target.vdi --restore build/recovered.vdi
 
 Inspection reports the disk UUID, capacity, matching GPT copies, valid generation numbers and file counts. An invalid snapshot appears as null. The newest valid snapshot is selected by default. To recover an earlier version separately, append --generation 1 to the restore command if inspection lists generation 1. Use a different output filename for each restore. Only the two most recent snapshots can be available. Boot the new disk alone on SATA port zero, check ls and cat, and retain the source until you verify the contents.
 
+The host tool also recognizes the previous four-program layout. It reports `previous_catalog: true` in JSON and restores the text files into the current five-program layout. This is a copy to a new VDI. The recovery ISO still requires its matching partition layout. For an interrupted installation always use the original matching installer.
+
 The tool locks the source read-only and requires at least one exact GPT header and array match for the supported layout. It never follows partition offsets from the source. It checks both MS5FS002 snapshots for CRC32, reserved bytes, padding, unique valid names and printable UTF-8. Conflicting copies with equal generation numbers stop recovery. If the installation marker remains, use the matching installer instead. If neither GPT or neither snapshot is usable, preserve the source and restore from backup.
 
-The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and four bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. Extensions, unused sectors and other partition contents do not transfer. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and in-place repair remain open.
+The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and five bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. Extensions, unused sectors and other partition contents do not transfer. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and in-place repair remain open.
 
 ## Offline machine profiles
 
@@ -357,7 +359,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3f56062aae2db55dfa793b5503bbb`. The live ISO SHA-256 also matched across builds at `3df004ff0fc4a1e33c8f0ba6eb4af72dfc3dc242c23ca7db7fe4d7ee75bef8c3`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `37586689b9cb210d584499b05739f7893e48fe5620ae48b9d3754ca5026db8ba`. The recovery ISO SHA-256 is `3307a79a72e1ed894fe4ab353eb38305972146067916352d4985b5de64b10405`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `55d05969d95700c82461b56cc99716e84e8411e0b673170a1d5da44f24f018dd`. The live ISO SHA-256 also matched across builds at `42fdaa3e3e78e0d62f64e2e84fac2b7ecd116c0928f74563072e9d44a7d49611`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `85437bc17bad133009a58d47aa530978dd6b4fd81297e9ce69e91f9525934854`. The recovery ISO SHA-256 is `3e3a1bfe46aa6ce92a0502dba11ba7179e4780aa58715f2a1da4c66382fee8cf`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
@@ -375,7 +377,7 @@ Two successive builds produced VDI SHA-256 `06e7383805d600a440e2fc9e930f9e8325b3
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a read-only program partition starting at 68 sectors. Each extra program adds 17 sectors.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a read-only program partition starting at 85 sectors. Each extra program adds 17 sectors.
 
 Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and application objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in each binary and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
@@ -499,7 +501,25 @@ Try `pair calc 6 * 7 | wc saved` to run two independent programs. The bar separa
 
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
-The builder packs calc, wc, grep and vmem into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198757. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The first four slots remain pinned to the build.
+The builder packs calc, wc, grep, vmem and ms5p into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198774. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc, grep and ms5p receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The first five slots remain pinned to the build.
+
+### Inspect an MS5P frame
+
+Run the preinstalled `ms5p` program from the persistent guest, live session or an installed guest. Try this synthetic [DATA fixture](protocol/ms5p/data.bin) at the guest prompt.
+
+~~~text
+write capture 4d533550010400000000000500112233445566778899aabbccddeeff080200ff01000001518000ff804d35
+run ms5p capture
+~~~
+
+Expected output
+
+~~~text
+MS5P datagram DATA index=255 count=256 bytes=5 hops=8 ttl=86400s
+Offline inspection only. Identity and delivery unverified.
+~~~
+
+Supply one frame as contiguous upper- or lowercase hexadecimal digits. A leading zero byte selects the length-prefixed serial format. The file must contain exactly one complete record. A file holds up to 240 hex digits, enough for 120 binary bytes, including up to 82 payload bytes in a datagram or 78 with a serial prefix. Use `append capture HEX` for additional digits within the file limit. The command reads a private file snapshot, checks [MS5P framing](MS5P.md#framing-prototype) and displays header fields. It never prints the protected payload. The shell echoes typed input, so use only synthetic data. A RECEIPT type alone proves no delivery. There are no guest network operations.
 
 ### Adding a native program
 

@@ -34,6 +34,8 @@ def evidence_files():
         yield manifest
 
     yield ROOT/"BOOT.md"
+    for name in ("data.bin", "receipt.serial"):
+        yield ROOT/"protocol/ms5p"/name
     yield LOCK
     yield OUT/"ms5linux-x86_64.vdi"
     yield OUT/"ms5linux-x86_64.iso"
@@ -104,6 +106,18 @@ def package():
     for mode in MODES:
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
+
+    for phase in ("live", "live-control", "extended", "machine-write", "installed-write"):
+        log = files[f"build/{phase}.log"]
+        for fixture, line in (("data.bin", b"datagram DATA index=255 count=256 bytes=5 hops=8 ttl=86400s"),
+                              ("receipt.serial", b"serial RECEIPT index=0 count=1 bytes=2 hops=0 ttl=1s")):
+            capture = files[f"protocol/ms5p/{fixture}"].hex().encode()
+            if (b"write capture " + capture + b"\r\n" not in log.lower()
+                    or b"run ms5p capture\r\nMS5P " + line +
+                    b"\r\nOffline inspection only. Identity and delivery unverified.\r\n" not in log):
+                raise ValueError(f"missing guest MS5P inspection: {phase} {fixture}")
+        if log.count(b"run ms5p capture\r\nerror: invalid MS5P hex frame\r\n") != 3:
+            raise ValueError(f"missing guest MS5P refusals: {phase}")
 
     digest = sha256(files["build/ms5linux-x86_64.iso"]).hexdigest()
     media = files["build/live-media.log"].splitlines()

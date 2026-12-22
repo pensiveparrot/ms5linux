@@ -42,7 +42,7 @@ The next draft must freeze payload schemas, protected field coverage, negotiatio
 
 ### Framing prototype
 
-Run `python tools/test_ms5p.py` with the development toolchain. The [freestanding Rust library](protocol/ms5p/lib.rs) uses caller-owned buffers and borrowed payloads. The [Python reference](tools/ms5p.py) uses a separate network-order struct definition. Both are tested on the development host. Neither is linked into the bootable images.
+Run `python tools/test_ms5p.py` with the development toolchain. The [freestanding Rust library](protocol/ms5p/lib.rs) uses caller-owned buffers and borrowed payloads. The [Python reference](tools/ms5p.py) uses a separate network-order struct definition. Both are tested on the development host. The [guest inspector](BOOT.md#inspect-an-ms5p-frame) compiles the same Rust decoder into a native ring-3 application. The Python reference, queue and route simulator stay on the host.
 
 The current test profile counts only protected payload bytes against a negotiated limit of 1 through 1024. The largest datagram is 1062 bytes. Serial adds a four-byte unsigned big-endian length counting the header and payload, for a maximum of 1066 bytes on the stream. The framing layer permits empty payloads and preserves the priority byte. Type-specific validation is pending. Reject every nonzero flag, unknown type, invalid fragment range, zero lifetime and values above the draft limits.
 

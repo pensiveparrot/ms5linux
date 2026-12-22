@@ -348,7 +348,7 @@ pub unsafe fn run(system: &System, bs: &Services) -> ! {
     show(system, &target.label);
     show(
         system,
-        b"\r\nErase prepared disk. Back up first. GPT: 96 MiB EFI, 17 KiB root, 34 KiB apps.\r\n",
+        b"\r\nErase prepared disk. Back up first. GPT: 96 MiB EFI, 17 KiB root, 42.5 KiB apps.\r\n",
     );
     show(
         system,

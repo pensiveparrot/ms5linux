@@ -13,6 +13,23 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
+class Shutdown(unittest.TestCase):
+    def test_unlock_requires_confirmed_poweroff(self):
+        from unittest.mock import patch
+        from smoke import wait_poweroff
+        result = subprocess.CompletedProcess
+        with patch("smoke.vbox", side_effect=[
+            result([], 1, stderr="The object is not ready (session state: Unlocked)"),
+            result([], 0, stdout='VMState="running"'),
+            result([], 0, stdout='VMState="poweroff"'),
+        ]) as query:
+            wait_poweroff("guest")
+            self.assertEqual(query.call_count, 3)
+        with patch("smoke.vbox", side_effect=[result([], 1, stderr="The object is not ready")]):
+            with self.assertRaises(subprocess.CalledProcessError):
+                wait_poweroff("guest")
+
+
 class Reproduction(unittest.TestCase):
     def test_reference_must_match_every_section(self):
         from copy import deepcopy
@@ -395,10 +412,10 @@ class ProgramAudit(unittest.TestCase):
                     self.assertEqual(image[12:28], key)
                     self.assertEqual(image[8:12] + image[512:], user_image((OUT/f"{name}.exe").read_bytes()))
                     self.assertEqual(crc32(image), checksum)
-                    self.assertEqual(access, int(name in {"wc","grep"}))
+                    self.assertEqual(access, int(name in {"wc","grep","ms5p"}))
 
     def test_catalog_inputs(self):
-        self.assertEqual(list(PROGRAMS), ["calc", "wc", "grep", "vmem"])
+        self.assertEqual(list(PROGRAMS), ["calc", "wc", "grep", "vmem", "ms5p"])
         for name in PROGRAMS:
             self.assertEqual((OUT/f"{name}.bin").stat().st_size, 8196)
 
@@ -454,6 +471,27 @@ class Rescue(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             rescue(self.source, self.target)
         self.assertEqual(self.source.read_bytes(), before)
+
+    def test_four_program_catalog_upgrade(self):
+        from rescue import rescue
+        from vdi import read_sector
+        for size in (128, 65536):
+            with self.subTest(size=size):
+                old = Disk(size)
+                old.gpt(bytes(4*17*512))
+                old.put(1, bytes(512))
+                saved = snapshot_v2([(b"saved", b"before upgrade")])
+                old.put(ESP+LENGTH, saved*2)
+                old.write(self.source)
+                target = self.target.with_name(f"new-{size}.vdi")
+                before = self.source.read_bytes()
+                result = rescue(self.source, target)
+                self.assertTrue(result["previous_catalog"])
+                self.assertFalse(result["primary_gpt"])
+                self.assertEqual(before, self.source.read_bytes())
+                self.assertNotIn("previous_catalog", rescue(target))
+                self.assertEqual(read_sector(target, ESP+LENGTH+1), saved[512:1024])
+                self.assertEqual(read_sector(target, ESP+LENGTH+34+4*17)[12:16], b"ms5p")
 
     def test_single_survivor_and_exhausted_generation(self):
         from rescue import rescue

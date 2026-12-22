@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from smoke import OUT, boot, vbox, wait_poweroff
+from smoke import OUT, boot, inspect_ms5p, vbox, wait_poweroff
 import machine
 import vdi
 
@@ -26,6 +26,7 @@ def exercise(conn, log, phase, token, vm):
 
     prompt = b"ms5> "
     receive(prompt, b"MS5 LIVE root=ram")
+    inspect_ms5p(conn, receive, live=True)
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
         (b"cat session", b"error: absent"),

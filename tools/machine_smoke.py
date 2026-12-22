@@ -27,6 +27,8 @@ def exercise(conn, log, phase, token, vm):
 
     conn.settimeout(45)
     receive(b"ms5> ", b"MS5 user-shell abi=1 bounds=ok")
+    if phase in ("machine-write", "installed-write"):
+        smoke.inspect_ms5p(conn, receive)
     if phase == "machine-write":
         for command, expected in (
             (b"vm", b"Native VM execution unavailable"),

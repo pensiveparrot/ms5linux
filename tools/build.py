@@ -33,7 +33,7 @@ def snapshot_v2(files=()):
 
 
 # True grants a read-only snapshot of the file named by argument one.
-PROGRAMS = {"calc": False, "wc": True, "grep": True, "vmem": False}
+PROGRAMS = {"calc": False, "wc": True, "grep": True, "vmem": False, "ms5p": True}
 
 
 def identity(data):
@@ -312,7 +312,7 @@ def build(power_test=False):
     disk.fat(payload)
     path = dest/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__), ROOT/"tools/vdi.py", obj, efi, path]
+    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), ROOT/"protocol/ms5p/lib.rs", OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__).resolve(), ROOT/"tools/vdi.py", obj, efi, path]
     if not power_test:
         live = OUT/"live"
         live.mkdir(exist_ok=True)
