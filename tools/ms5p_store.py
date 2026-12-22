@@ -175,11 +175,15 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
 
-    def _tick(self):
+    def _now(self):
         owner = self.db.execute("SELECT * FROM owner").fetchone()
         now = self.clock()
         if owner["epoch"] != self.epoch or now < owner["tick"]:
             raise ValueError("uncertain clock continuity, reopen with a fresh epoch")
+        return now
+
+    def _tick(self):
+        now = self._now()
         self.db.execute("UPDATE owner SET tick=?", (now,))
         self.db.execute("DELETE FROM retired WHERE tick<=?", (now - REPLAY_WINDOW,))
         self.db.execute("""UPDATE messages SET state='expired'
@@ -379,7 +383,7 @@ class Store:
                        replace(frame, hops=frame.hops-1, lifetime=remaining))
 
     def _scheduled(self, destination, limit, now, available=MAX_FRAME):
-        """Yield the first due fragment per message in priority order under the write lock."""
+        """Yield the first due fragment per message in priority order within a store snapshot."""
         cursor = self.db.execute("SELECT priority FROM rotation WHERE destination=?", (destination,)).fetchone()
         last = cursor[0] if cursor else -1
         return self.db.execute("""SELECT m.*, f.data, f.attempts FROM messages m JOIN frames f

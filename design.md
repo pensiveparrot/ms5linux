@@ -94,6 +94,8 @@ The EFI installer uses one bit per embedded plan record to remember which nonzer
 
 The [host custody simulation](MS5P.md#delivery-status-snapshot) commits one latest confirmation per message in the transaction that updates relay or delivery state. Its composite foreign key follows the origin and message ID and cascades on deletion. Changing epochs clears notice timestamps so a report never subtracts ticks from different clocks. The simulator refreshes expiry before reporting. The separate read-only inspector uses one SQLite snapshot at the saved tick and counts fragments without loading their payloads.
 
+The [route preview](MS5P.md#preview-a-simulated-route) checks clock continuity inside a deferred read transaction. It shares the dispatcher's policy ranking and due-fragment selection. The scheduler excludes expired messages by deadline without rewriting rows. Only dispatch can consult a contact, reserve a fragment, rotate priorities and charge the route budget.
+
 ## Virtual Machine Manager
 
 ### Offline VM resource comparison

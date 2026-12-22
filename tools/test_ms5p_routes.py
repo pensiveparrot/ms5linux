@@ -3,12 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import sqlite3
 from threading import Barrier
 import unittest
 
 from ms5p import Frame
-from ms5p_routes import MAX_ROUTES, Policy, Route, dispatch
+from ms5p_routes import MAX_ROUTES, Policy, Route, dispatch, preview
 from ms5p_store import Message, SECOND, Store
 
 MID = bytes(range(16))
@@ -33,12 +34,69 @@ class Contacts(unittest.TestCase):
         return node
 
     def refused(self, reason, *routes, policy=Policy()):
+        report = preview(self.a, "D", routes, policy)
+        self.assertEqual(report["status"], reason)
+        self.assertIsNone(report["projected"])
         decision = dispatch(self.a, "D", routes, policy)
         self.assertEqual(decision.status, reason)
         self.assertIsNone(decision.packet)
         self.assertIsNone(decision.route)
         self.assertEqual(self.a.status("A", MID), "queued")
         self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
+
+    def test_preview_does_not_reserve_or_disclose_payload(self):
+        self.a.set_bandwidth(100)
+        self.a.set_route_budget(8)
+        self.now = SECOND
+        routes = (VIA, replace(DIRECT, cost=3), replace(DIRECT, path=("E",)),
+                  replace(DIRECT, expires_ns=self.now), replace(DIRECT, medium="phone"))
+        policy = Policy(max_cost=3, allow_relays=True)
+        before = (self.root/"A").read_bytes()
+        self.a.db.execute("PRAGMA query_only=ON")
+        report = preview(self.a, "D", routes, policy)
+        self.assertEqual(preview(self.a, "D", routes, policy), report)
+        self.a.db.execute("PRAGMA query_only=OFF")
+        self.assertEqual((self.root/"A").read_bytes(), before)
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual((report["advertised_paths"], report["permitted_paths"]), (3, 2))
+        self.assertCountEqual([r["status"] for r in report["routes"]],
+                              ["no_path", "permitted", "permitted", "dial_consent_required"])
+        self.assertEqual(report["remaining_budget"], 8)
+        self.assertEqual(report["projected"], dict(path=["D"], medium="local", origin="A",
+                         message_id=MID.hex(), index=0, frame_bytes=len(DATA.frame.encode()),
+                         cost=3, budget_after=5))
+        self.assertEqual(json.loads(json.dumps(report)), report)
+        actual = dispatch(self.a, "D", routes, policy)
+        self.assertEqual(actual.route.cost, report["projected"]["cost"])
+        self.assertEqual(actual.packet.frame.message_id.hex(), report["projected"]["message_id"])
+        self.assertEqual(self.a.route_budget()["remaining"], 5)
+        self.assertEqual(preview(self.a, "D", routes, policy)["status"], "no_due_frame")
+
+    def test_preview_rechecks_policy_and_clock(self):
+        paid = replace(DIRECT, cost=2)
+        policy = Policy(max_cost=2)
+        self.assertEqual(preview(self.a, "D", (paid,), policy)["status"], "ready")
+        short = replace(DIRECT, expires_ns=SECOND)
+        self.assertEqual(preview(self.a, "D", (short,))["status"], "ready")
+        self.now = SECOND
+        self.refused("no_path", short)
+        other = self.node("A")
+        other.set_route_budget(1)
+        self.refused("route_budget_exceeded", paid, policy=policy)
+        other.set_offline(True)
+        report = preview(self.a, "D", (DIRECT,))
+        self.assertEqual(report["status"], "offline")
+        self.assertEqual(report["permitted_paths"], 1)
+        self.assertIsNone(report["projected"])
+        other.set_offline(False)
+        self.now = 60*SECOND
+        self.assertEqual(preview(self.a, "D", (DIRECT,))["status"], "no_due_frame")
+        self.assertEqual(self.a.db.execute("SELECT state FROM messages").fetchone()[0], "queued")
+        self.assertEqual(other.status("A", MID), "expired")
+        self.now -= 1
+        with self.assertRaisesRegex(ValueError, "clock"):
+            preview(self.a, "D", (DIRECT,))
+        self.assertFalse(self.a.db.in_transaction)
 
     def test_unavailable_phone_and_isolated_cable(self):
         self.refused("no_path")
@@ -146,6 +204,7 @@ class Contacts(unittest.TestCase):
         other.next_outgoing("E")
         paid = replace(DIRECT, cost=2)
         policy = Policy(max_cost=2)
+        self.assertEqual(preview(self.a, "D", (paid,), policy)["status"], "bandwidth_limited")
         self.assertEqual(dispatch(self.a, "D", (paid,), policy).status, "bandwidth_limited")
         self.assertEqual(self.a.route_budget()["spent"], 0)
         self.now = SECOND
@@ -363,6 +422,7 @@ class Contacts(unittest.TestCase):
             self.a.accept(replace(DATA, frame=replace(DATA.frame, message_id=mid, priority=0,
                                                      index=i, count=2, payload=b"x", hops=hops)))
         # The higher-ranked message cannot travel three hops as a complete set.
+        self.assertEqual(preview(self.a, "D", (VIA,), RELAYS)["projected"]["message_id"], MID.hex())
         self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS).packet.frame.message_id, MID)
         self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS).status, "hop_limit")
         self.assertEqual(dispatch(self.a, "D", (small,), RELAYS).packet.frame.message_id, mid)

@@ -140,6 +140,28 @@ The database records fractional credit at each reservation or rate change. Refil
 
 `pending()` lists messages with at least one due frame that fits. `outgoing`, `next_outgoing` and `dispatch` share the same bucket. A smaller eligible fragment can proceed while a larger one waits. When only bandwidth blocks a due frame, `dispatch` reports `bandwidth_limited` and the lower-level calls return `None`. A failed reservation spends no credit and leaves retry and spending counters unchanged. A lost transfer after commit consumes credit.
 
+### Preview a simulated route
+
+Use `preview` from `tools/ms5p_routes.py` to check a local queue against a synthetic route snapshot. For a store with a queued message to D, the harness can supply a direct cable advertisement valid for five seconds.
+
+~~~python
+from ms5p_routes import Route, preview
+from ms5p_store import SECOND
+
+route = Route(("D",), store.clock() + 5*SECOND, medium="cable",
+              available=True, verified=True)
+report = preview(store, "D", (route,))
+print(report["status"], report["projected"])
+~~~
+
+The JSON-compatible report separates three questions.
+
+- **What is advertised?** `advertised_paths` counts available, unexpired candidates ending at the destination. Each matching entry in `routes` shows its path, medium, cost and policy result, including `no_path` for unavailable or expired entries.
+- **What is permitted?** `permitted_paths` counts candidates that pass trust, loop, consent and spending checks. This count remains visible when the local offline switch is on. A permitted path may still be unsuitable for a particular message.
+- **What could be sent now?** `status` is `ready` when the local scheduler finds an eligible fragment. Then `projected` includes its origin, ID, index, encoded byte count, route, cost and remaining budget after one reservation. Otherwise it is null and the status gives a reason such as `offline`, `no_due_frame` or `bandwidth_limited`.
+
+Preview reads one local database snapshot at `as_of_ns`. It checks the current clock without saving a tick, changing expiry state, rotating priorities or spending credit. It omits payloads and never queries the next hop. Advertisements cannot confirm current peer connectivity. A later dispatch rechecks all constraints and can choose another fragment after consulting a peer's partial inventory.
+
 ### Simulated route selection
 
 Run `python tools/test_ms5p_routes.py -v` for the [host route selector](tools/ms5p_routes.py). The harness supplies up to 64 candidate routes per decision. Each path lists the next peer through the destination and excludes the local node. The harness also supplies the first link type, availability, verification status, expiry on the local monotonic clock, and path metrics. The model performs no discovery, calls, billing or network I/O.
