@@ -3,7 +3,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 #[path = "vm_caps.rs"]
 mod caps;
-use super::{handles::SectorMode, serial};
+use super::{handles::{MediaSource, SectorMode}, serial};
 
 const EDIT_USAGE: &[u8] = b"vm media patch DISK LBA OFFSET FILE [confirm]\r\nvm media verify DISK LBA OFFSET FILE\r\nvm media zero DISK LBA [confirm]\r\n";
 const MAGIC: &[u8] = b"MS5VM001 ";
@@ -324,7 +324,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };
@@ -369,9 +369,13 @@ impl Root {
                     _ => print(USAGE),
                 };
             }
-            let Some(id) = words.next().and_then(|s| number(s, 1, u32::MAX)) else {
+            let first = words.next();
+            let attached = first == Some(&b"attached"[..]) && matches!(op, b"preview" | b"save" | b"update");
+            let token = if attached { words.next() } else { first };
+            let Some(id) = token.and_then(|s| number(s, 1, u32::MAX)) else {
                 return print(USAGE);
             };
+            let source = if attached { MediaSource::Attached(id) } else { MediaSource::Detached(id) };
             if matches!(op, b"patch" | b"verify" | b"zero") {
                 let Some(lba) = words.next().and_then(|s| number(s, 0, u32::MAX)) else {
                     return print(EDIT_USAGE);
@@ -440,7 +444,7 @@ impl Root {
                     (words.next(), words.next(), words.next()) else {
                     return print(USAGE);
                 };
-                if let Err(message) = self.update_media(id, name, confirm.is_some(), reviewed) {
+                if let Err(message) = self.update_media(source, name, confirm.is_some(), reviewed) {
                     print(message);
                 }
                 return;
@@ -448,7 +452,7 @@ impl Root {
             return match (op, words.next(), words.next()) {
                 (b"save" | b"preview", Some(name), mode @ (None | Some(b"compact")))
                     if words.next().is_none() => {
-                    if let Err(message) = self.save_media(id, name, mode.is_some(), op == b"preview") {
+                    if let Err(message) = self.save_media(source, name, mode.is_some(), op == b"preview") {
                         print(message);
                     }
                 }
@@ -726,7 +730,7 @@ impl Root {
             print(EDIT_USAGE);
             print(b"vm media archives [previous] | vm media remove NAME [confirm]\r\n");
             print(b"vm media compact NAME [confirm] | vm media preview DISK NAME [compact]\r\n");
-            print(b"vm media save DISK NAME [compact] | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\n");
+            print(b"vm media save DISK NAME [compact] | vm media restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\n");
             print(b"vm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\n");
             print(b"vm media [detach ID | attach ID DISK | discard DISK confirm]\r\n");
             print(b"vm sector ID [read|write LBA BYTE_OFFSET]\r\n");

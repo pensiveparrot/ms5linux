@@ -589,7 +589,7 @@ Use the number printed by `vm open`. Up to four handles can coexist. Opening a p
 
 To start with a [saved RAM disk](#save-and-restore-a-ram-disk), run `vm open Demo backup` with an 8 MiB archive named `backup`. Use `vm open Demo backup previous` to read the archive from the preceding filesystem snapshot. Both commands use the current plan. The plan must have a disk of exactly the archived capacity.
 
-Each open loads a private RAM copy directly into the handle. This works even when all four detached disk slots are occupied. Writes leave the saved archive unchanged. To keep changes, free a detached slot if necessary, run `vm media detach ID` before closing and [save the returned disk](#save-and-restore-a-ram-disk).
+Each open loads a private RAM copy directly into the handle. This works even when all four detached disk slots are occupied. Writes leave the saved archive unchanged. To keep changes, [save the attached disk](#save-and-restore-a-ram-disk) before closing.
 
 Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
 
@@ -664,7 +664,16 @@ Use `extended` only when the second disk is larger. Expect `Different sectors=0`
 
 ### Save and restore a RAM disk
 
-On a persistent boot, detach the disk and check its ID with `vm media`. Choose an unused archive name of up to 13 filename characters. For example, to save detached disk 1, run the following commands.
+Choose an unused archive name of up to 13 filename characters. To save the disk in stopped VM handle 1 without detaching it, run the following commands on a persistent boot.
+
+~~~text
+vm media preview attached 1 backup compact
+vm media save attached 1 backup compact
+~~~
+
+The disk stays attached and writable. Saving needs no detached slot. Stop any paused diagnostic first. To replace this archive after more edits, run `vm media update attached 1 backup` and review the printed confirmation.
+
+For a detached disk, check its ID with `vm media`. As an alternative to the example above, save detached disk 1 with these commands.
 
 ~~~text
 df
@@ -696,7 +705,7 @@ The shell validates the archive again and replaces it in one filesystem generati
 
 ### Update a saved RAM disk
 
-Use a detached disk of the same capacity as the saved archive. For disk 3 and archive `backup`, preview the change first.
+Use a disk of the same capacity as the saved archive. For detached disk 3 and archive `backup`, preview the change first.
 
 ~~~text
 vm media update 3 backup

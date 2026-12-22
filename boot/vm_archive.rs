@@ -1,6 +1,6 @@
 //! Save a bounded sparse RAM disk in one MS5FS002 snapshot.
 //! The shell owns the pipeline workspace exclusively during these commands.
-use super::{Scratch, Status, SECTOR};
+use super::{MediaSource, Scratch, Status, SECTOR};
 use crate::fs::{crc_update, decimal, print, store, unpack, valid_name, Review, Root, Snapshot, TEXT_BYTES};
 
 const MAGIC: &[u8; 8] = b"MS5RAM01";
@@ -359,8 +359,8 @@ impl Root {
     }
 
     // Only a fully validated archive can contribute reusable slots.
-    fn stage_media(&mut self, id: u32, name: &[u8], old: usize, compact: bool) -> Result<usize, &'static [u8]> {
-        let size = self.handles.detached(id)?.archive(self.pipeline, compact)?;
+    fn stage_media(&mut self, source: MediaSource, name: &[u8], old: usize, compact: bool) -> Result<usize, &'static [u8]> {
+        let size = self.handles.media_source(source)?.archive(self.pipeline, compact)?;
         let parts = size.saturating_add(TEXT_BYTES - 1) / TEXT_BYTES;
         for i in old..parts {
             if self.read(unpack(&part(name, i))).is_some() {
@@ -392,12 +392,12 @@ impl Root {
     }
 
     pub(in crate::fs) fn save_media(
-        &mut self, id: u32, name: &[u8], compact: bool, preview: bool,
+        &mut self, source: MediaSource, name: &[u8], compact: bool, preview: bool,
     ) -> Status {
         if !valid_name(name) || name.len() > 13 {
             return Err(BAD_NAME);
         }
-        let parts = self.stage_media(id, name, 0, compact)?;
+        let parts = self.stage_media(source, name, 0, compact)?;
         if preview {
             print(b"Archive file slots=");
             decimal(parts as u32);
@@ -413,23 +413,23 @@ impl Root {
     }
 
     pub(in crate::fs) fn update_media(
-        &mut self, id: u32, name: &[u8], confirm: bool, reviewed: Option<Review>,
+        &mut self, source: MediaSource, name: &[u8], confirm: bool, reviewed: Option<Review>,
     ) -> Status {
         if !valid_name(name) || name.len() > 13 {
             return Err(BAD_NAME);
         }
-        let request = Review::Archive(id, part(name, 0));
+        let request = Review::Archive(source, part(name, 0));
         if confirm && reviewed != Some(request) {
             return Err(b"error: preview this disk and archive first\r\n");
         }
         let (saved, old) = read_archive(self.current, self.pipeline, name)?;
-        let changed = saved.differences(self.handles.detached(id)?)?;
+        let changed = saved.differences(self.handles.media_source(source)?)?;
         if changed == 0 {
             print(b"Archive unchanged\r\n");
             return Ok(());
         }
         let compact = self.read(name).is_some_and(|file| file.starts_with(COMPACT));
-        let parts = self.stage_media(id, name, old, compact)?;
+        let parts = self.stage_media(source, name, old, compact)?;
         if confirm {
             self.publish_media(name, old, parts);
         } else {
@@ -440,11 +440,17 @@ impl Root {
             print(b" -> ");
             decimal(parts as u32);
             print(b"\r\nTo replace, type vm media update ");
-            decimal(id);
+            match source {
+                MediaSource::Attached(id) => {
+                    print(b"attached ");
+                    decimal(id);
+                }
+                MediaSource::Detached(id) => decimal(id),
+            }
             print(b" ");
             print(name);
             print(b" confirm\r\n");
-            self.review = Some(Review::Archive(id, part(name, 0)));
+            self.review = Some(Review::Archive(source, part(name, 0)));
         }
         Ok(())
     }

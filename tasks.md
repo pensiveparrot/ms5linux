@@ -160,6 +160,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Rename a stopped host profile in place. Verify stable IDs, disk references, firmware, pending boot priority, interrupted edits and cold boot under the new name.
 - [x] Clone stopped host profiles with independent fixed or dynamic disks. Preserve persistent boot settings, isolate firmware and one-time overrides, and test interrupted publication and cold restart.
 - [x] Store bounded firmware test variables per stopped profile on the host. Check namespace isolation, clone independence and interrupted updates.
+- [x] Preview, save and update archives from stopped handles without detaching. Bind confirmation to the source type and verify the edited disk after cold boot.
 - [x] Open a stopped guest plan directly with a matching current or previous RAM disk archive. Check isolation, full detached storage and compact disk recovery after cold boot.
 - [x] Report guest-visible VMX, SVM and NPT capabilities in the shell. Keep offline planning usable when nested virtualization is hidden.
 - [ ] Integrate the registry and creation wizard into the guest desktop, isolate firmware variables per VM and qualify host restart with a bootable installer ISO.

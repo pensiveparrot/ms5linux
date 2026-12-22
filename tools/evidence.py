@@ -175,10 +175,11 @@ def package():
     imported = files["build/vm-packed-reopen.log"]
     if not (0 < packed.find(b"error: RAM disk full (64 nonzero sectors)")
             < packed.find(b"Different bytes=24") < packed.find(b"RAM sector updated (volatile)")
-            < packed.find(b"Different bytes=0") < packed.find(b"packed MiB=8 nonzero=64 files=14")
+            < packed.find(b"Different bytes=0") < packed.find(b"vm media save attached 1 packed compact")
+            < packed.find(b"ms5> vm media update attached 1 packed confirm") < packed.find(b"packed MiB=8 nonzero=64 files=14")
             < packed.find(b"Expected zero extension MiB=8\r\nDifferent sectors=0")
             < packed.find(b"Volatile disk MiB=16 frame bytes=32768")
-            < packed.rfind(b"Different sectors=0") < packed.find(b"vm media save 5 grown compact")
+            < packed.rfind(b"Different sectors=0") < packed.find(b"vm media save 6 grown compact")
             < packed.find(b"MS5 halted")
             and 0 < imported.find(b"vm media restore roundtrip")
             < imported.find(b"vm media verify 2 0 8 Small") < imported.find(b"Different bytes=0")
@@ -194,7 +195,8 @@ def package():
             < imported.rfind(b"Different bytes=24")
             < imported.find(b"error: RAM disk capacity mismatch")
             < imported.find(b"vm open Small roundtrip") < imported.find(b"Stopped VM handle 2")
-            < imported.find(b"vm verify 2 8 Small") < imported.rfind(b"Verified bytes=24")
+            < imported.find(b"vm verify 2 8 Small") < imported.find(b"vm sector 2 read 1 0")
+            < imported.rfind(b"vm verify 2 8 Small") < imported.rfind(b"Verified bytes=24")
             < imported.find(b"MS5 halted")):
         raise ValueError("missing compact RAM archive round trip")
     maximum = files["build/vm-max.log"]
@@ -398,13 +400,17 @@ def package():
                         < log.find(b"Archives valid=0 invalid=0")
                         < log.find(b"vm media archives previous\r\n")
                         < log.find(b"cat snap.24\r\nuntouched\r\n"))
-                or log.count(b"error: preview this disk and archive first") != 4
+                or log.count(b"error: preview this disk and archive first") != 6
                 or not (0 < log.find(b"Changed sectors=8 file slots=24 -> 1\r\n")
                         < log.find(b"vm media restore snap previous\r\n")
                         < log.find(b"vm media compare 17 20\r\n")
                         < log.find(b"vm open Lab snap previous\r\n")
                         < log.find(b"vm sector 18 write 7 0")
                         < log.find(b"vm verify 19 0 session")
+                        < log.find(b"vm media save attached 19 saved compact")
+                        < log.find(b"vm media update 18 saved confirm")
+                        < log.find(b"ms5> vm media update attached 18 saved confirm")
+                        < log.find(b"vm media remove saved confirm")
                         < log.find(b"Changed sectors=8 file slots=1 -> 24\r\n")
                         < log.find(b"cat keepfile\r\nuntouched\r\n"))
                 or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"

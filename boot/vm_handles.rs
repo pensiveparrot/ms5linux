@@ -70,6 +70,12 @@ fn print_diff(number: u32, reason: &[u8]) {
     print(b"\r\n");
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum MediaSource {
+    Attached(u32),
+    Detached(u32),
+}
+
 pub(super) enum SectorMode {
     Verify,
     Preview,
@@ -522,6 +528,19 @@ impl Table {
             return Err(PAUSED);
         }
         Ok(machine)
+    }
+
+    fn media_source(&mut self, source: MediaSource) -> Result<&Scratch, &'static [u8]> {
+        match source {
+            MediaSource::Detached(id) => self.detached(id),
+            MediaSource::Attached(id) => {
+                let machine = self.stopped(id)?;
+                if machine.planned_sectors == 0 {
+                    return Err(DISKLESS);
+                }
+                machine.disk.as_ref().ok_or(DETACHED)
+            }
+        }
     }
 
     fn detached(&self, id: u32) -> Result<&Scratch, &'static [u8]> {

@@ -314,7 +314,7 @@ pub unsafe fn recover(
 #[derive(PartialEq)]
 enum Review {
     File(usize),
-    Archive(u32, [u8; 16]),
+    Archive(handles::MediaSource, [u8; 16]),
     RemoveArchive([u8; 16]),
     CompactArchive([u8; 16]),
     SectorEdit(u32, u32, usize, [u8; 16]),
