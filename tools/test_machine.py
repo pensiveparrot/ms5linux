@@ -83,14 +83,56 @@ class Profiles(unittest.TestCase):
     def call(self, *args):
         return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
 
-    def guest(self, record):
+    def guest(self, record, *extra):
         from build import ESP, LENGTH, snapshot_v2
         from rescue import layout
         disk = layout(128)
-        disk.put(ESP + LENGTH, snapshot_v2([(b"Lab", record)]) * 2)
+        disk.put(ESP + LENGTH, snapshot_v2([(b"Lab", record), *extra]) * 2)
         path = self.base/"guest.vdi"
         disk.write(path)
         return path
+
+    def test_guest_plans(self):
+        source = self.guest(b"MS5VM001 2 1024 install 65536",
+                            (b"Archive", b"MS5VM001 1 512 fixed 2"),
+                            (b"Thin", b"MS5VM001 1 512 dynamic 8"),
+                            (b"notes", b"private text"), (b"Bad", b"MS5VM001 1 512 fixed 0"))
+        before = source.read_bytes()
+        result = self.call("guest-plans", source)
+        self.assertEqual([p["name"] for p in result["plans"]], ["Archive", "Lab", "Thin"])
+        self.assertEqual(result["rejected"], ["Bad"])
+        self.assertNotIn("notes", json.dumps(result))
+        self.assertEqual(result["totals"], dict(capacity_bytes=65546*vdi.BLOCK,
+                         initial_bytes=9*vdi.BLOCK, maximum_bytes=65552*vdi.BLOCK, initial_shortfall_bytes=0))
+        for plan in result["plans"]:
+            self.assertEqual(plan["issues"], [])
+            preview = self.call("import-profile", source, plan["name"])
+            self.assertEqual(preview["machine"]["disk"]["file_bytes"], plan["initial_bytes"])
+            self.assertEqual(preview["source"]["generation"], result["generation"])
+        self.assertFalse((self.root/"machines.json").exists())
+        self.assertEqual(source.read_bytes(), before)
+        with vdi.locked(source), self.assertRaises(OSError):
+            self.call("guest-plans", source)
+
+    def test_guest_plans_host_limits(self):
+        self.call("create", "lab", "--disk", self.disk)
+        source = self.guest(b"MS5VM001 5 512 fixed 3", (b"Big", b"MS5VM001 1 9000 dynamic 4"),
+                            (b"Setup", b"MS5VM001 2 1024 install 65536"),
+                            (b"setup", b"MS5VM001 2 1024 install 65536"))
+        before = (self.root/"machines.json").read_bytes()
+        with patch("machine.disk_usage") as usage, patch("machine.optical", side_effect=OSError) as iso:
+            usage.return_value.free = 3*vdi.BLOCK
+            result = self.call("guest-plans", source)
+            iso.assert_called_once()
+        issues = {p["name"]: p["issues"] for p in result["plans"]}
+        self.assertEqual(issues["Lab"], ["machine name already registered",
+                          "choose between 1 and 4 vCPUs", "free at least 5 MiB for this disk"])
+        self.assertEqual(issues["Big"], ["choose between 512 and 8192 MiB of guest RAM"])
+        self.assertEqual(issues["Setup"], ["rebuild the installer before importing"])
+        self.assertEqual(issues["setup"], issues["Setup"])
+        self.assertEqual(result["name_conflicts"], [["Setup", "setup"]])
+        self.assertEqual(result["totals"]["initial_shortfall_bytes"], 10*vdi.BLOCK)
+        self.assertEqual((self.root/"machines.json").read_bytes(), before)
 
     def test_guest_blank_disks(self):
         for mode in ("fixed", "dynamic"):
@@ -151,6 +193,7 @@ class Profiles(unittest.TestCase):
         vdi.write_sector(source, ESP + LENGTH, bytes(newer[:512]))
         with self.assertRaisesRegex(ValueError, "absent"):
             self.call(*args)
+        self.assertEqual(self.call("guest-plans", source)["plans"], [])
 
     def test_guest_rejects_invalid_records_and_unavailable_resources(self):
         for data in ("02 512 fixed 4", "1 512 install 4", "2 512 fixed 262145",

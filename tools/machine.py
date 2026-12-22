@@ -40,7 +40,10 @@ def limits(available=False):
 
 
 def resources(cpu, ram, *, available=False):
-    cores, memory = limits(available)
+    check_resources(cpu, ram, *limits(available))
+
+
+def check_resources(cpu, ram, cores, memory):
     if not 1 <= cpu <= cores:
         raise ValueError(f"choose between 1 and {cores} vCPUs")
     if memory < 512:
@@ -378,15 +381,7 @@ def preset_disk(args, item, stack, inventory):
     return allocated, builder, source_report
 
 
-def guest_profile(args, stack):
-    """Read a bounded MS5VM001 record. Only numeric settings and a mode cross hosts."""
-    stream = stack.enter_context(vdi.locked(args.source))
-    report, _, files = inspect_snapshots(stream, vdi.parse(stream))
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,16}", args.name) or args.name in (".", ".."):
-        raise ValueError("invalid guest profile name")
-    raw = files.get(args.name.encode("ascii"))
-    if raw is None:
-        raise ValueError("guest profile absent from newest valid snapshot")
+def decode_plan(raw):
     match = re.fullmatch(rb"MS5VM001 ([1-9][0-9]{0,2}) ([1-9][0-9]{0,6}) "
                          rb"(dynamic|fixed|install) ([1-9][0-9]{0,5})", raw)
     if not match:
@@ -395,6 +390,65 @@ def guest_profile(args, stack):
     if (cpu > 256 or not 512 <= ram <= 1048576 or size > vdi.MAX_BLOCKS
             or mode == b"install" and size != 65536):
         raise ValueError("invalid guest VM settings")
+    return cpu, ram, mode, size
+
+
+def guest_plans(root, machines, report, files):
+    """Estimate each import independently, using a single host resource sample."""
+    cores, memory = limits()
+    free = disk_usage(root).free
+    plans, rejected, names = [], [], {}
+    registered = {key for m in machines.values() for key in (m["name"].casefold(), m["id"])}
+    installer_errors = None
+    for filename, raw in sorted(files.items()):
+        if not raw.startswith(b"MS5VM001 "):
+            continue
+        name = filename.decode("ascii")
+        try:
+            cpu, ram, mode, size = decode_plan(raw)
+        except ValueError:
+            rejected.append(name)
+            continue
+        names.setdefault(name.casefold(), []).append(name)
+        issues = []
+        if name.casefold() in registered:
+            issues.append("machine name already registered")
+        try:
+            check_resources(cpu, ram, cores, memory)
+        except ValueError as error:
+            issues.append(str(error))
+        if mode == b"install" and installer_errors is None:
+            installer_errors = []
+            try:
+                verified_plan(optical(OUT/"ms5linux-installer-x86_64.iso")["sha256"])
+            except (OSError, ValueError, KeyError, TypeError):
+                installer_errors.append("rebuild the installer before importing")
+        if mode == b"install":
+            issues.extend(installer_errors)
+        allocated = size if mode == b"fixed" else int(mode == b"install")
+        initial = vdi.DATA + allocated*vdi.BLOCK
+        if initial > free:
+            issues.append(f"free at least {initial // vdi.BLOCK} MiB for this disk")
+        plans.append(dict(name=name, cpus=cpu, ram_mib=ram, mode=mode.decode("ascii"),
+                          capacity_bytes=size*vdi.BLOCK, initial_bytes=initial,
+                          maximum_bytes=vdi.DATA + size*vdi.BLOCK, issues=issues))
+    totals = {key: sum(plan[key] for plan in plans)
+              for key in ("capacity_bytes", "initial_bytes", "maximum_bytes")}
+    totals["initial_shortfall_bytes"] = max(0, totals["initial_bytes"] - free)
+    return dict(source_uuid=report["source_uuid"], generation=report["selected"],
+                host=dict(cpus=cores, guest_ram_mib=max(0, memory), free_bytes=free),
+                name_conflicts=[group for group in names.values() if len(group) > 1],
+                plans=plans, rejected=rejected, totals=totals)
+
+
+def guest_profile(args, report, files):
+    """Read a bounded MS5VM001 record. Only numeric settings and a mode cross hosts."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,16}", args.name) or args.name in (".", ".."):
+        raise ValueError("invalid guest profile name")
+    raw = files.get(args.name.encode("ascii"))
+    if raw is None:
+        raise ValueError("guest profile absent from newest valid snapshot")
+    cpu, ram, mode, size = decode_plan(raw)
     # Use normal creation defaults and validation. Never interpret guest text
     # as CLI flags, media paths, registry keys or device configuration.
     create = parser().parse_args(["create", "--", args.name])
@@ -431,9 +485,13 @@ def run(args):
         if action == "recover-disk":
             return managed.recover(doc, args.uuid, args.confirm)
         incoming = None
-        if action == "import-profile":
+        if action in ("guest-plans", "import-profile"):
+            stream = stack.enter_context(vdi.locked(args.source))
+            report, _, files = inspect_snapshots(stream, vdi.parse(stream))
+            if action == "guest-plans":
+                return guest_plans(root, machines, report, files)
             confirmation = args.confirm
-            args, incoming = guest_profile(args, stack)
+            args, incoming = guest_profile(args, report, files)
         creating = args.action == "create"
         if creating:
             name = args.name.strip()
@@ -555,6 +613,8 @@ def parser():
     change = variables.add_mutually_exclusive_group()
     change.add_argument("--set", dest="value", help="store hexadecimal test bytes")
     change.add_argument("--delete", action="store_true", help="forget this variable")
+    plans = actions.add_parser("guest-plans", help="list saved guest plans and check host resources")
+    plans.add_argument("source", type=Path, help="standalone ms5linux VDI")
     incoming = actions.add_parser("import-profile", help="review a plan from a stopped ms5linux guest")
     incoming.add_argument("source", type=Path, help="standalone ms5linux VDI")
     incoming.add_argument("name", help="guest profile filename")

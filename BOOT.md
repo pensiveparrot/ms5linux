@@ -281,7 +281,17 @@ These estimates assume one new VDI per plan. They exclude ISO files, registry da
 
 Names use 1 to 16 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. After the name supply 1 to 256 virtual CPUs, 512 to 1048576 MiB RAM, a mode and 1 to 262144 MiB disk capacity. Use decimal integers without leading zeros and single spaces. Modes `fixed` and `dynamic` request a new blank boot disk. Mode `install` requires 65536 MiB and uses the installation preset below. Host limits still apply.
 
-Once the guest is powered off and the disk released, run the first command on the host. Review the source generation, settings and media. To proceed, replace TOKEN in the second command with the returned confirmation value.
+Once the guest is powered off and the disk released, discover its plans on the host.
+
+```text
+python tools/machine.py guest-plans build/working.vdi
+```
+
+The manager reads the newest valid snapshot once. It lists valid plans by filename and reports malformed records starting with `MS5VM001 ` under `rejected`. Other files stay out of the report. Each plan's `issues` covers registered names, configured CPU and RAM limits, free storage for that disk and installer availability where required. The RAM limit uses total host memory less the host and video reserves. Launch checks use available memory separately.
+
+Compare `totals` with `vm space` after converting bytes to MiB. Totals include every valid plan, even blocked ones. For multiple imports, check `initial_shortfall_bytes` for the extra free space needed for all initial images and `name_conflicts` for guest names that differ only in case. The host can register only one name from each group. Estimates exclude filesystem overhead. Discovery reserves no resources and creates no profiles or disks.
+
+Select a plan by name and run the first command below. Review the source generation, settings and media. To proceed, replace TOKEN in the second command with the returned confirmation value.
 
 ```text
 python tools/machine.py import-profile build/working.vdi Lab

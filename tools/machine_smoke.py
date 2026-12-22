@@ -223,10 +223,21 @@ def run():
         print("PASS independent fixed and dynamic guest disks, detach and unregister")
 
         from install_smoke import exercise as install, verify_disk
-        request = ("import-profile", fixed["path"], "Lab")
+        catalog = manager("guest-plans", fixed["path"])
+        plan, = catalog["plans"]
+        if (catalog["source_uuid"] != fixed["uuid"] or catalog["rejected"] or plan["issues"]
+                or plan["name"] != "Lab" or plan["mode"] != "install"
+                or catalog["totals"] != dict(capacity_bytes=65536*vdi.BLOCK,
+                                             initial_bytes=3*vdi.BLOCK, maximum_bytes=65538*vdi.BLOCK,
+                                             initial_shortfall_bytes=0)):
+            raise RuntimeError("host catalog disagrees with persistent guest plans")
+        request = ("import-profile", fixed["path"], plan["name"])
         review = manager(*request)
-        if review["saved"] or manager("list") or len(manager("disks")) != 2:
+        if (review["saved"] or manager("list") or len(manager("disks")) != 2
+                or review["source"]["generation"] != catalog["generation"]
+                or review["machine"]["disk"]["file_bytes"] != plan["initial_bytes"]):
             raise RuntimeError("import review changed the registry")
+        print("PASS guest plan discovery and import preview")
         imported = manager(*request, "--confirm", review["confirmation"])
         profile = manager("check", imported["id"])["machine"]
         if (profile != imported or profile["boot_order"] != ["iso", "disk"]
