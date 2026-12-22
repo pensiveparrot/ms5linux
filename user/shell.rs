@@ -5,6 +5,8 @@
 use core::arch::asm;
 
 mod abi;
+#[path = "../boot/memory.rs"]
+mod memory;
 use abi::{call, print};
 
 #[panic_handler]
@@ -204,8 +206,13 @@ pub extern "win64" fn shell() -> ! {
         call(4, 0, 0);
     }
     print(b"MS5 timer=advancing\r\n");
+    // Seven completed commands and one draft, local to this shell's stack.
+    let mut history = [[0u8; 112]; 8];
+    let mut lengths = [0usize; 8];
+    let mut head = 0usize;
     loop {
         print(b"ms5> ");
+        let mut cursor = head;
         let mut line = [0u8; 112];
         let mut n = 0;
         let mut overflow = false;
@@ -214,6 +221,37 @@ pub extern "win64" fn shell() -> ! {
             let c = call(0, 0, 0);
             match c {
                 13 | 10 => break,
+                16 | 14 if !overflow && !invalid => {
+                    let next = if c == 16 {
+                        let older = cursor.wrapping_sub(1) & 7;
+                        if older == head || lengths[older] == 0 {
+                            continue;
+                        }
+                        if cursor == head {
+                            history[head] = line;
+                            lengths[head] = n;
+                        }
+                        older
+                    } else if cursor != head {
+                        cursor.wrapping_add(1) & 7
+                    } else {
+                        continue;
+                    };
+                    while n > 0 {
+                        let start = call(21, line.as_ptr() as usize, n);
+                        if start >= n {
+                            break;
+                        }
+                        n = start;
+                        print(b"\x08 \x08");
+                    }
+                    cursor = next;
+                    line = history[next];
+                    n = lengths[next];
+                    if n != 0 {
+                        print(line.get(..n).unwrap_or_default());
+                    }
+                }
                 8 | 127 if n > 0 => {
                     let start = call(21, line.as_ptr() as usize, n);
                     if start < n {
@@ -248,9 +286,15 @@ pub extern "win64" fn shell() -> ! {
             print(b"error: line too long\r\n");
             continue;
         }
+        if n != 0 {
+            history[head] = line;
+            lengths[head] = n;
+            head = head.wrapping_add(1) & 7;
+        }
         match line.get(..n).unwrap_or_default() {
             b"" => {}
             b"help" => {
+                print(b"History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n");
                 print(b"clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n");
                 print(b"find TEXT preview|replace NAME /old/new/\r\n");
                 print(b"changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n");

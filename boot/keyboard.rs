@@ -132,9 +132,12 @@ pub fn receive() -> Option<char> {
             }
             if EXT {
                 EXT = false;
-                if scan == 0x1c {
-                    if compose.is_none() {
-                        return Some(13 as char);
+                if compose.is_none() {
+                    match scan {
+                        0x1c => return Some('\r'),
+                        0x48 => return Some('\x10'), // Up, like serial Ctrl-P
+                        0x50 => return Some('\x0e'), // Down, like serial Ctrl-N
+                        _ => {}
                     }
                 }
                 continue;

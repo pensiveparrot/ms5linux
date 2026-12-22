@@ -82,6 +82,34 @@ def inspect_ms5p(conn, receive, *, live=False):
         receive(b"ms5> ", expected)
 
 
+def history_checks(conn, receive, vm):
+    def submit(line, expected):
+        conn.sendall(line + b"\r")
+        receive(b"ms5> ", expected + b"\r\n")
+
+    # Fill and wrap the seven slots. An eighth Up stays at the oldest entry.
+    for i in range(1, 10):
+        submit(f"calc {i} + 10".encode(), str(i + 10).encode())
+    submit(b"\x10"*8, b"calc 3 + 10\r\n13")
+    submit(b"\x10\x08\x08" + b"20", b"\r\n23")
+    submit(b"calc 6 * 9\x10\x0e", b"calc 6 * 9\r\n54")
+    submit(b"find caf\xc3\xa9\x10\x0e", b"find caf\xc3\xa9\r\nno match")
+    submit(b"\x10\x08e", b"\x08 \x08e\r\nno match")
+    submit(b"calc 7 * 8", b"56")
+    submit(b"x"*113, b"error: line too long")
+    submit(b"\xff", b"error: invalid UTF-8")
+    submit(b"\x10", b"calc 7 * 8\r\n56")
+    # PS/2 extended make/break codes must recall without executing.
+    vbox("controlvm", vm, "keyboardputscancode", "e0", "48", "e0", "c8")
+    receive(b"calc 7 * 8", b"calc 7 * 8")
+    submit(b"\x089", b"\r\n63")
+    conn.sendall(b"calc 5 * 5")
+    receive(b"calc 5 * 5", b"calc 5 * 5")
+    vbox("controlvm", vm, "keyboardputscancode", "e0", "48", "e0", "c8",
+         "e0", "50", "e0", "d0", "1c", "9c")
+    receive(b"ms5> ", b"calc 5 * 5\r\n25\r\n")
+
+
 def exercise(conn, log, phase, token, vm):
     deadline = time.monotonic() + 60
 
@@ -261,6 +289,7 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"run vmem\r")
     receive(b"ms5> ", report)
     if phase == "write":
+        history_checks(conn, receive, vm)
         for pair in (b"vmem tls A | vmem tls B", b"vmem tls B | vmem tls A"):
             conn.sendall(b"pair " + pair + b"\r")
             reply = receive(b"ms5> ", b"tls A: offset 8 preserved\r\n")
@@ -376,6 +405,7 @@ def exercise(conn, log, phase, token, vm):
             (b"write marker " + token, b"flushed"),
             (b"run vmem tls B", b"tls B: offset 4088 preserved"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
+            (b"\x10calc 9 * 9", b"calc 9 * 9\r\n81\r\n"),
             marker,
             (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok"),
             (b"run vmem tls A", b"tls A: offset 8 preserved"),

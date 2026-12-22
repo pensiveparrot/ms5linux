@@ -59,6 +59,8 @@ def exercise(conn, log, phase, token, vm):
         (b"wc session", b"1 words, 32 bytes"),
         (b"grep session " + token, b"\r\n" + token + b"\r\n"),
         (b"calc 6 * 7", b"\r\n42\r\n"),
+        (b"\x10\x088", b"\r\n48\r\n"),
+        (b"\x10\x10", b"calc 6 * 7\r\n42\r\n"),
         (b"irqs", b"sata=00000000"),
     ]:
         conn.sendall(line+b"\r")
@@ -75,7 +77,7 @@ def exercise(conn, log, phase, token, vm):
         (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),
         (b"run vmem", b"16 released"),
         (b"probe-restart", b"MS5 shell restart fault=6"),
-        (b"cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
+        (b"\x10cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"vm space", b"Valid saved plans=30 (host free space unknown)\r\n"
          b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244"),
         (b"cat session", b"\r\n" + token + b"\r\n"),

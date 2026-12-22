@@ -150,6 +150,7 @@ def package():
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
                 or b"cat draft\r\naaaaaaa\r\n" not in log
+                or b"calc 6 * 7\x08 \x088\r\n48\r\n" not in log
                 or b"cat draft\r\ntext\r\n" not in log
                 or log.count(b"cat session\r\n" + match[1] + b"\r\n") != 2
                 or b"error: invalid VM profile" not in log or b"error: full" not in log
@@ -259,6 +260,11 @@ def package():
             raise ValueError(f"missing recovery refusal: {phase}")
 
     edits = files["build/write.log"]
+    if (b"calc 3 + 10\r\n13\r\n" not in edits
+            or b"calc 7 * 8\x08 \x089\r\n63\r\n" not in edits
+            or b"calc 5 * 5\r\n25\r\n" not in edits
+            or b"ms5> calc 9 * 9\r\n81\r\n" not in edits):
+        raise ValueError("missing keyboard or serial command history evidence")
     restart = files["build/restart.log"]
     if (b"clear pwd ls df du [NAME] stat NAME" not in edits
             or b"changes previous [NAME] restore NAME DEST" not in edits

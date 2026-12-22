@@ -144,6 +144,14 @@ The verifier locks the VDI for read-only inspection and checks its layout agains
 
 A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
+## Recall shell commands
+
+At the `ms5>` prompt, use Up for older commands and Down for newer ones. On a serial terminal send Ctrl-P and Ctrl-N. The shell does not decode ANSI arrow sequences from COM1.
+
+Try `calc 6 * 7`, press Enter, then Up. Backspace over the 7, type 8 and press Enter. The result is 48. The original command is still available two steps back. If you started typing before pressing Up, return to the newest position with Down to retrieve your draft. Navigating away from an edited recall discards those unsent changes.
+
+The shared keyboard and serial session retains seven nonempty submitted lines, including commands that returned errors. Invalid UTF-8 and overlong lines are excluded. Commands can contain file text, so avoid typing secrets. Clearing the screen leaves history available. Restarting the shell or rebooting starts an empty history. History does not consume filesystem slots.
+
 ## Inspect guest storage
 
 Run `df` to see whether the current root is on disk or in RAM, its snapshot generation and its occupied and free file slots. Each of the 32 slots holds up to 240 UTF-8 bytes. The three byte counts describe the current text payload, space for appending to existing files and capacity in unused slots. A full table can still have room for appends. These counts exclude metadata, the previous snapshot and the rest of the VDI.
