@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from build import OUT, ROOT
 from extend import extend
+from install_smoke import STAGES as INSTALL_STAGES
 from power_test import STAGES
 from smoke import MODES
 
@@ -38,8 +39,10 @@ def evidence_files():
     yield OUT/"installer/plan.bin"
     yield OUT/"install-media.log"
     for phase in ("install", "install-clean", "install-wrong-id", "install-cancel", "install-occupied", "install-ambiguous",
-                  "install-cut", "installed-write", "installed-restart"):
+                  "install-lost", "installed-write", "installed-restart", "published-write", "published-restart"):
         yield OUT/f"{phase}.log"
+    for stage in INSTALL_STAGES:
+        yield OUT/f"install-cut-{stage}.log"
     yield OUT/"install.png"
     yield OUT/"install-cancel.png"
     yield OUT/"install-clean.png"
@@ -100,17 +103,26 @@ def package():
                             ("install-clean", b"MS5 installation verified"),
                             ("install-occupied", b"STOP conflicting target"),
                             ("install-ambiguous", b"STOP no unique prepared"),
-                            ("install-cut", b"CUT installer data flushed"),
+                            ("install-lost", b"TEST installer lost ESP sector"),
+                            ("install-lost", b"STOP write or verification failed"),
                             ("install", b"MS5 installation verified")):
         if expected not in files[f"build/{phase}.log"]:
             raise ValueError(f"incomplete installer evidence: {phase}")
-    disk_id = re.search(rb"Target 64 GiB ID ([0-9a-f]{16})", files["build/install.log"])
-    if not disk_id or any(b"ERASE " + disk_id[1] not in files[f"build/{phase}.log"]
-                          for phase in ("install-cut", "install")):
-        raise ValueError("missing or mismatched installer target")
-    saved = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/installed-write.log"])
-    if not saved or b"cat profile\r\n" + saved[1] + b"\r\n" not in files["build/installed-restart.log"]:
-        raise ValueError("installed disk did not retain its marker")
+    cuts = []
+    for stage in INSTALL_STAGES:
+        phase = f"install-cut-{stage}"
+        if f"CUT installer {stage} flushed".encode() not in files[f"build/{phase}.log"]:
+            raise ValueError(f"missing interruption: {phase}")
+        cuts.append(phase)
+    for phases in (cuts, ("install-lost", "install")):
+        disk_id = None
+        for phase in phases:
+            log = files[f"build/{phase}.log"]
+            match = re.search(rb"Target 64 GiB ID ([0-9a-f]{16})", log)
+            if (not match or b"ERASE " + match[1] not in log
+                    or disk_id is not None and match[1] != disk_id):
+                raise ValueError(f"missing or mismatched installer target: {phase}")
+            disk_id = match[1]
 
     marker = re.search(rb"write marker ([0-9a-f]{32})\r\nflushed", files["build/write.log"])
     if not marker:
@@ -121,9 +133,10 @@ def package():
     if b"cat marker\r\nerror: absent" not in files["build/control.log"]:
         raise ValueError("missing untouched control")
 
-    profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files["build/machine-write.log"])
-    if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files["build/machine-restart.log"]:
-        raise ValueError("missing or mismatched machine profile marker")
+    for prefix in ("machine", "installed", "published"):
+        profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files[f"build/{prefix}-write.log"])
+        if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files[f"build/{prefix}-restart.log"]:
+            raise ValueError(f"missing or mismatched profile marker: {prefix}")
 
     with TemporaryDirectory(dir=OUT) as directory:
         extension = Path(directory)/"ms5linux-echo.vdi"

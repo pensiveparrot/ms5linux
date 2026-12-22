@@ -25,7 +25,7 @@ def exercise(conn, log, phase, token, vm):
 
     conn.settimeout(45)
     receive(b"ms5> ", b"MS5 user-shell abi=1 bounds=ok")
-    if phase in ("machine-write", "installed-write"):
+    if phase in ("machine-write", "installed-write", "published-write"):
         conn.sendall(b"write profile " + token + b"\r")
         receive(b"ms5> ", b"flushed\r\n")
     conn.sendall(b"cat profile\r")

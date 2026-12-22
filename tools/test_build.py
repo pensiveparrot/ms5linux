@@ -14,6 +14,18 @@ from build import OUT, PROGRAMS, audit, toolchain, user_image
 
 
 class Installer(unittest.TestCase):
+    def test_each_write_and_flush_failure(self):
+        rustc, linker = toolchain()
+        with TemporaryDirectory(dir=OUT) as directory:
+            obj = Path(directory)/"check.obj"
+            exe = Path(directory)/"check.exe"
+            subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                            "-O", "--cfg", "installer", "--cfg", "install_check",
+                            OUT.parent/"boot/main.rs", "-o", obj], check=True)
+            subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
+                            "/nodefaultlib", f"/out:{exe}", obj], check=True)
+            subprocess.run([exe], check=True, timeout=30)
+
     def test_target_creation_is_exclusive(self):
         from prepare_target import prepare
         from vdi import read_sector, inspect_disk
@@ -34,7 +46,8 @@ class Installer(unittest.TestCase):
         payload = (OUT/"installer/boot.efi").read_bytes()
         plan = (OUT/"installer/plan.bin").read_bytes()
         self.assertIn(plan, payload)
-        self.assertNotIn(b"CUT installer data flushed", payload)
+        self.assertNotIn(b"CUT installer", payload)
+        self.assertNotIn(b"TEST installer", payload)
         self.assertEqual(iso(payload, installer=True), (OUT/"ms5linux-installer-x86_64.iso").read_bytes())
         self.assertEqual(len(plan) % 520, 0)
         sectors = dict(unpack_from("<Q512s", plan, i) for i in range(0, len(plan), 520))

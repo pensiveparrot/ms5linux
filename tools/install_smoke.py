@@ -13,6 +13,8 @@ from smoke import OUT, boot, vbox
 from machine_smoke import exercise as installed
 import vdi
 
+STAGES = ("data", "backup", "primary", "mbr")
+
 
 def exercise(conn, log, phase, label, vm):
     conn.settimeout(25)
@@ -51,9 +53,13 @@ def exercise(conn, log, phase, label, vm):
             vbox("controlvm", vm, "keyboardputscancode", "1c", "9c")
         else:
             conn.sendall(b"ERASE " + label + b"\r")
-        if phase == "install-cut":
-            receive(b"CUT installer data flushed")
+        if phase.startswith("install-cut-"):
+            receive(b"CUT installer " + phase.removeprefix("install-cut-").encode() + b" flushed")
             vbox("controlvm", vm, "poweroff")
+            return
+        if phase == "install-lost":
+            # This STOP is expected only after the diagnostic deleted the ESP sector.
+            receive(b"STOP write or verification failed")
             return
         receive(b"then boot SATA port zero.")
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
@@ -63,11 +69,13 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def verify_disk(path):
+def verify_disk(path, overrides=None):
     # Unmapped blocks are zero by VDI definition. Compare every mapped byte,
     # including padding and any block allocated outside the intended layout.
     expected = {}
     for lba, data in iter_unpack("<Q512s", (OUT/"installer/plan.bin").read_bytes()):
+        if overrides:
+            data = overrides.get(lba, data)
         block, offset = divmod(lba*512, vdi.BLOCK)
         if block not in expected:
             expected[block] = bytearray(vdi.BLOCK)
@@ -92,10 +100,12 @@ def run(export=None):
         before = digest(disk)
         second = Path(directory)/"second.vdi"
         prepare(second)
-        _, _, payload = compile_efi(*toolchain(), Path(directory),
-                                    ["--cfg", "installer", "--cfg", "install_cut"])
-        diagnostic = Path(directory)/"cut.iso"
-        diagnostic.write_bytes(iso(payload, installer=True))
+        def diagnostic(name, flag):
+            _, _, payload = compile_efi(*toolchain(), Path(directory),
+                                        ["--cfg", "installer", "--cfg", flag])
+            medium = Path(directory)/(name+".iso")
+            medium.write_bytes(iso(payload, installer=True))
+            return medium
 
         def setup(phase, target, other, medium=optical, expected_id=label):
             try:
@@ -104,6 +114,8 @@ def run(export=None):
                 vbox("closemedium", "dvd", medium, check=False)
                 for path in (target, other):
                     vbox("closemedium", "disk", path, check=False)
+            if other == control and digest(control) != original:
+                raise RuntimeError(f"control disk changed during {phase}")
 
         setup("install-cancel", disk, control)
         setup("install-wrong-id", disk, control)
@@ -121,21 +133,36 @@ def run(export=None):
         clean = Path(directory)/"clean.vdi"
         setup("install-clean", clean, control, expected_id=prepare(clean).encode())
         verify_disk(clean)
-        setup("install-cut", disk, control, diagnostic)
-        if (not vdi.read_sector(disk, 0).startswith(b"MS5NEW01"+label)
-                or vdi.read_sector(disk, 1) != bytes(512)
-                or vdi.read_sector(disk, 2048)[3:11] != b"MS5LINUX"):
-            raise RuntimeError("unexpected state before GPT publication")
-        setup("install", disk, control)
-        verify_disk(disk)
-        if digest(control) != original:
-            raise RuntimeError("control disk changed")
-        try:
-            token = uuid4().hex.encode()
-            boot(disk, "installed-write", token, installed)
-            boot(disk, "installed-restart", token, installed)
-        finally:
-            vbox("closemedium", "disk", disk, check=False)
+        marker = vdi.read_sector(disk, 0)
+        # Reconnect the same disk at successive publication checkpoints.
+        # After the final flush it must already be a complete installation.
+        for stage in STAGES:
+            medium = diagnostic(stage, f'install_cut="{stage}"')
+            setup("install-cut-"+stage, disk, control, medium)
+            pending = {}
+            if stage != "mbr":
+                pending[0] = marker
+            if stage in ("data", "backup"):
+                pending[1] = bytes(512)
+            if stage == "data":
+                pending[(64 << 21)-1] = bytes(512)
+            verify_disk(disk, pending)
+        # Start fresh for the lost-write test. Refuse publication, then
+        # repair the missing sector with the ordinary installer.
+        lost = Path(directory)/"lost.vdi"
+        lost_id = prepare(lost).encode()
+        marker = vdi.read_sector(lost, 0)
+        setup("install-lost", lost, control, diagnostic("lost", "install_lost_write"), lost_id)
+        verify_disk(lost, {0: marker, 2048: bytes(512)})
+        setup("install", lost, control, expected_id=lost_id)
+        verify_disk(lost)
+        for target, prefix in ((disk, "published"), (lost, "installed")):
+            try:
+                token = uuid4().hex.encode()
+                boot(target, prefix+"-write", token, installed)
+                boot(target, prefix+"-restart", token, installed)
+            finally:
+                vbox("closemedium", "disk", target, check=False)
         (OUT/"install-media.log").write_text(
             f"Installer SHA256 {digest(optical)}\nUnchanged control VDI SHA256 {original}\n",
             encoding="ascii")

@@ -50,7 +50,9 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Interrupt after the payload flush, resume with the original marker and verify every allocated block against the plan. Compare a marked second disk before and after.
 - [ ] Add general disk identification and selection, partition planning, account setup and a recovery entry. Qualify unmarked blank disks, occupied and encrypted volumes, swapped devices and ambiguous hardware.
 - [ ] Implement store verification, profile changes, generation rollback and interrupted-install recovery.
-- [ ] Test each write boundary and compare the unrelated control disk before and after installation.
+- [x] Inject host block I/O errors at every planned write and flush. Reread the payload and both GPT headers before consuming the preparation marker.
+- [x] Cut VirtualBox power at all four installer flushes, detect a simulated missing EFI sector and verify recovery with an unchanged control VDI.
+- [ ] Cut VM power between individual sector writes, test torn sectors and cache loss, and compare the unrelated control disk after each interruption.
 
 ## M3 · Desktop and disk images — OS-03, VM-01, VM-02
 

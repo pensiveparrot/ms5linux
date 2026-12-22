@@ -2,6 +2,10 @@
 use crate::{Services, System};
 use core::ptr::{addr_of_mut, null_mut};
 
+#[cfg(install_check)]
+#[path = "../tools/check_install.rs"]
+mod check;
+
 const BLOCK_IO: [u32; 4] = [0x964e5b21, 0x11d26459, 0xa000398e, 0x3b7269c9];
 const SECTORS: u64 = 64 * 1024 * 2048;
 const PLAN: &[u8] = include_bytes!("../build/installer/plan.bin");
@@ -42,6 +46,7 @@ struct Target {
     io: *mut BlockIo,
     media: u32,
     label: [u8; 16],
+    checksum: [u8; 4],
 }
 
 impl Target {
@@ -65,19 +70,48 @@ impl Target {
         Some(())
     }
 
+    // Verify persisted contents before consuming the preparation marker.
+    unsafe fn verify_payload(&self) -> Option<()> {
+        for record in PLAN.chunks_exact(520) {
+            let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+            if lba != 0 && self.read(lba)? != record.get(8..)? {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     // Each pass accepts only empty sectors or exact data from this build.
     unsafe fn apply(&self, write: bool) -> Option<()> {
         for record in PLAN.chunks_exact(520) {
             let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
             let expected = record.get(8..)?;
-            if write && lba == SECTORS - 1 {
+            // The last three records publish backup GPT, primary GPT and MBR.
+            if write && (lba == SECTORS - 1 || lba <= 1) {
                 if ((*self.io).flush)(self.io) != 0 {
                     return None;
                 }
-                #[cfg(install_cut)]
-                {
+                #[cfg(install_cut = "data")]
+                if lba == SECTORS - 1 {
                     crate::serial::print(b"CUT installer data flushed\r\n");
                     crate::halt()
+                }
+                #[cfg(install_cut = "backup")]
+                if lba == 1 {
+                    crate::serial::print(b"CUT installer backup flushed\r\n");
+                    crate::halt()
+                }
+                if lba == 0 {
+                    if cfg!(install_cut = "primary") {
+                        crate::serial::print(b"CUT installer primary flushed\r\n");
+                        crate::halt()
+                    }
+                    #[cfg(install_lost_write)]
+                    {
+                        crate::serial::print(b"TEST installer lost ESP sector\r\n");
+                        self.write(2048, &[0; 512])?;
+                    }
+                    self.verify_payload()?;
                 }
             }
             let current = self.read(lba)?;
@@ -88,13 +122,14 @@ impl Target {
                 if current.iter().any(|&b| b != 0) {
                     return None;
                 }
-            } else if current.get(8..24)? != self.label || !current.starts_with(b"MS5NEW01") {
+            } else if !current.starts_with(b"MS5NEW01")
+                || current[8..24] != self.label
+                || current[24..28] != self.checksum
+                || current[28..].iter().any(|&b| b != 0)
+            {
                 return None;
             }
             if write {
-                if lba == 0 && ((*self.io).flush)(self.io) != 0 {
-                    return None;
-                }
                 self.write(lba, expected)?;
                 if self.read(lba)? != expected {
                     return None;
@@ -103,6 +138,11 @@ impl Target {
         }
         if write && ((*self.io).flush)(self.io) != 0 {
             return None;
+        }
+        #[cfg(install_cut = "mbr")]
+        if write {
+            crate::serial::print(b"CUT installer mbr flushed\r\n");
+            crate::halt()
         }
         Some(())
     }
@@ -138,6 +178,7 @@ unsafe fn discover(bs: &Services, checksum: &[u8; 4]) -> Option<Target> {
             io,
             media: m.id,
             label: [0; 16],
+            checksum: *checksum,
         };
         let sector = target.read(0)?;
         if !sector.starts_with(b"MS5NEW01") {

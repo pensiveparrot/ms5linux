@@ -328,6 +328,8 @@ def build(power_test=False):
         plan = installer/"plan.bin"
         plan.write_bytes(installation_plan(payload, program))
         install_obj, install_efi, setup = compile_efi(rustc, linker, installer, ["--cfg", "installer"])
+        if b"CUT installer" in setup or b"TEST installer" in setup:
+            raise ValueError("diagnostic installer in normal build")
         setup_iso = OUT/"ms5linux-installer-x86_64.iso"
         setup_iso.write_bytes(iso(setup, installer=True))
         files.extend([plan, install_obj, install_efi, setup_iso])
