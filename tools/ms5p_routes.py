@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ms5p import decode
-from ms5p_store import Message, Store, handle, remote_slots
+from ms5p_store import REPLAY_WINDOW, Message, Store, handle, remote_slots
 
 MAX_ROUTES = 64
 
@@ -94,9 +94,11 @@ class Decision:
 
 @dataclass
 class _Inventory:
-    partials: dict
+    partials: dict[tuple[str, bytes], int]
     relay_limit: int | None
-    retained: set
+    retained: dict[tuple[str, bytes], tuple[str, int, int]]
+    expired: set[tuple[str, bytes]]
+    retired: set[tuple[str, bytes]]
     full_origins: set
     remote_slots: int
     delays: dict[str, int]
@@ -109,9 +111,15 @@ class _Inventory:
             return 0
         return self.delays.get(key[0], self.new_origin_delay)
 
-    def quota_refusal(self, key):
-        # Continuations and lost-notice probes use their original slot.
+    def refusal(self, key, destination, row):
+        # Reclaimable storage does not imply the peer can reuse this ID.
+        if key in self.retired:
+            return "peer_retired"
+        if key in self.expired:
+            return "peer_expired"
         if key in self.retained:
+            if self.retained[key] != (destination, row["parts"], row["priority"]):
+                return "fragment_conflict"
             return None
         if not self.remote_slots:
             return "peer_quota_full"
@@ -130,25 +138,31 @@ def _contact_snapshot(contact, destination, *, read_only=False):
         # A read-only preview must project the same expiry as _tick without
         # deleting rows. All destinations compete for the node's slots.
         counts = Counter()
-        retained = set()
-        for origin, mid, dest in db.execute("""SELECT origin, mid, destination FROM messages
-                WHERE state!='expired' AND (state NOT IN ('partial','queued','relayed') OR expires>?)""", (now,)):
+        retained = {}
+        expired = set()
+        retired = {(origin, mid) for origin, mid in db.execute(
+            "SELECT origin, mid FROM retired WHERE tick>?", (now - REPLAY_WINDOW,))}
+        rows = db.execute("SELECT origin, mid, destination, parts, priority, state, expires FROM messages")
+        for origin, mid, dest, count, priority, state, expires in rows:
+            key = origin, mid
+            if state == "expired" or (state in ("partial", "queued", "relayed") and expires <= now):
+                expired.add(key)
+                continue
             counts[origin] += 1
-            if dest == destination:
-                retained.add((origin, mid))
+            retained[key] = dest, count, priority
         capacity, per_origin = db.execute("SELECT capacity,per_origin FROM owner").fetchone()
         slots = remote_slots(capacity, sum(counts.values()), counts[contact.node])
         full = {origin for origin, count in counts.items() if count >= per_origin}
-        rows = db.execute("""SELECT origin, mid, parts, priority, idx
+        rows = db.execute("""SELECT origin, mid, idx
             FROM messages JOIN frames USING(origin, mid)
             WHERE destination=? AND state='partial' AND expires>?""", (destination, now))
         partials = {}
-        for origin, mid, count, priority, index in rows:
+        for origin, mid, index in rows:
             key = origin, mid
-            present = partials[key][2] if key in partials else 0
-            partials[key] = count, priority, present | (1 << index)
+            partials[key] = partials.get(key, 0) | (1 << index)
         limit = contact._relay_limit() if contact.node != destination else None
-        return _Inventory(partials, limit, retained, full, slots, *contact._admission_delays(now))
+        return _Inventory(partials, limit, retained, expired, retired, full, slots,
+                          *contact._admission_delays(now))
 
 
 def _missing_due(db, row, present, now, available):
@@ -202,23 +216,17 @@ def _select(store, destination, eligible, policy, now, peer):
         if origin != store.node and row["largest"] > relay_limit:
             reason = "relay_payload_limit"
             continue
-        partial = None
+        present = 0
         if peer is not None:
             if peer.relay_limit is not None and row["largest"] > peer.relay_limit:
                 reason = "peer_relay_payload_limit"
                 continue
             key = origin, row["mid"]
-            refusal = peer.quota_refusal(key)
+            refusal = peer.refusal(key, destination, row)
             if refusal:
                 reason = refusal
                 continue
-            partial = peer.partials.get(key)
-        present = 0
-        if partial is not None:
-            count, priority, present = partial
-            if (count, priority) != (row["parts"], row["priority"]):
-                reason = "fragment_conflict"
-                continue
+            present = peer.partials.get(key, 0)
         if present or len(row["data"]) > available:
             row, blocked = _missing_due(db, row, present, now, available)
             if row is None:
@@ -296,8 +304,8 @@ def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(
                              index=frame.index, frame_bytes=len(row["data"]),
                              cost=route.cost, budget_after=report["remaining_budget"]-route.cost)
             if contact is not None:
-                partial = peer.partials.get((row["origin"], row["mid"]))
-                projected["peer_partial_parts"] = partial[2].bit_count() if partial else 0
+                present = peer.partials.get((row["origin"], row["mid"]), 0)
+                projected["peer_partial_parts"] = present.bit_count()
                 projected["total_parts"] = frame.count
             report["projected"] = projected
         return report

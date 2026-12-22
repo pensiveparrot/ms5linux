@@ -239,6 +239,10 @@ Only routes starting at B participate. The sender checks permission and funds be
 
 With an explicit contact, preview and dispatch also check the peer's [shared custody quotas](#shared-custody-quotas). A new message can be blocked by `peer_quota_full` when no remote slot is available, or `peer_origin_quota_full` when this origin has reached its limit across destinations. The selector skips blocked messages and looks for another eligible fragment. Skipping a message consumes no retry attempt, route budget or bandwidth.
 
+An expired record makes space for a different ID. A retry of the same origin and ID returns `peer_expired` while that record remains. After deletion or reclamation, an entry in the peer's [replay history](#replay-after-deletion) returns `peer_retired` until eviction or the end of its retention window. Both checks use the peer's clock. Another peer can still accept the message.
+
+For an active ID, a different destination, fragment count or priority returns `fragment_conflict`, including when the peer already has the complete object. The selector skips these blocked messages without spending an attempt, bandwidth or route credit. It can choose other work. The report omits blocked IDs and does not establish delivery or compare payloads. The receiver still validates arriving fragments.
+
 A matching partial message already occupies a slot. A completed message can still return a lost notice when the peer is full. Preview treats expired slots as reclaimable without modifying the peer. The snapshot reserves no storage. A competing admission or policy change can still cause refusal after dispatch. Without an explicit contact, routing has no peer quota information.
 
 With `contact=`, preview and dispatch also check [per-origin admission rates](#per-origin-admission-rates) before reserving a transfer. A missing fragment needs a token even when the peer already has part of the message. A probe for a completed message can recover a lost notice without another token. The selector tries other eligible origins first.

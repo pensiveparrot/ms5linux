@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ms5p import Frame
 from ms5p_routes import MAX_ROUTES, Policy, Route, dispatch, preview
-from ms5p_store import FRAGMENT_INTERVAL, Message, SECOND, Store
+from ms5p_store import FRAGMENT_INTERVAL, REPLAY_WINDOW, Message, SECOND, Store
 
 MID = bytes(range(16))
 DATA = Message("A", "D", Frame(4, MID, 3, 1, 0, 1, 60, b"\xba\x0d\xf0\x0d"))
@@ -551,10 +551,86 @@ class Contacts(unittest.TestCase):
         self.now = SECOND-1
         self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["projected"]["index"], 1)
         self.now = SECOND
-        projected = preview(self.a, "D", (DIRECT,), contact=d)["projected"]
-        self.assertEqual((projected["index"], projected["peer_partial_parts"]), (0, 0))
+        report = preview(self.a, "D", (DIRECT,), contact=d)
+        self.assertEqual(report["status"], "peer_expired")
+        self.assertIsNone(report["projected"])
         self.assertEqual(d.db.execute("SELECT state FROM messages").fetchone()[0], "partial")
-        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).packet.frame.index, 0)
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "peer_expired")
+        self.assertEqual(d.status("A", MID), "expired")
+        # Reclaiming the expired slot moves its ID into the replay history.
+        d.accept(replace(DATA, origin="E"))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "peer_retired")
+        self.assertEqual(self.a.db.execute("SELECT sum(attempts) FROM frames").fetchone()[0], 0)
+
+    def test_peer_retired_after_lost_receipt_preserves_credit_and_falls_back(self):
+        d = self.node("D")
+        paid = replace(DIRECT, cost=3)
+        policy = Policy(max_cost=3)
+        self.a.set_bandwidth(100)
+        first = dispatch(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(d.accept(first.packet).kind, "receipt")
+        self.assertTrue(d.forget("A", MID))
+        d.close()
+        d = self.node("D")
+        self.now = 2*SECOND
+        before = self.a.bandwidth()
+        d.db.execute("PRAGMA query_only=ON")
+        report = preview(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(report["status"], "peer_retired")
+        self.assertIsNone(report["projected"])
+        self.assertNotIn(MID.hex(), json.dumps(report))
+        d.db.execute("PRAGMA query_only=OFF")
+        self.assertEqual(dispatch(self.a, "D", (paid,), policy, contact=d).status, "peer_retired")
+        self.assertEqual(self.a.route_budget()["spent"], 3)
+        self.assertEqual(self.a.bandwidth(), before)
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 1)
+        self.assertEqual(self.a.status("A", MID), "queued")
+        self.assertEqual(d.inbox(), [])
+        self.a.enqueue("D", MID[::-1], b"next", priority=2)
+        packet = dispatch(self.a, "D", (paid,), policy, contact=d).packet
+        self.assertEqual(packet.frame.message_id, MID[::-1])
+        self.assertEqual(d.accept(packet).kind, "receipt")
+        self.assertEqual(self.a.route_budget()["spent"], 6)
+
+    def test_peer_retired_window_uses_peer_clock_and_read_only_preview(self):
+        tick = 0
+        d = Store(self.root/"D", "D", "boot1", clock=lambda: tick)
+        self.addCleanup(d.close)
+        d.accept(DATA)
+        d.forget("A", MID)
+        tick = REPLAY_WINDOW - 1
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "peer_retired")
+        tick += 1
+        self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["status"], "ready")
+        self.assertEqual(d.db.execute("SELECT count(*) FROM retired").fetchone()[0], 1)
+        decision = dispatch(self.a, "D", (DIRECT,), contact=d)
+        self.assertEqual(d.accept(decision.packet).kind, "receipt")
+        self.assertEqual(len(d.inbox()), 1)
+
+    def test_peer_retired_is_local_to_contact_and_origin(self):
+        b = self.node("B", relay=True)
+        b.accept(replace(DATA, destination="B"))
+        b.forget("A", MID)
+        self.assertEqual(preview(self.a, "D", (VIA,), RELAYS, contact=b)["status"], "peer_retired")
+        d = self.node("D")
+        self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["status"], "ready")
+        sender = self.node("A", relay=True)
+        sender.accept(replace(DATA, origin="E"))
+        decision = dispatch(sender, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(decision.packet.origin, "E")
+        self.assertEqual(b.accept(decision.packet).kind, "custody")
+
+    def test_peer_complete_metadata_conflicts_do_not_charge(self):
+        b = self.node("B", relay=True)
+        b.accept(replace(DATA, destination="E"))
+        d = self.node("D")
+        d.accept(replace(DATA, frame=replace(DATA.frame, priority=2)))
+        for contact, route in ((b, VIA), (d, DIRECT)):
+            self.assertEqual(preview(self.a, "D", (route,), RELAYS, contact=contact)["status"],
+                             "fragment_conflict")
+            self.assertEqual(dispatch(self.a, "D", (route,), RELAYS, contact=contact).status,
+                             "fragment_conflict")
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
 
     def test_preview_contact_requires_consent(self):
         b = self.node("B", relay=True)
