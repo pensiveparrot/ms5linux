@@ -49,6 +49,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Implement full Unicode grapheme segmentation, wider script coverage and live display mode switching.
 - [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
+- [x] Browse local files with F6, preview text and open the selected file for editing. Check empty volumes, sorted pages, wraparound, edits and snapshot order in `tools/live_smoke.py`.
 - [x] Create and edit single-line files up to 240 bytes. Reject duplicate names and leave no file on cancellation. Exercise Unicode insertion, unchanged saves, cancellation, literal commands and overflow in `tools/live_smoke.py`.
 - [x] Browse commands with F5 and arrows at an empty prompt. Test serial navigation and cancellation plus PS/2 Escape in `tools/live_smoke.py`.
 - [x] Show live shortcuts at startup and support `menu` on persistent boots. Exercise all ten shortcuts in `tools/live_smoke.py` and the calculator on a VDI in `tools/smoke.py`.

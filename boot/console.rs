@@ -195,7 +195,7 @@ impl Screen {
         self.label(
             24,
             foot.saturating_add(12),
-            b"menu  Shortcuts    help  Commands",
+            b"F6  Files    menu  Shortcuts    help  Commands",
             MUTED,
         );
         self.label(

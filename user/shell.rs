@@ -249,18 +249,47 @@ fn shortcut(typed: &[u8]) -> &[u8] {
     }
 }
 
+fn browse(document: &mut [u8; 256]) -> Option<(usize, usize)> {
+    let ptr = document.as_mut_ptr() as usize;
+    let mut index = 0usize;
+    loop {
+        let count = call(28, ptr, index);
+        if !(1..=32).contains(&count) {
+            return None;
+        }
+        let last = count.saturating_sub(1);
+        loop {
+            index = match call(0, 0, 0) {
+                1 => 0,
+                5 => last,
+                16 => if index == 0 { last } else { index.saturating_sub(1) },
+                14 => if index == last { 0 } else { index.saturating_add(1) },
+                2 => index.saturating_sub(5),
+                6 => index.saturating_add(5).min(last),
+                10 | 13 => {
+                    let size = call(24, ptr, 0);
+                    return (size <= 240).then_some((size, 25));
+                }
+                7 | 12 | 27 | 256..=258 => return None,
+                _ => continue,
+            };
+            break;
+        }
+    }
+}
+
 fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
-        "  Enter a number or type a command.\r\n",
-        "  F5  Browse with arrows, Esc cancels.\r\n\r\n",
+        "  Type a number or command.\r\n",
+        "  F5  Commands   F6  Files\r\n\r\n",
         "  1  Programs       2  Calculator demo\r\n",
         "  3  List files     4  Storage usage\r\n",
         "  5  VM features    6  RAM disks\r\n",
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
-        "  menu  Show shortcuts    help  Commands\r\n",
-        "  new NAME   edit NAME    shutdown  Exit\r\n\r\n",
+        "  menu  Shortcuts   help  Commands\r\n",
+        "  new NAME   edit NAME   shutdown\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
     }
@@ -328,7 +357,7 @@ pub extern "win64" fn shell() -> ! {
         let limit = if editing { 240 } else { 112 };
         let (mut n, save) = pending.take().unwrap_or((0, 0));
         if editing {
-            print(b"Enter saves, Esc or Ctrl-G cancels (240 bytes)\r\nedit> ");
+            print(b"Enter save, Esc/Ctrl-G cancel (240 B)\r\nedit> ");
             line.copy_from_slice(&document[16..]);
             forward(&line, 0, n);
         } else {
@@ -403,6 +432,12 @@ pub extern "win64" fn shell() -> ! {
             }
             let old = core::mem::take(&mut active);
             match c {
+                12 if !editing && n == 0 && !invalid && !overflow && !unsupported => {
+                    line[..5].copy_from_slice(b"files");
+                    n = 5;
+                    print(b"files");
+                    break;
+                }
                 259 => continue,
                 512..=639 => {
                     let Some((fixed, next)) = korean::step(old, (c - 512) as u8) else {
@@ -571,6 +606,7 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
+            b"files" => pending = browse(&mut document),
             [b'e', b'd', b'i', b't', b' ', name @ ..]
             | [b'n', b'e', b'w', b' ', name @ ..] if name.len() <= 16 => {
                 document[..16].fill(0);
@@ -585,9 +621,9 @@ pub extern "win64" fn shell() -> ! {
             }
             b"help" => {
                 for chunk in concat!(
-                    "menu or F5/Ctrl-G, arrows, Enter\r\n",
-                    "Left/Right Home/End Delete Ctrl-U clear\r\n",
-                    "Tab completes. History Up/Down or Ctrl-P/N\r\n",
+                    "menu F5/Ctrl-G   files F6/Ctrl-L\r\n",
+                    "Arrows Home End Del Ctrl-U clear\r\n",
+                    "Tab complete. Up/Down history\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",
                     "ls, previous, cat or sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head or tail [-n COUNT]\r\n",
@@ -598,7 +634,7 @@ pub extern "win64" fn shell() -> ! {
                     "paste -s [-d CHAR]  > NAME save  >> NAME append\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
-                    "display [normal|large|contrast|color|save|load]  Resizing clears screen.\r\n",
+                    "display [normal|large|contrast|color|save|load]\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }
             }

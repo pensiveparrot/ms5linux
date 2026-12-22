@@ -250,6 +250,7 @@ pub fn receive() -> Option<Key> {
                         }
                     }
                 }
+                0x40 => return Some(Key::Text('\x0c')), // F6, like serial Ctrl-L
                 0x3f => return Some(Key::Text('\x07')), // F5, like serial Ctrl-G
                 0x01 => return Some(Key::Text('\x1b')), // Esc outside composition
                 _ => {

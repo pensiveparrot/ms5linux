@@ -37,6 +37,8 @@ def exercise(conn, log, phase, token, vm):
     receive(prompt, b"usage: vm caps")
     conn.sendall(b"df\r")
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
+    conn.sendall(b"files\r")
+    receive(prompt, b"No files yet. Use new NAME to create one.")
     conn.sendall(b"previous\r")
     receive(prompt, b"error: no previous snapshot")
     # Browse up through the first row, cross columns and wrap down to calc.
@@ -151,6 +153,18 @@ def exercise(conn, log, phase, token, vm):
         (b"replace draft /aa/aaa/", b"saved in RAM only"),
         (b"cat draft", b"\r\naaaaaaa\r\n"),
         (b"rm draft", b"saved in RAM only"),
+        # Create in reverse order. Browsing must sort without changing disk order.
+        *[(b"write " + name + b" item-" + name, b"saved in RAM only")
+          for name in (b"fox", b"elm", b"dog", b"cat", b"bee", b"ant")],
+        (b"fil\t\r\x07", b"LOCAL FILES     1 / 6\r\n\r\n> ant"),
+        (b"\x0c\x1b[A\x07", b"LOCAL FILES     6 / 6\r\n\r\n> fox"),
+        (b"files\r\x1b[C\x1b[D\x07", b"Preview\r\n  item-ant"),
+        (b"files\r\x1b[F\x1b[B\x1b[B\r!", b"saved in RAM only"),
+        (b"cat bee", b"\r\nitem-bee!\r\n"),
+        (b"previous bee", b"\r\nitem-bee\r\n"),
+        (b"ls | paste -s", b"fox elm dog cat bee ant"),
+        *[(b"rm " + name, b"saved in RAM only")
+          for name in (b"fox", b"elm", b"dog", b"cat", b"bee", b"ant")],
         (b"edit memoir", b"error: absent"),
         (b"new memoir\rdraft\x07", b"canceled"),
         (b"cat memoir", b"error: absent"),
@@ -166,6 +180,7 @@ def exercise(conn, log, phase, token, vm):
         (b"edit memoir\r\x15", b"error: expected nonempty text"),
         (b"cat memoir", b"\r\nshutdown\r\n"),
         (b"edit memoir\r\x15" + full_note, b"saved in RAM only"),
+        (b"files\r\x07", b"Preview\r\n  " + b"x" * 68 + b"...\r\n"),
         (b"edit memoir\ry", b"error: line too long"),
         (b"cat memoir", b"\r\n" + full_note + b"\r\n"),
         (b"edit memoir\r\x08ok", b"saved in RAM only"),

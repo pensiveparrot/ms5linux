@@ -364,7 +364,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help menu files clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -743,6 +743,66 @@ impl Root {
         }
         let target = slot.or_else(|| files.iter().position(|file| file.name[0] == 0));
         self.commit(target, name, record);
+    }
+
+    // Sort references only. Browsing must never reorder the snapshot on disk.
+    pub fn browse(&mut self, record: &mut [u8; 256], selected: usize) -> usize {
+        self.review = None;
+        let mut entries = [None; 32];
+        let mut count = 0usize;
+        for file in self.current.files.iter().filter(|f| f.name[0] != 0) {
+            let mut next = file;
+            for slot in &mut entries {
+                match slot {
+                    None => {
+                        *slot = Some(next);
+                        count = count.saturating_add(1);
+                        break;
+                    }
+                    Some(old) if next.name < old.name => core::mem::swap(old, &mut next),
+                    _ => {}
+                }
+            }
+        }
+        if count == 0 {
+            print(b"No files yet. Use new NAME to create one.\r\n");
+            return 0;
+        }
+        let Some(Some(file)) = entries.get(selected) else {
+            return usize::MAX;
+        };
+        store(record, &file.name);
+        crate::serial::clear();
+        print(b"  LOCAL FILES     ");
+        decimal(selected.saturating_add(1) as u32);
+        print(b" / ");
+        decimal(count as u32);
+        print(b"\r\n\r\n");
+        let first = selected / 5 * 5;
+        for item in entries.iter().skip(first).take(5) {
+            let Some(row) = item else { break };
+            print(if core::ptr::eq(*row, *file) { b"> " } else { b"  " });
+            let name = unpack(&row.name);
+            print(name);
+            for _ in name.len()..19 {
+                print(b" ");
+            }
+            decimal(unpack(&row.text).len() as u32);
+            print(b" bytes\r\n");
+        }
+        print(b"\r\n  Preview\r\n  ");
+        let text = unpack(&file.text);
+        // Stay inside the large-text console and never split a UTF-8 scalar.
+        let mut end = text.len().min(68);
+        while text.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+            end = end.saturating_sub(1);
+        }
+        print(text.get(..end).unwrap_or_default());
+        if end < text.len() {
+            print(b"...");
+        }
+        print(b"\r\n\r\n  Up/Down  Move    Left/Right  Page\r\n  Enter    Edit    Esc         Close\r\n");
+        count
     }
 
     // A padded 16-byte filename followed by one shell line of literal text.

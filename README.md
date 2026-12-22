@@ -44,6 +44,8 @@ Guest disk saves now verify all 16 data sectors and the snapshot header before r
 
 **[Extract text](BOOT.md#extract-characters-and-fields).** Use `cut note -c 1-5` for the first five Unicode code points or `cut note -f 2 -d ,` for the second comma-separated field.
 
+**Browse local files.** Press F6 at an empty prompt or type `files`. Use Up and Down to preview files, Left and Right to move five entries, and Enter to edit. Esc closes the browser. Live files disappear on shutdown.
+
 **Edit a note.** Run `new note`, type your text and press Enter. Reopen it with `edit note`. Use the arrow keys to move, Enter to save and Esc to cancel. Check the result with `cat note` and the prior version with `previous note`. The editor accepts one nonempty line up to 240 UTF-8 bytes. Canceling a new note leaves no file.
 
 **[Guest text editing](BOOT.md#find-and-replace-text-in-the-shell).** Search filenames and contents with `find TEXT`. Check a literal edit with `preview NAME /old/new/` and save it with `replace NAME /old/new/`.

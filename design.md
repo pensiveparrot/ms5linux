@@ -22,6 +22,12 @@ Shell call 23 returns 1 for the live image and 0 for persistent boots. Only live
 
 The keyboard translates F5 to the same event as serial Ctrl-G. At an empty prompt the shell holds a selection in the five-row, two-column menu. Arrows wrap within a row or column. A digit selects its corresponding entry. Each preview uses the same command mapping as direct numeric input and fits on one large-text line. Enter submits the digit through the ordinary history and dispatch path. Cancel removes the preview without submitting a line. F2 composition retains priority over the picker.
 
+### Local file browser
+
+The shell handles navigation. Shell call 28 takes a zero-based selection and a writable 256-byte editor record. The kernel sorts references to at most 32 occupied file slots by name, displays five entries at a time and returns the file count. The first 16 bytes of the record identify the selection. The kernel clears the remaining bytes. Empty directories return zero. Opening the selection through call 24 rechecks the name before editing.
+
+The preview shows up to 68 UTF-8 bytes, ending on a scalar boundary. Browsing invalidates pending filesystem confirmations and preserves the snapshot, file order and previous versions.
+
 ### Single-line file editor
 
 Shell calls 24 and 25 open and save an existing file. Calls 26 and 27 start and save a new file. Both paths use a 256-byte record entirely within the private stack page. Creation checks for a free slot and an unused name at both steps. It commits only on save. The first 16 bytes hold the zero-padded name. The remaining 240 bytes hold UTF-8 text. Open returns its byte count. Save takes the new count, validates the text and uses the ordinary snapshot commit only for changed contents. Both operations invalidate pending filesystem previews.

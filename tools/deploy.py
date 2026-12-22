@@ -110,8 +110,10 @@ Full commands work too.
     shutdown
 
 After new note, type the next line at edit> and press Enter to create
-the file. After cat note, use edit note to reopen it. Change the text
-with arrows, Backspace and Delete.
+the file. After cat note, press F6 or type files to browse local files.
+Up and Down select a file. Left and Right move five entries. Home and
+End jump to the first and last file. Enter opens the selection for
+editing. Esc closes the browser. Use arrows, Backspace and Delete to edit.
 Press Enter to save or Esc to cancel. The editor accepts 1 to 240 bytes
 of text on one line. Use cat note to check your changes.
 
