@@ -76,6 +76,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Persist out-of-order DATA fragments in the host custody simulation. Resume absent indices after restart, schedule retries per fragment, and commit one inbox entry before returning a receipt. Test migration and the 256 KiB limit.
 - [x] Select simulated MS5P routes with direct preference, expiring advertisements, link limits, revocation, cost and dial consent. Test three hops, a partition, a lost receipt and unavailable phone and cable paths.
 - [x] Ship an offline MS5P file inspector in the native catalog. Exercise the shared datagram and serial fixtures in ring 3, reject malformed records and support host recovery from the prior four-program disk layout.
+- [x] Limit new remote fragments per origin in the host simulation. Persist rate limits across restart and deletion, bound the origin table and preserve partial messages during migration.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.

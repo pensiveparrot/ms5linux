@@ -9,6 +9,15 @@ from time import monotonic_ns
 from ms5p import Frame, check_length, decode
 
 SECOND = 1_000_000_000
+FRAGMENT_INTERVAL = SECOND // 16
+BURST = 256
+MAX_ORIGINS = 4096
+
+
+class RateLimited(ValueError):
+    def __init__(self, retry_after_ns):
+        self.retry_after_ns = retry_after_ns
+        super().__init__(f"fragment rate limited, retry in {retry_after_ns} ns")
 
 
 @dataclass(frozen=True)
@@ -40,12 +49,20 @@ def handle(value):
 
 
 def migrate(db):
-    """Separate scheduling of fragments from whole-message custody, preserving v1/v2 rows."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 3:
+    if version == 4:
         return
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise ValueError("unsupported custody database version")
+    if version < 3:
+        migrate_frames(db, version)
+    db.execute("CREATE TABLE admission (origin TEXT PRIMARY KEY, full_at INTEGER NOT NULL)")
+    db.execute("CREATE INDEX refill ON admission(full_at)")
+    db.execute("PRAGMA user_version=4")
+
+
+def migrate_frames(db, version):
+    """Separate scheduling of fragments from whole-message custody, preserving v1/v2 rows."""
     if version == 0:
         db.execute("CREATE TABLE owner (node TEXT PRIMARY KEY, epoch TEXT, tick INTEGER)")
     else:
@@ -76,7 +93,6 @@ def migrate(db):
                        (row["origin"], row["mid"], row["data"],
                         row["attempts"] if version == 2 else 0, row["retry_at"] if version == 2 else 0))
         db.execute("DROP TABLE legacy")
-    db.execute("PRAGMA user_version=3")
 
 
 class Store:
@@ -106,6 +122,7 @@ class Store:
                 elif owner["node"] != node:
                     raise ValueError("store belongs to another node")
                 elif owner["epoch"] != epoch:
+                    db.execute("DELETE FROM admission")
                     db.execute("UPDATE messages SET state='expired' WHERE state IN ('partial','queued','relayed')")
                     db.execute("UPDATE owner SET epoch=?, tick=?", (epoch, self.clock()))
         except BaseException:
@@ -190,6 +207,8 @@ class Store:
                 db.execute("INSERT INTO messages VALUES (?,?,?,?,'partial',?,?,?)",
                            (*key, destination, now + frame.lifetime*SECOND, frame.priority,
                             frame.count, len(frame.payload)))
+            if origin != self.node:
+                self._charge_fragment(origin, now)
             db.execute("INSERT INTO frames VALUES (?,?,?,?,0,?)", (*key, frame.index, raw, now))
             received = db.execute("SELECT count(*) FROM frames WHERE origin=? AND mid=?", key).fetchone()[0]
             if received != frame.count:
@@ -197,6 +216,19 @@ class Store:
             state = "inbox" if self.node == destination else "queued"
             db.execute("UPDATE messages SET state=? WHERE origin=? AND mid=?", (state, *key))
             return self._notice(self._find(*key))
+
+    def _charge_fragment(self, origin, now):
+        # One interval of debt per new fragment. Forgetting a message cannot refund it.
+        db = self.db
+        db.execute("DELETE FROM admission WHERE full_at<=?", (now,))
+        row = db.execute("SELECT full_at FROM admission WHERE origin=?", (origin,)).fetchone()
+        if row is None and db.execute("SELECT count(*) FROM admission").fetchone()[0] >= MAX_ORIGINS:
+            raise RateLimited(db.execute("SELECT min(full_at) FROM admission").fetchone()[0] - now)
+        full_at = (row[0] if row else now) + FRAGMENT_INTERVAL
+        delay = full_at - now - BURST * FRAGMENT_INTERVAL
+        if delay > 0:
+            raise RateLimited(delay)
+        db.execute("INSERT OR REPLACE INTO admission VALUES (?,?)", (origin, full_at))
 
     def _admit(self, origin):
         self.db.execute("DELETE FROM messages WHERE state='expired'")
