@@ -191,7 +191,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     }
                     (2, b"help") => serial::print(concat!(
                     "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
-                    "In files: C copies, R renames. Tab then C in the reader copies the old version.\r\n",
+                    "In files: C copies, R renames, D asks to delete. Only Y confirms.\r\nTab then C in the reader copies the old version.\r\n",
                     "Arrows Home End Del Ctrl-U clear\r\n",
                     "Tab complete. Up/Down history\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",

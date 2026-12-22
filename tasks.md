@@ -52,6 +52,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Recover all missing names in one confirmed save. Cover stale confirmations, rename preservation, full tables and a 24-file disk archive in `tools/live_smoke.py`.
 - [x] Browse missing names from the previous snapshot and open a recovery draft. Test cancellation, full-size recovery, snapshot expiry and navigation in `tools/live_smoke.py`.
 - [x] Read full files and toggle the previous snapshot in the browser. Test missing entries, read-only behavior, 240-byte contents and preserved filters in `tools/live_smoke.py`.
+- [x] Confirm browser deletion by name and preserve selection on cancellation. Check filtered results, read-only views and recovery in `tools/live_smoke.py`.
 - [x] Copy and rename browser selections and copy a previous version under a new name. Test collisions, cancellation, invalid names and full storage in `tools/live_smoke.py`.
 - [x] Filter the local browser by name or content with `files TEXT`. Check paging, editing, case sensitivity and late Unicode matches in `tools/live_smoke.py`.
 - [x] Browse local files with F6, preview text and open the selected file for editing. Check empty volumes, sorted pages, wraparound, edits and snapshot order in `tools/live_smoke.py`.

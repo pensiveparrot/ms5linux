@@ -10,6 +10,8 @@ For bulk recovery, run `write ticket train`, `mv ticket trip` and `recover`. Exp
 
 For recovery, run `write draft hello`, `rm draft` and `deleted`. Press Enter, change the draft and press Esc. Verify `cat draft` reports an absent file. Run `deleted` again and press Enter twice. Verify `cat draft` prints `hello` and `deleted` shows no missing files.
 
+For browser deletion, create `write memo hello` and open `files hello`. Press D and verify the prompt names `memo`. Enter should cancel. Press Space, D and Y to delete from the reader. Check `cat memo` reports an absent file. Run `deleted`, press Enter twice and check `cat memo` returns `hello`.
+
 For browser copies, run `write log first` then `write log second`. Run `files log`, press Space, Tab and C, then enter `backup`. Verify `cat log backup` returns `second` and `first`. Use R on `backup` to try the occupied name `log`, then reopen `files backup` and rename it to `archive`. Check both contents again.
 
 For the local browser, create `write zebra last` and `write apple first` in an empty live VM. Press F6. Verify that `apple` appears first, press Down to preview `zebra`, then Enter to edit it. Save a change and check `previous zebra` returns `last`. Reopen the browser and press Esc to return to the prompt.

@@ -126,7 +126,8 @@ editing. Esc closes the browser. Use arrows, Backspace and Delete to edit.
 Press Enter to save or Esc to cancel. The editor accepts 1 to 240 bytes
 of text on one line. Use cat note to check your changes.
 
-To try recovery before shutdown, run rm note and then deleted.
+To try recovery, run files note and press D. Check the displayed name.
+Press Y to delete, or Esc to cancel. After deletion, run deleted.
 Press Enter to open a draft and Enter again to save. Esc cancels.
 Only the previous snapshot is available. Another filesystem change
 replaces it, so recover before making further changes.

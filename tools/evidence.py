@@ -370,6 +370,8 @@ def package():
                 or b"Restore snap.23\r\nMissing files=24" not in log
                 or b"error: not enough free slots to recover all files" not in log
                 or b"DELETED     24 / 24\r\n  snap.23    " not in log
+                or b"Delete archive?\r\n  Replaces the previous snapshot." not in log
+                or log.count(b"saved in RAM only\r\nUse deleted before the next save.") != 2
                 or b"Restore as> oldbee\r\nsaved in RAM only" not in log
                 or b"Rename to> archive\r\nsaved in RAM only" not in log
                 or b"cat archive copy\r\nitem-bee\r\nitem-bee\r\n" not in log

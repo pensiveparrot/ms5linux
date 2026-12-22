@@ -184,8 +184,21 @@ def exercise(conn, log, phase, token, vm):
         (b"files archive\rc12345678901234567", b"error: line too long"),
         (b"files archive\rccopx\x08y", b"saved in RAM only"),
         (b"cat archive copy", b"\r\nitem-bee\r\nitem-bee\r\n"),
+        # Both copies contain item-bee, with archive before bee and copy.
+        (b"files item-bee\r\x1b[Bdn\x07", b"Any other key  Cancel\r\n\x1b[2J\x1b[H"
+         b"  LOCAL FILES     2 / 3\r\n  Search: item-bee"),
+        (b"cat bee", b"\r\nitem-bee!\r\n"),
+        (b"files copy\r d\r\x07", b"Delete copy?"),
+        (b"files copy\r \tdy\x07", b"Not in the previous snapshot."),
+        (b"cat copy", b"\r\nitem-bee\r\n"),
+        (b"files archive\rDY", b"saved in RAM only\r\nUse deleted before the next save."),
+        (b"cat archive", b"error: absent"),
+        (b"deleted\rdy\x07", b"DELETED     1 / 1\r\n  archive"),
+        (b"deleted\r\r", b"saved in RAM only"),
+        (b"cat archive", b"\r\nitem-bee\r\n"),
         (b"rm archive", b"saved in RAM only"),
-        (b"rm copy", b"saved in RAM only"),
+        (b"files copy\r dy", b"saved in RAM only\r\nUse deleted before the next save."),
+        (b"cat copy", b"error: absent"),
         (b"files ITEM", b"No matching files."),
         (b"files item-\r\x1b[C\x07", b"Search: item-\r\n> fox"),
         (b"files o\r\x1b[B\x07", b"LOCAL FILES     2 / 2\r\n  Search: o"),
@@ -266,8 +279,9 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10\x10", b"calc 6 * 7\r\n42\r\n"),
         (b"irqs", b"sata=00000000"),
     ]:
-        # Ctrl-G closes the browser or cancels editing without a trailing Enter.
-        conn.sendall(line if line.endswith(b"\x07") else line + b"\r")
+        # Cancel and confirmed browser deletion return without a trailing Enter.
+        immediate = line.endswith(b"\x07") or line in (b"files archive\rDY", b"files copy\r dy")
+        conn.sendall(line if immediate else line + b"\r")
         receive(prompt, expected)
     vbox("controlvm", vm, "screenshotpng", OUT/(phase+".png"))
     for line, expected in [

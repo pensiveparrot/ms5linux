@@ -32,6 +32,8 @@ The reader uses the same filtered order and record as the browser. Calls 29 and 
 
 The browser keeps the selected name in the editor record and collects a destination using the line editor with a 16-byte limit. C uses `cp` for current files and `restore` in the previous reader. R uses `mv` for current files only. The shell submits these operations directly through call 2. The filesystem checks the names and available slots before committing. Destination input never enters command history.
 
+The list and current reader allow D to request deletion. The shell uses the selected name in the browser record to display the target and build a bounded `rm NAME` command. Only a Y or y input event submits it. Cancellation redraws the same view without modifying the record or the filesystem. Deletion follows the normal snapshot commit path.
+
 The `deleted` view uses call 31 to enumerate previous snapshot entries whose names are absent from the current snapshot. The shell stages a selected entry in its private editor record and saves through create-only call 27. Browsing and canceling leave both snapshots intact. A successful restore advances the snapshot just like any other save.
 
 Bulk recovery previews every previous name absent from the current table. The next filesystem command must be `recover confirm` to authorize a save. Before either preview approval or publication, the kernel maps current records to their matching previous slots or reserves distinct empty slots for new names. A capacity failure leaves both snapshots unchanged. Confirmation copies current records over this plan in the older buffer, swaps buffers and publishes once. Missing records keep their original slots. Current contents win on name collisions.

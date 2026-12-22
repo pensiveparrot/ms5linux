@@ -362,6 +362,8 @@ Press Space on a selection to read up to 240 bytes without opening the editor. U
 
 Press C in the list or current reader to copy the selection, or R to rename it. In the previous reader, C copies the older version to a new file. Each prompt accepts 1 to 16 ASCII letters, digits, dots, underscores or hyphens. The names `.` and `..` are reserved. Enter submits the name and Esc or Ctrl-G cancels. Existing names cannot be overwritten. Copies require a free slot. Renaming reuses the selected slot. Saving also advances the filesystem snapshot.
 
+Press D in the list or current reader to review the selected name. Y or y removes the file immediately. Esc, Enter or another input event cancels and restores the selection and filter. Deletion replaces the previous snapshot. Run `deleted` before any further filesystem change to recover the file. The previous reader and recovery browser ignore D.
+
 ## Recover a missing file
 
 Run `deleted` to see names that existed in the previous filesystem snapshot and are absent now. This includes the original name after a rename. Use Up and Down to browse, Home and End to jump, and Esc to leave. Enter copies the selected text to an editable draft. Press Enter again to save under its original name or Esc to cancel. Saving checks for a free slot and refuses to overwrite a current file.

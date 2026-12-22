@@ -272,6 +272,35 @@ fn transfer(action: usize, document: &[u8; 256], dest: &[u8]) {
     call(2, command.as_ptr() as usize, len);
 }
 
+// The browser supplies a validated, zero-padded name. Keep the query intact
+// so cancel can redraw the same selection.
+fn confirm_delete(document: &[u8; 256]) -> bool {
+    let mut command = [0u8; 19];
+    command[..3].copy_from_slice(b"rm ");
+    let mut len = 3usize;
+    for (out, &byte) in command[3..].iter_mut().zip(&document[..16]) {
+        if byte == 0 {
+            break;
+        }
+        *out = byte;
+        len = len.saturating_add(1);
+    }
+    print(b"\r\n  Delete ");
+    print(command.get(3..len).unwrap_or_default());
+    print(b"?\r\n  Replaces the previous snapshot.\r\n  Y  Delete    Any other key  Cancel\r\n");
+    loop {
+        match call(0, 0, 0) {
+            usize::MAX => continue,
+            89 | 121 => {
+                call(2, command.as_ptr() as usize, len);
+                print(b"Use deleted before the next save.\r\n");
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usize, usize)> {
     document[16..].fill(0);
     for (out, byte) in document[16..].iter_mut().zip(query) {
@@ -297,6 +326,12 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
                 14 => if index == last { 0 } else { index.saturating_add(1) },
                 2 => index.saturating_sub(5),
                 6 => index.saturating_add(5).min(last),
+                68 | 100 if !deleted && view != PREVIOUS => {
+                    if confirm_delete(document) {
+                        return None;
+                    }
+                    break;
+                }
                 67 | 99 if !deleted => {
                     return Some((0, if view == PREVIOUS { RESTORE } else { COPY }));
                 }

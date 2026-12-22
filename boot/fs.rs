@@ -909,7 +909,7 @@ impl Root {
             print(if previous {
                 b"  Tab    Current  Esc      Close\r\n  C      Copy previous as\r\n"
             } else {
-                b"  Tab    Previous Enter    Edit\r\n  C      Copy     R        Rename\r\n"
+                b"  Tab    Previous Enter    Edit\r\n  C  Copy    R  Rename    D  Delete\r\n"
             });
             return count;
         }
@@ -950,7 +950,7 @@ impl Root {
             print(b"...");
         }
         excerpt(text.get(start..).unwrap_or_default(), 68);
-        print(b"\r\n\r\n  Up/Down  Move   Left/Right  Page\r\n  Space  Read   Enter  Edit   Esc  Exit\r\n  C      Copy   R      Rename\r\n");
+        print(b"\r\n\r\n  Up/Down  Move   Left/Right  Page\r\n  Space  Read   Enter  Edit   Esc  Exit\r\n  C  Copy    R  Rename    D  Delete\r\n");
         count
     }
 
