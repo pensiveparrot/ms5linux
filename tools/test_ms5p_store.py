@@ -34,6 +34,70 @@ class Custody(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_enqueue_offline_resume_and_receipt(self):
+        a, c = self.node("A"), self.node("C")
+        a.set_offline(True)
+        self.assertEqual(a.enqueue("C", MID, b"abcdefg", limit=3, lifetime=60), "queued")
+        self.assertEqual(a.queue_status(), dict(offline=True, pending=1, frame_bytes=121))
+        a.close()
+        self.now = SECOND
+        a = self.node("A")
+        a.set_offline(False)
+        for index in (2, 0, 1):
+            packet = a.outgoing("A", MID, 3, index=index)
+            self.assertEqual(packet.frame.lifetime, 59)
+            receipt = c.accept(packet)
+            if index != 1:
+                self.assertIsNone(receipt)
+        a.acknowledge(receipt)
+        self.assertEqual(c.inbox()[0].payload, b"abcdefg")
+        self.assertEqual(a.enqueue("C", MID, b"abcdefg", limit=3, lifetime=60), "delivered")
+        self.assertEqual(a.pending(), [])
+
+    def test_enqueue_retry_conflict_and_expiry(self):
+        a = self.node("A")
+        a.enqueue("C", MID, b"abc", limit=2, lifetime=3)
+        a.outgoing("A", MID, index=0)
+        self.now = 1
+        self.assertEqual(a.enqueue("C", MID, b"abc", limit=2, lifetime=3), "queued")
+        self.assertIsNone(a.outgoing("A", MID, index=0))
+        for dest, data, limit in (("B", b"abc", 2), ("C", b"abd", 2), ("C", b"abc", 3)):
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                a.enqueue(dest, MID, data, limit=limit, lifetime=3)
+        self.now = 3*SECOND
+        self.assertEqual(a.enqueue("C", MID, b"abc", limit=2, lifetime=3), "expired")
+
+    def test_enqueue_rollback_and_maximum(self):
+        a = self.node("A", capacity=1, per_origin=1)
+        a.db.execute("""CREATE TRIGGER fail_last BEFORE INSERT ON frames WHEN NEW.idx=255
+                        BEGIN SELECT RAISE(ABORT, 'no space'); END""")
+        data = bytes(range(256))*1024
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "no space"):
+            a.enqueue("C", MID, data)
+        a.close()
+        a = self.node("A", capacity=1, per_origin=1)
+        self.assertIsNone(a.status("A", MID))
+        self.assertEqual(a.db.execute("SELECT count(*) FROM frames").fetchone()[0], 0)
+        a.db.execute("DROP TRIGGER fail_last")
+        a.enqueue("C", MID, data)
+        self.assertEqual(a.queue_status()["frame_bytes"], 256*(1024+38))
+        with self.assertRaisesRegex(ValueError, "quota"):
+            a.enqueue("C", MID[::-1], b"x")
+        self.assertEqual(a.outgoing("A", MID, index=255).frame.payload, data[-1024:])
+
+    def test_enqueue_rejects_invalid_and_partial(self):
+        a = self.node("A")
+        for kwargs in (dict(hops=0), dict(priority=256), dict(limit=0), dict(lifetime=0)):
+            with self.assertRaises(ValueError):
+                a.enqueue("C", MID, b"abc", **kwargs)
+        with self.assertRaises(ValueError):
+            a.enqueue("A", MID, b"abc")
+        self.assertIsNone(a.status("A", MID))
+        a.accept(fragment(0))
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            a.enqueue("C", MID, bytes(3), limit=1)
+        self.assertEqual(a.missing("A", MID), [1, 2])
+
     def test_delivery_report_restart_receipt_and_forget(self):
         a, b, c = self.node("A"), self.node("B", relay=True), self.node("C")
         a.accept(DATA)

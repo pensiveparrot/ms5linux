@@ -125,6 +125,12 @@ def verify_plan_audit(files):
 
 
 def verify_relay_preview(log, phase):
+    for limit, count in ((1, 7), (3, 3), (1024, 1)):
+        line = (f"run ms5p capture plan {limit}\r\nDATA plan payload=7 fragments={count} "
+                f"datagram={7+38*count} serial={7+42*count} bytes\r\n"
+                "Offline preview only. Nothing sent.\r\n")
+        if line.encode() not in log:
+            raise ValueError(f"missing MS5P fragment plan: {phase} {limit}")
     for args, result in (
         (b"1001 1024", b"Relay preview hops=7 ttl=86398s datagram=43 serial=47 bytes\r\n"
                        b"Offline preview only. Nothing sent."),

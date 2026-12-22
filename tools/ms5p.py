@@ -32,6 +32,19 @@ class Frame:
         return (PREFIX.pack(len(data) + len(self.payload)) if serial else b"") + data + self.payload
 
 
+def data_frames(payload, message_id, hops, priority, lifetime, limit=1024):
+    """Split one new local DATA object before any queue or link operation."""
+    if not isinstance(payload, bytes) or not isinstance(message_id, bytes) or len(message_id) != 16:
+        raise ValueError("expected payload bytes and a 16-byte message ID")
+    if any(type(n) is not int for n in (limit, hops, priority, lifetime)) or hops == 0:
+        raise ValueError("expected integer limits and at least one hop")
+    check_length(0, limit)
+    count = max(1, (len(payload) + limit - 1) // limit)
+    check_fields(4, hops, priority, 0, count, lifetime)
+    return tuple(Frame(4, message_id, hops, priority, i, count, lifetime,
+                       payload[i*limit:(i+1)*limit]) for i in range(count))
+
+
 def check_fields(kind, hops, priority, index, count, lifetime):
     if not 1 <= kind <= 8 or not 0 <= hops <= 8 or not 0 <= priority <= 255:
         raise ValueError("invalid type, hop budget or priority")

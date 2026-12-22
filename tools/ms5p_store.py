@@ -6,7 +6,7 @@ from random import randint
 import sqlite3
 from time import monotonic_ns
 
-from ms5p import HEADER, Frame, check_length, decode
+from ms5p import HEADER, Frame, check_length, data_frames, decode
 
 SCHEMA_VERSION = 8
 SECOND = 1_000_000_000
@@ -270,6 +270,28 @@ class Store:
         else:
             return None
         return Notice(row["origin"], row["destination"], row["mid"], issuer, kind)
+
+    def enqueue(self, destination, mid, payload, *, limit=1024, hops=8, priority=0, lifetime=86400):
+        """Commit one complete local object, or return its retained state on an exact retry."""
+        if handle(destination) == self.node:
+            raise ValueError("choose a different destination")
+        frames = data_frames(payload, mid, hops, priority, lifetime, limit)
+        encoded = tuple(frame.encode(limit) for frame in frames)
+        key = self.node, mid
+        with self.transaction() as db:
+            now = self._tick()
+            old = self._find(*key)
+            if old:
+                saved = db.execute("SELECT data FROM frames WHERE origin=? AND mid=? ORDER BY idx", key)
+                if old["destination"] != destination or tuple(r[0] for r in saved) != encoded:
+                    raise ValueError("conflicting message ID")
+                return old["state"]
+            self._admit(self.node)
+            db.execute("""INSERT INTO messages VALUES (?,?,?,?,'queued',?,?,?)""",
+                       (*key, destination, now + lifetime*SECOND, priority, len(frames), len(frames[0].payload)))
+            db.executemany("INSERT INTO frames VALUES (?,?,?,?,0,?)",
+                           ((*key, i, raw, now) for i, raw in enumerate(encoded)))
+            return "queued"
 
     def accept(self, message):
         """Queue locally or simulate verified receipt by a relay or destination."""

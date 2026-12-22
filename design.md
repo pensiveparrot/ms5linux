@@ -90,6 +90,10 @@ Live and recovery shells start with history disabled, even if the recovery loade
 
 The EFI installer uses one bit per embedded plan record to remember which nonzero sectors are still empty. It checks expected zero sectors too, but excludes them and the separately validated sector-zero marker from the displayed counts. After confirmation, rediscovery must identify the same prepared target and a second read-only pass must reproduce the entire bitmap. The write pass checks the reviewed state of each record before skipping or writing it. This bounds review memory by plan length and preserves the payload, backup GPT, primary GPT and protective MBR flush order. Firmware does not provide an exclusive disk lock here. Concurrent changes during writing can still interrupt installation.
 
+## MS5P local fragmentation
+
+The freestanding Rust sender borrows payload slices. The Python reference builds a bounded tuple of DATA frames using the same payload limit and zero-based indexing. Validate the object and encode all fragments before taking the store lock. The host simulator admits one message, inserts its frames and publishes the queued state in one transaction. A failed insert rolls back the whole submission. An exact retry compares the original encoded frames in index order and preserves scheduling state. Incoming fragments continue to commit individually for resumable reception.
+
 ## MS5P delivery reporting
 
 The [host custody simulation](MS5P.md#delivery-status-snapshot) commits one latest confirmation per message in the transaction that updates relay or delivery state. Its composite foreign key follows the origin and message ID and cascades on deletion. Changing epochs clears notice timestamps so a report never subtracts ticks from different clocks. The simulator refreshes expiry before reporting. The separate read-only inspector uses one SQLite snapshot at the saved tick and counts fragments without loading their payloads.

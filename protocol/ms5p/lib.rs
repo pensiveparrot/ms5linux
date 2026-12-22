@@ -46,6 +46,34 @@ fn check_size(size: usize, limit: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Plan a new local DATA object. Never split an existing relay frame.
+pub fn fragment_count(bytes: usize, limit: usize) -> Result<u16, Error> {
+    check_size(0, limit)?;
+    let count = bytes.div_ceil(limit).max(1);
+    if count > MAX_FRAGMENTS as usize {
+        return Err(Error::Fragment);
+    }
+    Ok(count as u16)
+}
+
+/// Borrow the source bytes and validate all shared fields before yielding a frame.
+pub fn data_frames(
+    payload: &[u8], id: [u8; 16], hops: u8, priority: u8, lifetime: u32, limit: usize,
+) -> Result<impl Iterator<Item = Frame<'_>>, Error> {
+    let count = fragment_count(payload.len(), limit)?;
+    let base = Frame { kind: 4, id, hops, priority, index: 0, count, lifetime, payload: &[] };
+    base.validate(limit)?;
+    if hops == 0 {
+        return Err(Error::Hops);
+    }
+    let mut chunks = payload.chunks(limit);
+    Ok((0..count).map(move |index| Frame {
+        index,
+        payload: chunks.next().unwrap_or_default(),
+        ..base
+    }))
+}
+
 impl<'a> Frame<'a> {
     fn validate(&self, limit: usize) -> Result<(), Error> {
         check_size(self.payload.len(), limit)?;

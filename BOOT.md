@@ -1516,6 +1516,24 @@ Offline inspection only. Identity and delivery unverified.
 
 Supply one frame as contiguous upper- or lowercase hexadecimal digits. A leading zero byte selects the length-prefixed serial format. The file must contain exactly one complete record. A file holds up to 240 hex digits, enough for 120 binary bytes, including up to 82 payload bytes in a datagram or 78 with a serial prefix. Use `append capture HEX` for additional digits within the file limit. The command reads a private file snapshot, checks [MS5P framing](MS5P.md#framing-prototype) and displays header fields. It never prints the protected payload. The shell echoes typed input, so use only synthetic data. A RECEIPT type alone proves no delivery. There are no guest network operations.
 
+### Plan an MS5P message
+
+Use `run ms5p NAME plan PAYLOAD_LIMIT` to estimate the size of a new DATA message containing the file's literal text bytes. Choose a payload limit from 1 through 1024 bytes. For example, use an unused filename in a disposable guest.
+
+~~~text
+write sample abcdefg
+run ms5p sample plan 3
+~~~
+
+Expected output
+
+~~~text
+DATA plan payload=7 fragments=3 datagram=121 serial=133 bytes
+Offline preview only. Nothing sent.
+~~~
+
+The fragments carry 3, 3 and 1 bytes. Each datagram adds a 38-byte header and each serial record adds another four bytes. The totals exclude retransmissions and future protection overhead. Plan mode reads up to 240 stored text bytes without hex decoding. It leaves the file unchanged and creates no queue entry.
+
 ### Preview an MS5P relay
 
 Use the DATA capture above with `run ms5p NAME relay ELAPSED_MS PAYLOAD_LIMIT`. Enter elapsed custody time as an unsigned decimal number of milliseconds up to 4294967295 and a payload limit from 1 to 1024 bytes.

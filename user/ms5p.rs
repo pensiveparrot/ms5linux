@@ -51,26 +51,51 @@ fn decimal(text: &[u8]) -> Option<u32> {
     })
 }
 
-fn options(args: &[u8]) -> Option<Option<Relay>> {
+enum Mode {
+    Inspect,
+    Relay(Relay),
+    Plan(usize),
+}
+
+fn options(args: &[u8]) -> Option<Mode> {
     let mut fields = args.split(|&c| c == b' ');
     if fields.next()?.is_empty() {
         return None;
     }
     let Some(command) = fields.next() else {
-        return Some(None);
+        return Some(Mode::Inspect);
     };
+    if command == b"plan" {
+        let limit = decimal(fields.next()?)? as usize;
+        return (fields.next().is_none() && (1..=wire::MAX_PAYLOAD).contains(&limit))
+            .then_some(Mode::Plan(limit));
+    }
     let ms = decimal(fields.next()?)?;
     let limit = decimal(fields.next()?)? as usize;
     if command != b"relay" || fields.next().is_some() || !(1..=wire::MAX_PAYLOAD).contains(&limit) {
         return None;
     }
-    Some(Some(Relay {
+    Some(Mode::Relay(Relay {
         elapsed: core::time::Duration::from_millis(ms.into()),
         limit,
     }))
 }
 
-fn inspect(text: &[u8], relay: Option<Relay>) -> Option<()> {
+fn inspect(text: &[u8], mode: Mode) -> Option<()> {
+    if let Mode::Plan(limit) = mode {
+        let count = wire::fragment_count(text.len(), limit).ok()?;
+        let bytes = (text.len() as u32).saturating_add(wire::HEADER as u32 * count as u32);
+        print(b"DATA plan payload=");
+        number(text.len() as u32);
+        print(b" fragments=");
+        number(count.into());
+        print(b" datagram=");
+        number(bytes);
+        print(b" serial=");
+        number(bytes.saturating_add(4 * count as u32));
+        print(b" bytes\r\nOffline preview only. Nothing sent.\r\n");
+        return Some(());
+    }
     let mut raw = [0u8; 120];
     if text.len() % 2 != 0 {
         return None;
@@ -89,7 +114,7 @@ fn inspect(text: &[u8], relay: Option<Relay>) -> Option<()> {
     } else {
         Frame::decode(bytes, wire::MAX_PAYLOAD).ok()?
     };
-    if let Some(request) = relay {
+    if let Mode::Relay(request) = mode {
         match frame.forwarded(request.elapsed, request.limit) {
             Ok(next) => {
                 print(b"Relay preview hops=");
@@ -97,9 +122,10 @@ fn inspect(text: &[u8], relay: Option<Relay>) -> Option<()> {
                 print(b" ttl=");
                 number(next.lifetime);
                 print(b"s datagram=");
-                number((wire::HEADER + next.payload.len()) as u32);
+                let bytes = wire::HEADER.saturating_add(next.payload.len()) as u32;
+                number(bytes);
                 print(b" serial=");
-                number((wire::HEADER + next.payload.len() + 4) as u32);
+                number(bytes.saturating_add(4));
                 print(b" bytes\r\nOffline preview only. Nothing sent.\r\n");
             }
             Err(wire::Error::Limit) => print(b"Relay blocked: payload exceeds link limit\r\n"),
@@ -137,13 +163,13 @@ fn inspect(text: &[u8], relay: Option<Relay>) -> Option<()> {
 #[no_mangle]
 pub extern "win64" fn ms5p() -> ! {
     let (args, file) = app::input();
-    let Some(relay) = options(args) else {
-        print(b"usage: run ms5p NAME [relay ELAPSED_MS PAYLOAD_LIMIT]\r\n");
+    let Some(mode) = options(args) else {
+        print(b"usage: run ms5p NAME [plan PAYLOAD_LIMIT | relay ELAPSED_MS PAYLOAD_LIMIT]\r\n");
         exit(0);
     };
     if file.is_empty() {
         print(b"error: absent\r\n");
-    } else if inspect(file, relay).is_none() {
+    } else if inspect(file, mode).is_none() {
         print(b"error: invalid MS5P hex frame\r\n");
     }
     exit(0)

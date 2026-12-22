@@ -112,6 +112,19 @@ Only a newly committed fragment costs a token. Matching retries can recover a lo
 
 The database retains up to 4096 origin handles and their full-refill times independently of message deletion. The next successful remote fragment admission prunes fully refilled rows. At capacity, a new origin must wait for the earliest refill. A process restart preserves the limits in the same clock epoch. Changing epochs clears them along with expiring pending traffic.
 
+### Queue a complete local message
+
+In the host simulator, supply opaque synthetic bytes and a fresh 16-byte message ID. Choose the smallest payload limit needed on the intended path. This example queues a seven-byte message in an open store for node A.
+
+~~~python
+mid = bytes(range(16))
+state = a.enqueue("C", mid, b"abcdefg", limit=3, hops=2, priority=1, lifetime=60)
+~~~
+
+A new submission returns `queued` after all three frames commit, even with the offline switch on. The defaults are 1024 bytes per fragment, eight hops, priority zero and 86400 seconds. The sender allows 1 through 256 fragments, including one frame for an empty object. The maximum object size is 256 times the chosen limit. The [guest planner](BOOT.md#plan-an-ms5p-message) estimates the encoded sizes of small text examples.
+
+The queue holds one message slot and one expiry deadline for the whole object. Exact retries against a retained ID return the current state without refreshing expiry or attempts. A different destination or different encoded frames under that ID cause a conflict. A partially imported message cannot be overwritten. Use fresh IDs after deletion. Relays still forward existing frames intact and require a compatible outgoing link.
+
 ### Resuming a fragmented message
 
 Submit one frame at a time with `accept(message)`. An incomplete set has state `partial`. The store commits each index separately so the harness can reopen the database and ask `missing(origin, mid)` for the absent indices. This is a local query. No missing-index wire format is defined. The harness can request a specific retry from the sender with `outgoing(origin, mid, limit, index=i)`. The normal retry deadline still applies.

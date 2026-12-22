@@ -10,13 +10,19 @@ Follow the [pinned clean rebuild procedure](BOOT.md#pinned-clean-rebuild). Compa
 
 Run `python tools/test_ms5p.py` from the project root. The suite compiles the freestanding Rust library and runs its host tests with warnings treated as errors. Require both codecs to match the [shared binary vectors](MS5P.md#shared-framing-vectors) in both directions. Test truncated and concatenated records, one-byte reads, invalid headers and limits, and refusal before consuming an oversized body. Verify the Rust encoder leaves the destination untouched on failure. Check hop and custody limits, smaller outbound links, reordered and conflicting fragments, duplicate suppression, sender separation, expiry and a complete 256 KiB object. These checks do not cover authenticated delivery, actual link adapters or the R05 outage drill.
 
+Check local DATA fragmentation against the shared final fragment at index 255 in both implementations. Exercise the empty object, a short final fragment, limits outside 1 through 1024 and the 256 KiB boundary.
+
 ## MS5P guest inspection
+
+Run the [guest planner](BOOT.md#plan-an-ms5p-message) in both live boots and a persistent boot. For seven literal bytes at limits 1, 3 and 1024, require 7, 3 and 1 fragments respectively. Check both encoded totals, invalid limits, extra arguments and unchanged input.
 
 Run the [guest inspector](BOOT.md#inspect-an-ms5p-frame) with both shared binary fixtures encoded as hex. Check the reported type, zero-based index, count, payload size, hops, TTL and unverified status. Reject a trailing byte on the serial record, an odd hex length and non-hex text. The boot suites run this sequence on both live configurations, the extended VDI, the fixed machine clone and an installed guest. The archive checks their transcripts.
 
 Exercise the [relay preview](BOOT.md#preview-an-ms5p-relay) on the same captures. Require seven remaining hops, 86,398 seconds and lengths of 43 and 47 bytes after 1,001 ms. Check exact payload fit, one byte over the limit, the final full second and expiry one millisecond later. Reject a zero-hop receipt, trailing serial data, signed or overflowing durations, invalid limits and extra arguments. Read back the original DATA capture unchanged. Test old four-program GPT recovery separately at both supported capacities with a damaged primary GPT. Require a fresh five-program destination, preserved file data and an unchanged source.
 
 ## MS5P offline custody checks
+
+Queue a complete object offline with `Store.enqueue`. Reopen the sender, deliver fragments out of order and check the assembled bytes and receipt. Retry the submission during backoff and after expiry. Reject conflicting IDs, partially stored messages and exhausted quotas. Abort the final insert of a 256-fragment message and verify no message or frame survives restart.
 
 Run `python tools/test_ms5p_store.py -v` for the [host simulation](MS5P.md#offline-custody-simulation). Start disconnected, pass DATA from A to B, close B and reopen its database. Recover the pending key without an in-memory queue. Pass B's copy to C, discard C's first receipt, reopen C and retry. Require one inbox row. Keep A at `relayed` until the recipient receipt travels back through B. Reject a receipt issued by the relay.
 

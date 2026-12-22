@@ -4,6 +4,30 @@ const DATA: &[u8] = include_bytes!("data.bin");
 const RECEIPT: &[u8] = include_bytes!("receipt.serial");
 
 #[test]
+fn local_data_fragments() {
+    let mut bytes = [0u8; 1280];
+    bytes[1275..].copy_from_slice(&DATA[HEADER..]);
+    let id = Frame::decode(DATA, 5).unwrap().id;
+    let mut frames = data_frames(&bytes, id, 8, 2, 86400, 5).unwrap();
+    let first = frames.next().unwrap();
+    assert_eq!(first.payload.as_ptr(), bytes.as_ptr());
+    assert_eq!(first.count, 256);
+    let mut out = [0; MAX_SERIAL];
+    let n = frames.last().unwrap().encode(&mut out, 5, false).unwrap();
+    assert_eq!(&out[..n], DATA);
+    assert_eq!(fragment_count(262144, 1024), Ok(256));
+    assert_eq!(fragment_count(262145, 1024), Err(Error::Fragment));
+    assert_eq!(fragment_count(usize::MAX, 1), Err(Error::Fragment));
+    assert_eq!(fragment_count(1, 0), Err(Error::Limit));
+    assert_eq!(fragment_count(1, 1025), Err(Error::Limit));
+    assert!(data_frames(&bytes, id, 0, 2, 60, 5).is_err());
+    assert!(data_frames(&bytes, id, 1, 2, 0, 5).is_err());
+    assert_eq!(data_frames(&[], id, 1, 0, 1, 1).unwrap().count(), 1);
+    let last = data_frames(&bytes[..7], id, 1, 0, 1, 5).unwrap().last().unwrap();
+    assert_eq!((last.index, last.count, last.payload.len()), (1, 2, 2));
+}
+
+#[test]
 fn shared_vectors() {
     let frame = Frame::decode(DATA, 5).unwrap();
     assert_eq!(

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from build import ROOT, toolchain
-from ms5p import Frame, decode, read_serial
+from ms5p import Frame, data_frames, decode, read_serial
 
 SOURCE = ROOT/"protocol/ms5p"
 DATA = (SOURCE/"data.bin").read_bytes()
@@ -23,6 +23,16 @@ class Framing(unittest.TestCase):
             subprocess.run([*command, "--crate-type=lib", "-o", exe.with_suffix(".rlib")], check=True)
             subprocess.run([*command, "--test", "-o", exe], check=True)
             subprocess.run([exe], check=True, timeout=30)
+
+    def test_local_data_frames(self):
+        data = decode(DATA)
+        frames = data_frames(bytes(1275) + data.payload, data.message_id, 8, 2, 86400, 5)
+        self.assertEqual(len(frames), 256)
+        self.assertEqual(frames[-1].encode(), DATA)
+        self.assertEqual(len(data_frames(b"", data.message_id, 1, 0, 1)), 1)
+        for size, limit in ((257, 1), (262145, 1024), (1, 0), (1, 1025)):
+            with self.assertRaises(ValueError):
+                data_frames(bytes(size), data.message_id, 1, 0, 60, limit)
 
     def test_vectors(self):
         data = Frame(4, bytes(range(0, 256, 17)), 8, 2, 255, 256, 86400, bytes.fromhex("00ff804d35"))
