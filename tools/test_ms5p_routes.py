@@ -324,6 +324,61 @@ class Contacts(unittest.TestCase):
             self.a.accept(part)
         return parts
 
+    def test_preview_contact_resumes_after_restart_without_writes(self):
+        parts = self.fragments()
+        b = self.node("B", relay=True)
+        b.accept(parts[2])
+        b.accept(parts[0])
+        b.close()
+        b = self.node("B", relay=True)
+        self.now = SECOND
+        self.a.set_route_budget(5)
+        paid = replace(VIA, cost=3)
+        policy = replace(RELAYS, max_cost=3)
+        routes = (DIRECT, paid)
+        self.assertEqual(preview(self.a, "D", routes, policy)["projected"]["index"], 0)
+        before = [(self.root/name).read_bytes() for name in ("A", "B")]
+        for store in (self.a, b):
+            store.db.execute("PRAGMA query_only=ON")
+        self.now += SECOND
+        report = preview(self.a, "D", routes, policy, contact=b)
+        self.assertEqual(report, preview(self.a, "D", routes, policy, contact=b))
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual(report["advertised_paths"], 1)
+        self.assertEqual(report["projected"], dict(origin="A", message_id=MID.hex(), index=1,
+                         medium="local", path=list(VIA.path), peer_partial_parts=2, total_parts=3,
+                         frame_bytes=len(parts[1].frame.encode()), cost=3, budget_after=2))
+        self.assertEqual(before, [(self.root/name).read_bytes() for name in ("A", "B")])
+        for store in (self.a, b):
+            store.db.execute("PRAGMA query_only=OFF")
+        packet = dispatch(self.a, "D", routes, policy, contact=b).packet
+        self.assertEqual(packet.frame.index, report["projected"]["index"])
+        self.assertEqual(self.a.route_budget()["remaining"], 2)
+        self.assertEqual(b.accept(packet).kind, "custody")
+
+    def test_preview_contact_expiry(self):
+        parts = self.fragments(2)
+        d = self.node("D")
+        d.accept(replace(parts[0], frame=replace(parts[0].frame, lifetime=1)))
+        self.now = SECOND-1
+        self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["projected"]["index"], 1)
+        self.now = SECOND
+        projected = preview(self.a, "D", (DIRECT,), contact=d)["projected"]
+        self.assertEqual((projected["index"], projected["peer_partial_parts"]), (0, 0))
+        self.assertEqual(d.db.execute("SELECT state FROM messages").fetchone()[0], "partial")
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).packet.frame.index, 0)
+
+    def test_preview_contact_requires_consent(self):
+        b = self.node("B", relay=True)
+        b.close()  # Any attempt to inspect its database would fail.
+        phone = replace(VIA, medium="phone")
+        for route, status in ((phone, "dial_consent_required"), (DIRECT, "no_path")):
+            report = preview(self.a, "D", (route,), RELAYS, contact=b)
+            self.assertEqual(report["status"], status)
+            self.assertIsNone(report["projected"])
+        self.a.set_offline(True)
+        self.assertEqual(preview(self.a, "D", (VIA,), RELAYS, contact=b)["status"], "offline")
+
     def test_restart_resume_only_gaps_then_recover_lost_receipt(self):
         parts = self.fragments()
         b = self.node("B", relay=True)
@@ -376,6 +431,9 @@ class Contacts(unittest.TestCase):
         d = self.node("D")
         for part in parts[:-1]:
             d.accept(part)
+        report = preview(self.a, "D", (DIRECT,), contact=d)
+        self.assertEqual(report["projected"]["peer_partial_parts"], 255)
+        self.assertEqual(report["projected"]["index"], 255)
         packet = dispatch(self.a, "D", (DIRECT,), contact=d).packet
         self.assertEqual(packet.frame.index, 255)
         self.assertEqual(d.accept(packet).kind, "receipt")
@@ -392,6 +450,10 @@ class Contacts(unittest.TestCase):
 
         d.clock = peer_clock
         paid = replace(DIRECT, cost=1)
+        report = preview(self.a, "D", (paid,), Policy(max_cost=1), contact=d)
+        self.assertEqual(report["status"], "route_budget_exceeded")
+        self.assertIsNone(report["projected"])
+        self.a.set_route_budget(1)
         decision = dispatch(self.a, "D", (paid,), Policy(max_cost=1), contact=d)
         self.assertEqual(decision.status, "route_budget_exceeded")
         self.assertEqual(self.a.route_budget()["spent"], 0)
@@ -400,10 +462,12 @@ class Contacts(unittest.TestCase):
     def test_contact_checks_before_exchange(self):
         d = self.node("D")
         d.set_offline(True)
+        self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["status"], "peer_offline")
         self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "peer_offline")
         self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=d).status, "no_path")
         d.set_offline(False)
         d.accept(replace(DATA, frame=replace(DATA.frame, count=2)))
+        self.assertEqual(preview(self.a, "D", (DIRECT,), contact=d)["status"], "fragment_conflict")
         self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "fragment_conflict")
         b = self.node("B")
         self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=b).status, "relay_disabled")

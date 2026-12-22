@@ -131,6 +131,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Preview one MS5P relay hop in the preinstalled guest inspector. Check payload limits, elapsed milliseconds, encoded lengths, exhausted budgets and unchanged captures on live and persistent boots.
 - [x] Report fragment progress, remaining lifetime and the last accepted custody or recipient notice in the offline MS5P model. Test read-only inspection, rollback, restart and version 7 migration.
 - [x] Preview advertised paths, policy decisions and the next eligible MS5P fragment in one read-only local snapshot. Verify dispatch consistency and stale previews.
+- [x] Preview the next missing fragment for a simulated MS5P contact. Check read-only snapshots, relay restart, consent, expiry, concurrent budget changes and the 256-fragment boundary.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.

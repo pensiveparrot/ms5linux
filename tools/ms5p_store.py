@@ -175,6 +175,13 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
 
+    @contextmanager
+    def read_snapshot(self):
+        """Hold a consistent read without persisting the simulator clock."""
+        self.db.execute("BEGIN")
+        with self.db:
+            yield self.db
+
     def _now(self):
         owner = self.db.execute("SELECT * FROM owner").fetchone()
         now = self.clock()

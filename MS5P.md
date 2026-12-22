@@ -160,7 +160,26 @@ The JSON-compatible report separates three questions.
 - **What is permitted?** `permitted_paths` counts candidates that pass trust, loop, consent and spending checks. This count remains visible when the local offline switch is on. A permitted path may still be unsuitable for a particular message.
 - **What could be sent now?** `status` is `ready` when the local scheduler finds an eligible fragment. Then `projected` includes its origin, ID, index, encoded byte count, route, cost and remaining budget after one reservation. Otherwise it is null and the status gives a reason such as `offline`, `no_due_frame` or `bandwidth_limited`.
 
-Preview reads one local database snapshot at `as_of_ns`. It checks the current clock without saving a tick, changing expiry state, rotating priorities or spending credit. It omits payloads and never queries the next hop. Advertisements cannot confirm current peer connectivity. A later dispatch rechecks all constraints and can choose another fragment after consulting a peer's partial inventory.
+By default, preview reads one local database snapshot at `as_of_ns`. It checks the current clock without saving a tick, changing expiry state, rotating priorities or spending credit. It omits payloads and never queries the next hop. Advertisements cannot confirm current peer connectivity. A later dispatch rechecks all constraints and can choose another fragment after consulting a peer's partial inventory.
+
+### Preview a resumed transfer
+
+Pass a simulated next hop explicitly to account for fragments it already holds. For a message to D via relay B, use A's store as `a` and B's reopened store as `b`.
+
+~~~python
+from ms5p_routes import Policy, Route, preview
+from ms5p_store import SECOND
+
+route = Route(("B", "D"), a.clock() + 5*SECOND, available=True, verified=True)
+report = preview(a, "D", (route,), Policy(allow_relays=True), contact=b)
+print(report["status"], report["projected"])
+~~~
+
+Only routes starting at B participate. The sender checks permission and funds before inspecting B. An offline sender, an unapproved phone call or a disabled relay prevents the peer query. The report can return `peer_offline`, `fragment_conflict` or `no_due_frame` if no suitable fragment is ready.
+
+On `ready`, `projected.index` is the zero-based fragment selected for the next attempt. `peer_partial_parts` counts indices in the peer's matching, unexpired partial set and `total_parts` gives the message's fragment count. For example, if B holds fragments 0 and 2 of 3, the projection selects 1 when it is due. Zero partial parts can also mean the peer has already completed the message. Dispatch may retry a fragment to recover a lost receipt.
+
+The preview reads each store separately and rechecks the sender after the peer snapshot. Neither database changes. The result reserves no funds and gives no delivery guarantee. A later dispatch checks both stores again.
 
 ### Simulated route selection
 

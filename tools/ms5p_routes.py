@@ -90,15 +90,16 @@ class Decision:
     packet: Message | None = None
 
 
-def _partials(contact, destination):
-    """Snapshot one simulated next hop. Release its lock before reserving locally."""
-    with contact.transaction() as db:
-        contact._tick()
+def _partials(contact, destination, *, read_only=False):
+    """Release the peer snapshot before rechecking the sender."""
+    snapshot = contact.read_snapshot if read_only else contact.transaction
+    with snapshot() as db:
+        now = contact._now() if read_only else contact._tick()
         if contact._offline():
             return None
         rows = db.execute("""SELECT origin, mid, parts, priority, idx
             FROM messages JOIN frames USING(origin, mid)
-            WHERE destination=? AND state='partial'""", (destination,))
+            WHERE destination=? AND state='partial' AND expires>?""", (destination, now))
         partials = {}
         for origin, mid, count, priority, index in rows:
             key = origin, mid
@@ -181,29 +182,55 @@ def _select(store, destination, eligible, policy, now, partials):
     return reason, None, None
 
 
-def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy()):
-    """Project a local dispatch. Never query a peer or return frame contents."""
+def _route_report(store, destination, routes, policy, now):
+    details = []
+    eligible, status, remaining = _eligible(store, destination, routes, policy, now, details=details)
+    offline = store._offline()
+    report = dict(destination=destination, as_of_ns=now, offline=offline,
+                  status="offline" if offline else status, routes=details,
+                  advertised_paths=sum(r["status"] != "no_path" for r in details),
+                  permitted_paths=len(eligible), remaining_budget=remaining, projected=None)
+    return report, eligible
+
+
+def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(), *, contact=None):
+    """Project a dispatch, optionally using an explicitly supplied simulated next hop."""
     _validate(destination, routes)
-    store.db.execute("BEGIN")
-    with store.db:
+    partials = {}
+    if contact is not None:
+        routes = tuple(route for route in routes if route.path[0] == contact.node)
+        with store.read_snapshot():
+            report, eligible = _route_report(store, destination, routes, policy, store._now())
+            if report["offline"] or not eligible:
+                return report
+            if contact.node != destination and not contact.relay:
+                report["status"] = "relay_disabled"
+                return report
+        partials = _partials(contact, destination, read_only=True)
+
+    with store.read_snapshot():
         now = store._now()
-        offline = store._offline()
-        details = []
-        eligible, status, remaining = _eligible(store, destination, routes, policy, now, details=details)
-        route = None
-        if offline:
-            status = "offline"
-        elif eligible:
-            status, route, row = _select(store, destination, eligible, policy, now, {})
-        report = dict(destination=destination, as_of_ns=now, offline=offline, status=status,
-                      routes=details, advertised_paths=sum(r["status"] != "no_path" for r in details),
-                      permitted_paths=len(eligible), remaining_budget=remaining, projected=None)
+        report, eligible = _route_report(store, destination, routes, policy, now)
+        if report["offline"]:
+            return report
+        if partials is None:
+            report["status"] = "peer_offline"
+            return report
+        if not eligible:
+            return report
+        status, route, row = _select(store, destination, eligible, policy, now, partials)
+        report["status"] = status
         if route is not None:
             frame = decode(row["data"], route.limit)
-            report["projected"] = dict(path=list(route.path), medium=route.medium,
-                                       origin=row["origin"], message_id=row["mid"].hex(),
-                                       index=frame.index, frame_bytes=len(row["data"]),
-                                       cost=route.cost, budget_after=remaining-route.cost)
+            projected = dict(path=list(route.path), medium=route.medium,
+                             origin=row["origin"], message_id=row["mid"].hex(),
+                             index=frame.index, frame_bytes=len(row["data"]),
+                             cost=route.cost, budget_after=report["remaining_budget"]-route.cost)
+            if contact is not None:
+                partial = partials.get((row["origin"], row["mid"]))
+                projected["peer_partial_parts"] = partial[2].bit_count() if partial else 0
+                projected["total_parts"] = frame.count
+            report["projected"] = projected
         return report
 
 
