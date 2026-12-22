@@ -90,26 +90,74 @@ class Decision:
     packet: Message | None = None
 
 
-def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy()):
+def _partials(contact, destination):
+    """Snapshot one simulated next hop. Release its lock before reserving locally."""
+    with contact.transaction() as db:
+        contact._tick()
+        if contact._offline():
+            return None
+        rows = db.execute("""SELECT origin, mid, parts, priority, idx
+            FROM messages JOIN frames USING(origin, mid)
+            WHERE destination=? AND state='partial'""", (destination,))
+        partials = {}
+        for origin, mid, count, priority, index in rows:
+            key = origin, mid
+            present = partials[key][2] if key in partials else 0
+            partials[key] = count, priority, present | (1 << index)
+        return partials
+
+
+def _missing_due(db, row, present, now):
+    for part in db.execute("""SELECT idx, data, attempts FROM frames
+            WHERE origin=? AND mid=? AND retry_at<=? ORDER BY retry_at, idx""",
+            (row["origin"], row["mid"], now)):
+        if not present & (1 << part["idx"]):
+            return dict(row, data=part["data"], attempts=part["attempts"])
+    return None
+
+
+def _eligible(store, destination, routes, policy, now):
+    remaining = store._route_budget()["remaining"]
+    eligible = []
+    reason = "no_path"
+    for route in sorted(routes, key=Route.rank):
+        refusal = policy.refusal(store.node, destination, route, now)
+        if not refusal and route.cost > remaining:
+            refusal = "route_budget_exceeded"
+        if not refusal:
+            eligible.append(route)
+        elif reason == "no_path":
+            reason = refusal
+    return eligible, reason
+
+
+def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy(), *, contact=None):
     """Reserve at most one frame. The harness decides whether the simulated transfer succeeds."""
     handle(destination)
     if type(routes) is not tuple or len(routes) > MAX_ROUTES or not all(isinstance(r, Route) for r in routes):
         raise ValueError("expected a bounded route snapshot")
+    partials = {}
+    if contact is not None:
+        routes = tuple(route for route in routes if route.path[0] == contact.node)
+        # Check consent before consulting the peer. Recheck under the reservation
+        # lock because expiry, offline state and remaining funds can change.
+        with store.transaction():
+            now = store._tick()
+            if store._offline():
+                return Decision("offline")
+            eligible, reason = _eligible(store, destination, routes, policy, now)
+            if not eligible:
+                return Decision(reason)
+        if contact.node != destination and not contact.relay:
+            return Decision("relay_disabled")
+        partials = _partials(contact, destination)
     with store.transaction() as db:
         now = store._tick()
         if store._offline():
             return Decision("offline")
-        remaining = store._route_budget()["remaining"]
-        eligible = []
-        reason = "no_path"
-        for route in sorted(routes, key=Route.rank):
-            refusal = policy.refusal(store.node, destination, route, now)
-            if not refusal and route.cost > remaining:
-                refusal = "route_budget_exceeded"
-            if not refusal:
-                eligible.append(route)
-            elif reason == "no_path":
-                reason = refusal
+        if partials is None:
+            return Decision("peer_offline")
+        eligible, reason = _eligible(store, destination, routes, policy, now)
         if not eligible:
             return Decision(reason)
 
@@ -119,6 +167,15 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
             if origin in policy.revoked:
                 reason = "untrusted"
                 continue
+            partial = partials.get((origin, row["mid"]))
+            if partial is not None:
+                count, priority, present = partial
+                if (count, priority) != (row["parts"], row["priority"]):
+                    reason = "fragment_conflict"
+                    continue
+                row = _missing_due(db, row, present, now)
+                if row is None:
+                    continue
             # Even fragments already awaiting retry must fit the selected path.
             hops = min(decode(part[0]).hops for part in db.execute(
                 "SELECT data FROM frames WHERE origin=? AND mid=?", (origin, row["mid"])))

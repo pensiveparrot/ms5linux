@@ -116,11 +116,11 @@ A partial set occupies one quota slot and cannot be forwarded or acknowledged. T
 
 The harness supplies a reachable destination and the outgoing payload limit. Call `next_outgoing(destination, limit)` to reserve one eligible frame. The scheduler skips the entire message if any fragment exceeds the outgoing payload limit. It charges no attempt in that case. Each fragment has its own retry deadline. It rotates across available priority bytes in ascending order with wraparound, separately for each destination. Within a class, the oldest eligible deadline goes first, then insertion order. This is a test policy pending the final priority definitions.
 
-Both scheduled and explicitly selected transmissions commit a retry deadline before returning bytes. The first delay is uniformly sampled between 0.5 and 1 second. Each subsequent window doubles up to a maximum window of 150 to 300 seconds. A crash after reservation can delay an unsent frame until its deadline. A failed transaction leaves the frame eligible. These reservations imply neither transmission nor delivery. Restarting a process in the same clock epoch preserves deadlines, attempt counts and the priority rotation. The store migrates versions 1 through 4 to version 5 in one transaction. Replay history starts empty because earlier versions kept no retired IDs. Version 4 retains admission limits already in use. Older versions start with full buckets. Version 3 retains partial assemblies and retry state. Each version 1 or 2 message becomes a single fragment. Version 1 messages retain their expiry. Version 2 additionally preserves retry deadlines, attempt counts, offline mode and priority rotation.
+Both scheduled and explicitly selected transmissions commit a retry deadline before returning bytes. The first delay is uniformly sampled between 0.5 and 1 second. Each subsequent window doubles up to a maximum window of 150 to 300 seconds. A crash after reservation can delay an unsent frame until its deadline. A failed transaction leaves the frame eligible. These reservations imply neither transmission nor delivery. Restarting a process in the same clock epoch preserves deadlines, attempt counts and the priority rotation. The store migrates versions 1 through 5 to version 6 in one transaction. Version 5 retains retired IDs. Earlier versions start with empty replay history. Version 4 retains admission limits already in use. Older versions start with full buckets. Version 3 retains partial assemblies and retry state. Each version 1 or 2 message becomes a single fragment. Version 1 messages retain their expiry. Version 2 additionally preserves retry deadlines, attempt counts, offline mode and priority rotation.
 
 `set_offline(True)` persists across connections and restarts. It stops new outgoing reservations, remote admission and notice exchange. It cannot retract bytes already handed to a caller. Local queueing, inbox reads, cancellation and expiry continue. `pending()` returns each eligible message key once. `queue_status()` counts all queued and relayed records including those waiting for retry, and reports frame bytes including headers but excluding serial prefixes and database overhead.
 
-The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, automatic missing-index exchange, physical storage failure and actual modem or cable operation still need qualification.
+The harness still drives contact order and polls for work. Link discovery, aggregate rate limits, authenticated receipts, missing-index exchange on the wire, physical storage failure and actual modem or cable operation still need qualification.
 
 ### Simulated route selection
 
@@ -131,6 +131,24 @@ Call `dispatch(store, destination, routes, policy)` to consider one due fragment
 For each scheduled message, prefer an eligible direct path. Then rank by lower cost, unmetered service, higher historical delivery percentage, lower queue delay and fewer hops. Resolve remaining ties deterministically. Require every fragment to fit the advertised payload and hop limits, including fragments waiting for retry. Keep an oversized message queued for a compatible path until expiry. The selector never splits protected data. A relay can hold a message during a partition without a known outgoing path.
 
 The result includes the selected route and frame on `reserved`. This commits the retry deadline without claiming transmission or custody. Other results explain a block such as `offline`, `no_path`, `dial_consent_required`, `payload_limit` or `hop_limit`. A blocked message consumes no attempt and does not prevent other eligible messages from using a contact. The harness remains responsible for passing the frame to the selected peer and returning any verified notices.
+
+### Resume a simulated contact
+
+Pass the next hop's open store as `contact` to select a due fragment the peer still needs. For example, after reopening relay B, use the following call on node A for a route to D through B.
+
+```python
+decision = dispatch(a, "D", routes, policy, contact=b)
+if decision.status == "reserved":
+    notice = b.accept(decision.packet)
+    if notice is not None:
+        a.acknowledge(notice)
+```
+
+Only paths starting at B participate. The sender checks route policy and available funds before consulting B and again when reserving the frame. The stores never hold both write locks at once. An offline peer returns `peer_offline`. An intermediate store must enable relaying.
+
+The simulator snapshots partial sets for D by origin and message ID. Each set uses a bitmap of up to 256 indices. A count or priority mismatch blocks that message with `fragment_conflict`. For matching sets the scheduler skips received indices and selects the earliest due missing fragment, breaking ties by index. If all gaps are waiting for retry, another queued message may use the contact. The path must still fit the entire message. Only a reservation consumes an attempt and route budget.
+
+The snapshot can go stale. It never proves custody or delivery. Complete sets follow normal retries so a lost notice can be recovered. This simulation assumes consistent fragment contents for each ID and defines no wire exchange. Omit `contact` for ordinary selection across all next hops.
 
 ### Cumulative route budget
 

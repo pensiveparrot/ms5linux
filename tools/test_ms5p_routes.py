@@ -212,6 +212,105 @@ class Contacts(unittest.TestCase):
         self.a.acknowledge(b.notice("A", MID))
         self.assertEqual(self.a.status("A", MID), "delivered")
 
+    def fragments(self, count=3):
+        self.a.cancel(MID)
+        self.a.forget("A", MID)
+        parts = [replace(DATA, frame=replace(DATA.frame, index=i, count=count, payload=bytes([i])))
+                 for i in range(count)]
+        for part in parts:
+            self.a.accept(part)
+        return parts
+
+    def test_restart_resume_only_gaps_then_recover_lost_receipt(self):
+        parts = self.fragments()
+        b = self.node("B", relay=True)
+        for i in (2, 0):
+            b.accept(self.a.outgoing("A", MID, index=i))
+        b.close()
+        self.now += SECOND
+        b = self.node("B", relay=True)
+        paid = replace(VIA, cost=2)
+        policy = replace(RELAYS, max_cost=2)
+        self.a.set_route_budget(2)
+        decision = dispatch(self.a, "D", (DIRECT, paid), policy, contact=b)
+        self.assertEqual(decision.route, paid)
+        self.assertEqual(decision.packet.frame.index, 1)
+        self.assertEqual(b.missing("A", MID), [1])
+        self.assertEqual(self.a.route_budget()["spent"], 2)
+        self.a.acknowledge(b.accept(decision.packet))
+        self.assertEqual(self.a.status("A", MID), "relayed")
+        d = self.node("D")
+        d.accept(parts[0])
+        d.accept(parts[2])
+        packet = dispatch(b, "D", (DIRECT,), contact=d).packet
+        self.assertEqual(packet.frame.index, 1)
+        lost = d.accept(packet)
+        self.assertEqual(b.status("A", MID), "queued")
+        retry = dispatch(b, "D", (DIRECT,), contact=d)
+        self.assertEqual(d.accept(retry.packet), lost)
+        self.assertEqual([item.payload for item in d.inbox()], [bytes(range(3))])
+        b.acknowledge(lost)
+        self.assertEqual(b.status("A", MID), "delivered")
+
+    def test_contact_backoff_skips_received_frames_without_charging(self):
+        parts = self.fragments(2)
+        d = self.node("D")
+        d.accept(parts[0])
+        paid = replace(DIRECT, cost=1)
+        policy = Policy(max_cost=1)
+        for due in (0, SECOND):
+            self.now = due
+            packet = dispatch(self.a, "D", (paid,), policy, contact=d).packet
+            self.assertEqual(packet.frame.index, 1)
+            self.assertEqual(dispatch(self.a, "D", (paid,), policy, contact=d).status, "no_due_frame")
+        self.assertEqual(self.a.route_budget()["spent"], 2)
+        self.assertEqual([r[0] for r in self.a.db.execute("SELECT attempts FROM frames ORDER BY idx")], [0, 2])
+        self.a.accept(replace(DATA, frame=replace(DATA.frame, message_id=MID[::-1])))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).packet.frame.message_id, MID[::-1])
+
+    def test_contact_last_index_in_maximum_set(self):
+        parts = self.fragments(256)
+        d = self.node("D")
+        for part in parts[:-1]:
+            d.accept(part)
+        packet = dispatch(self.a, "D", (DIRECT,), contact=d).packet
+        self.assertEqual(packet.frame.index, 255)
+        self.assertEqual(d.accept(packet).kind, "receipt")
+        self.assertEqual(d.inbox()[0].payload, bytes(range(256)))
+
+    def test_budget_changes_during_contact_snapshot(self):
+        d = self.node("D")
+        other = self.node("A")
+
+        def peer_clock():
+            # Another sender connection can commit while the peer is sampled.
+            other.set_route_budget(0)
+            return self.now
+
+        d.clock = peer_clock
+        paid = replace(DIRECT, cost=1)
+        decision = dispatch(self.a, "D", (paid,), Policy(max_cost=1), contact=d)
+        self.assertEqual(decision.status, "route_budget_exceeded")
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
+
+    def test_contact_checks_before_exchange(self):
+        d = self.node("D")
+        d.set_offline(True)
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "peer_offline")
+        self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=d).status, "no_path")
+        d.set_offline(False)
+        d.accept(replace(DATA, frame=replace(DATA.frame, count=2)))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "fragment_conflict")
+        b = self.node("B")
+        self.assertEqual(dispatch(self.a, "D", (VIA,), RELAYS, contact=b).status, "relay_disabled")
+        d.close()  # The following refusals must not query the peer.
+        revoked = Policy(revoked=frozenset({"D"}))
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), revoked, contact=d).status, "untrusted")
+        self.a.set_offline(True)
+        self.assertEqual(dispatch(self.a, "D", (DIRECT,), contact=d).status, "offline")
+        self.assertEqual(self.a.db.execute("SELECT attempts FROM frames").fetchone()[0], 0)
+
     def test_whole_message_and_priority(self):
         small = replace(DIRECT, limit=2)
         self.refused("payload_limit", small)
