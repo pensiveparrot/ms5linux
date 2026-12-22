@@ -59,6 +59,7 @@ def exercise(conn, log, phase, token, vm):
             for stage in (b"MS5 framebuffer=ready", b"MS5 keyboard=ps2",
                           b"MS5 trap-14 write-protection=ok",
                           b"MS5 trap-14 guard=ok nx=ok",
+                          b"MS5 frames=dynamic partial-oom=ok",
                           b"MS5 paging=owned stack=guarded text=rx data=nx"):
                 if stage not in data:
                     raise RuntimeError(f"missing boot evidence {stage!r}")
@@ -105,6 +106,15 @@ def exercise(conn, log, phase, token, vm):
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         wait_screen(vm, "clear.png", "cleared-again.png")
+    def free_frames():
+        conn.sendall(b"mem\r")
+        output = receive(b"ms5> ", b"mem\r\n")
+        return int(output.split(b"\r\n")[-2], 16)
+
+    baseline = free_frames()
+    if not 92 <= baseline < 1 << 20:
+        raise RuntimeError("invalid available frame count")
+
     def ticks():
         conn.sendall(b"ticks\r")
         output = receive(b"ms5> ", b"ticks\r\n")
@@ -119,7 +129,7 @@ def exercise(conn, log, phase, token, vm):
         if time.monotonic() >= tick_deadline:
             raise RuntimeError("timer failed to advance across input")
     conn.sendall(b"probe\r")
-    receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok")
+    receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok")
     conn.sendall(b"apps\r")
     receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\n")
     if phase == "bad-app":
@@ -127,7 +137,7 @@ def exercise(conn, log, phase, token, vm):
             conn.sendall(b"calc 6 * 7\r")
             receive(b"ms5> ", b"error: program unavailable")
         conn.sendall(b"probe\r")
-        receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok")
+        receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok")
     else:
         conn.sendall(b"calc 6 * 7\r")
         receive(b"ms5> ", b"\r\n42\r\n")
@@ -158,7 +168,7 @@ def exercise(conn, log, phase, token, vm):
             (b"write marker " + token, b"flushed"),
             (b"probe-restart", b"MS5 shell restart fault=6\r\nMS5 user-shell abi=1 bounds=ok"),
             marker,
-            (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok"),
+            (b"probe", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok"),
             (b"write note old text", b"flushed"),
             (b"pair | wc note", b"error: program unavailable"),
             (b"pair wc note |", b"error: program unavailable"),
@@ -214,6 +224,8 @@ def exercise(conn, log, phase, token, vm):
                 reply = receive(b"ms5> ", b"\r\n42\r\n")
                 if b"\r\n2 words, 8 bytes\r\n" not in reply or b"error:" in reply:
                     raise RuntimeError(repr(reply))
+    if free_frames() != baseline:
+        raise RuntimeError("leaked child frames")
     if phase == "write":
         vbox("controlvm", vm, "screenshotpng", OUT/"scroll.png")
     conn.sendall(b"halt\r")

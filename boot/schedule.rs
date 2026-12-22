@@ -128,7 +128,7 @@ unsafe fn load(
         reset_children();
         return false;
     }
-    let Some(space) = Space::load(index, program, args) else {
+    let Some(space) = Space::load(program, args) else {
         reset_children();
         return false;
     };
@@ -186,6 +186,11 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
         let c = &mut CHILDREN[CURRENT - 1];
         return match op {
             5 => c.mode,
+            16 | 17 => c
+                .space
+                .as_mut()
+                .and_then(|space| space.page(arg, op == 16))
+                .unwrap_or(usize::MAX),
             7 => {
                 // Arm only after the worker has set its register sentinels.
                 if arg == 1 {

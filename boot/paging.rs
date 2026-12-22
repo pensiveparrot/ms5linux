@@ -1,5 +1,5 @@
 //! Bootstrap address space for the 4 GiB VirtualBox profile.
-//! Only the boot CPU runs. Child frames are recycled within their reserved pool.
+//! Only the boot CPU runs. Unused conventional memory feeds the runtime allocator.
 use core::{
     arch::{asm, x86_64::__cpuid},
     ptr::{addr_of_mut, read_unaligned},
@@ -22,7 +22,7 @@ struct Frames<'a> {
 
 impl Frames<'_> {
     // UEFI descriptors need not be sorted. Skip runtime, low and high memory.
-    unsafe fn table(&mut self) -> Option<&'static mut [u64; 512]> {
+    unsafe fn next_page(&mut self) -> Option<usize> {
         while self.next >= self.end {
             let entry = self.entries.next()?;
             let p = entry.as_ptr();
@@ -35,11 +35,19 @@ impl Frames<'_> {
             if start >= LIMIT || start % PAGE != 0 || attr & (1 << 63) != 0 {
                 continue;
             }
+            let Some(end) = pages.checked_mul(PAGE).and_then(|n| start.checked_add(n)) else {
+                continue;
+            };
             self.next = start.max(0x100000);
-            self.end = start.checked_add(pages.checked_mul(PAGE)?)?.min(LIMIT);
+            self.end = end.min(LIMIT);
         }
         let frame = self.next;
         self.next = frame.checked_add(PAGE)?;
+        Some(frame)
+    }
+
+    unsafe fn table(&mut self) -> Option<&'static mut [u64; 512]> {
+        let frame = self.next_page()?;
         let table = &mut *(frame as *mut [u64; 512]);
         table.fill(0);
         Some(table)
@@ -133,12 +141,20 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     pt[1] = code.as_ptr() as u64 | 5;
     pt[2] = constants.as_ptr() as u64 | 5 | NX;
     pt[4] = stack.as_ptr() as u64 | 7 | NX;
-    // Reserve a bounded pool now. Only a live child owns these frames.
-    let mut pages = [[0usize; 7]; crate::process::SLOTS];
-    for addr in pages.iter_mut().flatten() {
-        *addr = frames.table()?.as_mut_ptr() as usize;
+    crate::process::configure(pdpt.as_ptr());
+    // Exercise a real partial allocation before admitting the rest of RAM.
+    for _ in 0..6 {
+        crate::frames::admit(frames.next_page()?)?;
     }
-    crate::process::reserve(pages, pdpt.as_ptr());
+    if crate::process::Space::load(None, &[]).is_some() || crate::frames::free() != 6 {
+        return None;
+    }
+    while let Some(addr) = frames.next_page() {
+        crate::frames::admit(addr)?;
+    }
+    if crate::frames::free() < crate::process::SLOTS * 7 {
+        return None;
+    }
     crate::schedule::configure(root.as_ptr() as usize, stack.as_ptr() as usize);
     // Enable NX and supervisor write protection. Clear PGE to evict any
     // inherited global translations. The new stack has Win64 shadow space.

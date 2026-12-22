@@ -4,6 +4,7 @@
 mod console;
 mod disk;
 mod font;
+mod frames;
 mod fs;
 mod kernel;
 mod keyboard;

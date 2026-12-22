@@ -6,6 +6,7 @@ pub extern "win64" fn start() -> ! {
         crate::traps::install();
     }
     print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
+    print(b"MS5 frames=dynamic partial-oom=ok\r\n");
     let keyboard = crate::keyboard::init();
     print(if keyboard {
         b"MS5 keyboard=ps2\r\n"

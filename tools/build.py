@@ -241,7 +241,8 @@ def build(power_test=False):
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
     for name in ("shell", *PROGRAMS):
         subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                        "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                        "-Copt-level=s" if name == "shell" else "-Copt-level=2",
+                        "-Cno-redzone=yes", "-Coverflow-checks=yes",
                         f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
         subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
                         "/base:0x100000000", "/subsystem:native", "/nodefaultlib",

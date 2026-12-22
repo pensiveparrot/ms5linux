@@ -18,7 +18,32 @@ fn stop(_: &core::panic::PanicInfo) -> ! {
 // All tasks address this unused word at the bottom of their private stack.
 const SENTINEL: *mut u64 = 0x100004000usize as *mut u64;
 
+fn map_page(index: usize) -> usize {
+    call(16, index, 0)
+}
+
 fn worker(mode: usize) -> ! {
+    // Fill the remaining quota and leave it mapped through exit or fault.
+    for index in 0..15 {
+        if map_page(index) != 0x100006000 + index * 4096 {
+            call(8, 1, 0);
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    let page = map_page(15);
+    let heap = page as *mut usize;
+    let memory = page == 0x100015000
+        && map_page(16) == usize::MAX
+        && map_page(15) == usize::MAX
+        && call(18, 0, 0) == usize::MAX
+        && unsafe { heap.read_volatile() == 0 };
+    if memory {
+        unsafe {
+            heap.write_volatile(mode);
+        }
+    }
     let clean = unsafe { core::ptr::read_volatile(SENTINEL) == 0 };
     unsafe {
         core::ptr::write_volatile(SENTINEL, mode as u64);
@@ -50,7 +75,13 @@ fn worker(mode: usize) -> ! {
     }
     let restored =
         gpr == mode && simd == mode && unsafe { core::ptr::read_volatile(SENTINEL) == mode as u64 };
-    let restricted = call(4, 0, 0) == usize::MAX
+    let restricted = memory
+        && unsafe { heap.read_volatile() == mode }
+        && call(17, 15, 0) == page
+        && call(17, 15, 0) == usize::MAX
+        && map_page(15) == page
+        && unsafe { heap.read_volatile() == 0 }
+        && call(4, 0, 0) == usize::MAX
         && call(14, 0, 0) == usize::MAX
         && call(13, 0, 0) == usize::MAX
         && call(6, 1, 0) == usize::MAX
@@ -130,7 +161,7 @@ fn probe() {
             return;
         }
     }
-    print(b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok\r\n");
+    print(b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok\r\n");
 }
 
 #[no_mangle]
@@ -140,7 +171,9 @@ pub extern "win64" fn shell() -> ! {
         worker(mode);
     }
     // Check unknown operations, supervisor pointers and a crossing end address.
-    if call(7, 4, 0) != usize::MAX
+    if call(16, 0, 0) != usize::MAX
+        || call(17, 0, 0) != usize::MAX
+        || call(7, 4, 0) != usize::MAX
         || call(99, 0, 0) != usize::MAX
         || call(1, 0x100000, 1) != usize::MAX
         || call(2, 0x100004fff, 2) != usize::MAX
@@ -195,7 +228,7 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"help" => {
                 print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS pair APP | APP ");
-                print(b"ticks probe probe-restart halt shutdown\r\n")
+                print(b"mem ticks probe probe-restart halt shutdown\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),
@@ -215,11 +248,11 @@ pub extern "win64" fn shell() -> ! {
                 call(14, 0, 0);
                 asm!("ud2", options(noreturn));
             },
-            b"ticks" => {
-                let ticks = call(3, 0, 0);
+            name @ (b"ticks" | b"mem") => {
+                let value = call(if name == b"mem" { 18 } else { 3 }, 0, 0);
                 let mut digits = [0u8; 16];
                 for (i, d) in digits.iter_mut().rev().enumerate() {
-                    let digit = ((ticks >> (i * 4)) & 15) as u8;
+                    let digit = ((value >> (i * 4)) & 15) as u8;
                     *d = if digit < 10 {
                         b'0' + digit
                     } else {

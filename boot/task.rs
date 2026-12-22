@@ -52,7 +52,7 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
-    if (5..=8).contains(&op) || op == 14 {
+    if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17) {
         return crate::schedule::operation(op, ptr);
     }
     if crate::schedule::child() && op != 3 && !(op == 1 && crate::schedule::application()) {
@@ -71,6 +71,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             // so the suspended syscall frame on IST2 remains intact.
             asm!("sti", "hlt", "cli");
         },
+        18 => crate::frames::free(),
         13 => {
             if let Some(root) = &mut *addr_of_mut!(ROOT) {
                 if root.sync() {

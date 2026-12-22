@@ -1,47 +1,56 @@
 //! One private address space per child. Allocation and release are serialized
 //! by the interrupt gates on the boot CPU. Never release the active CR3.
 use crate::{
+    frames::Frame,
     fs::Root,
     task::{BASE, IMAGE},
 };
-use core::ptr::{addr_of_mut, copy_nonoverlapping, write_bytes};
+use core::{
+    arch::asm,
+    ptr::{copy_nonoverlapping, write_volatile},
+};
 
 const NX: usize = 1 << 63;
 pub const SLOTS: usize = 4;
-static mut FREE: [Option<[usize; 7]>; SLOTS] = [None; SLOTS];
+const HEAP_START: usize = 6;
+const HEAP_PAGES: usize = 16;
 static mut SUPERVISOR: *const u64 = core::ptr::null();
 
-pub unsafe fn reserve(pages: [[usize; 7]; SLOTS], pdpt: *const u64) {
-    FREE = pages.map(Some);
+pub unsafe fn configure(pdpt: *const u64) {
     SUPERVISOR = pdpt;
 }
 
 pub struct Space {
-    index: usize,
-    pages: [usize; 7],
+    pages: [Frame; 7],
+    heap: [Option<Frame>; HEAP_PAGES],
     pub entry: usize,
 }
 
 impl Space {
     pub fn root(&self) -> usize {
-        self.pages[0]
+        self.pages[0].address()
     }
 
     // An early return drops the unpublished space and clears partial reads.
-    pub unsafe fn load(
-        index: usize,
-        program: Option<(&mut Root, usize)>,
-        args: &[u8],
-    ) -> Option<Self> {
+    pub unsafe fn load(program: Option<(&mut Root, usize)>, args: &[u8]) -> Option<Self> {
         if args.len() > 112 {
             return None;
         }
         let mut space = Self {
-            index,
-            pages: (*addr_of_mut!(FREE)).get_mut(index)?.take()?,
+            pages: [
+                Frame::take()?,
+                Frame::take()?,
+                Frame::take()?,
+                Frame::take()?,
+                Frame::take()?,
+                Frame::take()?,
+                Frame::take()?,
+            ],
+            heap: [const { None }; HEAP_PAGES],
             entry: 0,
         };
-        let [root, pdpt, pd, pt, code, constants, stack] = space.pages;
+        let [root, pdpt, pd, pt, code, constants, stack] =
+            space.pages.each_ref().map(Frame::address);
         space.entry = if let Some((volume, slot)) = program {
             if crate::disk::reads_file(slot) {
                 let name = args.split(|&c| c == b' ').next().unwrap_or_default();
@@ -72,18 +81,29 @@ impl Space {
         *(pt as *mut usize).add(4) = stack | 7 | NX;
         Some(space)
     }
-}
-
-impl Drop for Space {
-    fn drop(&mut self) {
-        unsafe {
-            for &address in &self.pages {
-                write_bytes(address as *mut u8, 0, 4096);
+    // Only the currently executing child can change its own leaf entries.
+    pub unsafe fn page(&mut self, index: usize, map: bool) -> Option<usize> {
+        let slot = self.heap.get_mut(index)?;
+        let offset = HEAP_START + index;
+        let address = BASE + offset * 4096;
+        let leaf = (self.pages[3].address() as *mut usize).add(offset);
+        if map {
+            if slot.is_some() {
+                return None;
             }
-            let Some(slot) = (*addr_of_mut!(FREE)).get_mut(self.index) else {
-                crate::halt();
-            };
-            *slot = Some(self.pages);
+            let frame = Frame::take()?;
+            write_volatile(leaf, frame.address() | 7 | NX);
+            *slot = Some(frame);
+        } else {
+            if slot.is_none() {
+                return None;
+            }
+            write_volatile(leaf, 0);
         }
+        asm!("invlpg [{}]",in(reg) address, options(nostack,preserves_flags));
+        if !map {
+            *slot = None;
+        }
+        Some(address)
     }
 }
