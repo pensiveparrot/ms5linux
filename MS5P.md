@@ -1,6 +1,6 @@
 # MS5P • peer networking during outages
 
-Protocol design draft 0.1. Experimental. Rust and Python framing prototypes share test vectors. Guest sockets, authenticated transport, persistent custody and network interoperability remain open.
+Protocol design draft 0.1. Experimental. Rust and Python framing prototypes share test vectors. A host-only simulation exercises durable single-frame custody. Guest sockets, authenticated transport, persistent guest custody and network interoperability remain open.
 
 ## Service model
 
@@ -76,6 +76,19 @@ These synthetic byte strings test framing only. The payloads have no cryptograph
 4. Acknowledge custody only after durable storage. Retry with bounded exponential backoff and jitter. Resume missing fragments after reconnect. Limit parallel copies, reject loops and reserve capacity for local traffic. Drop expired entries first and surface quota failures.
 5. Reassemble, authenticate and commit to the destination inbox before issuing a recipient receipt. Deduplicate retries even if the receipt was lost. Show queued, relayed, delivered, expired, cancelled or failed. Cancellation cannot recall copies already forwarded.
 6. For streams require an active route, flow control, congestion feedback, ordered delivery and explicit disconnect. Never imply that a queued stream is live. Internet bridging requires separate opt-in and a reachable gateway.
+
+## Offline custody simulation
+
+Run `python tools/test_ms5p_store.py -v` from the repository root for the [R05 outage drill](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link). The [host model](tools/ms5p_store.py) uses a separate temporary SQLite database for each simulated node through Python's standard library. The tests exchange synthetic messages in memory. They open no network connections. SQLite stays on the development host.
+
+The model accepts one DATA frame per message with up to 1024 opaque payload bytes. The harness supplies trusted origin, destination and notice issuer handles. Notices are test events with no wire representation. The model performs no authentication, encryption or key management. Use synthetic data only.
+
+- A local enqueue returns after commit. A relay accepts custody only with explicit relay consent. Each store uses an immediate transaction and full synchronization before returning a custody notice or receipt.
+- Pending keys survive a process restart. A retry subtracts elapsed monotonic time rounded up to seconds and spends one hop from the stored copy. A duplicate cannot reset the deadline. The harness supplies a clock epoch shared across processes on the same boot. Change it whenever continuity is uncertain. Reopening with a different epoch expires pending traffic. Backward time within an epoch blocks forwarding.
+- The inbox key is the origin and 16-byte message ID. Matching retries return the same receipt. Conflicting destinations, priorities or payloads fail. A custody notice advances the sender to `relayed`. Only a matching simulated recipient receipt advances it to `delivered`. A relay can return the committed receipt after reconnection.
+- Default limits are 256 records per node and 64 per origin. One slot is reserved for local traffic. Expired rows are reclaimed on admission. A full queue rejects new traffic without acknowledging custody. Cancellation stops local retries. Explicit deletion of a terminal record also discards its duplicate history. This model offers no replay protection after reclamation.
+
+The harness drives contact order and retries. Link discovery, automatic backoff, rate limits, authenticated receipts, durable fragment sets, physical storage failure and actual modem or cable operation still need qualification.
 
 ## Operating limits and verification
 

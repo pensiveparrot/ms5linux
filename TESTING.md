@@ -10,6 +10,12 @@ Follow the [pinned clean rebuild procedure](BOOT.md#pinned-clean-rebuild). Compa
 
 Run `python tools/test_ms5p.py` from the project root. The suite compiles the freestanding Rust library and runs its host tests with warnings treated as errors. Require both codecs to match the [shared binary vectors](MS5P.md#shared-framing-vectors) in both directions. Test truncated and concatenated records, one-byte reads, invalid headers and limits, and refusal before consuming an oversized body. Verify the Rust encoder leaves the destination untouched on failure. Check hop and custody limits, smaller outbound links, reordered and conflicting fragments, duplicate suppression, sender separation, expiry and a complete 256 KiB object. These checks do not cover authenticated delivery, actual link adapters or the R05 outage drill.
 
+## MS5P offline custody checks
+
+Run `python tools/test_ms5p_store.py -v` for the [host simulation](MS5P.md#offline-custody-simulation). Start disconnected, pass DATA from A to B, close B and reopen its database. Recover the pending key without an in-memory queue. Pass B's copy to C, discard C's first receipt, reopen C and retry. Require one inbox row. Keep A at `relayed` until the recipient receipt travels back through B. Reject a receipt issued by the relay.
+
+Repeat with expiry before the second contact, an uncertain clock epoch, conflicting retries, disabled relay consent, a smaller link limit, cancellation and exhausted quotas. Force SQLite's page limit to reject a write and verify no custody notice exists for it after reopen. Terminate a child process before commit and immediately after successful admission. Only the latter should leave a durable notice. These are local process and database tests. Physical power loss, authentication, live links and guest service recovery remain untested.
+
 ## Deliverables
 
 For the [experimental live ISO](BOOT.md#live-iso), run `python tools/test_build.py` after building. Check the El Torito checksum and EFI platform, volume length in both byte orders, FAT mirrors and boot file cluster chain. Compare the extracted EFI file with the live build and the embedded program records with the VDI. Run `python tools/live_smoke.py` to boot from optical media without a disk, then with a marked disposable 64 GiB dynamic control VDI. Each boot must start with an empty RAM session, run all four programs, retain the marker after a shell fault and power off through ACPI. Verify both media hashes after closing the VM. This covers live boot only. Physical host qualification remains open.
