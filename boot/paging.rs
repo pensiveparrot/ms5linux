@@ -98,7 +98,7 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     }
     let root = frames.table()?;
     let pdpt = frames.table()?;
-    root[0] = link(pdpt);
+    root[0] = link(pdpt) | 4;
     let mut address = 0usize;
     for directory in &mut pdpt[..4] {
         let pd = frames.table()?;
@@ -118,10 +118,25 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
             }
         }
     }
+    // The first four directories remain supervisor-only. A separate branch
+    // maps the shell above 4 GiB. The page below its stack stays absent.
+    let pd = frames.table()?;
+    let pt = frames.table()?;
+    pdpt[4] = link(pd) | 4;
+    pd[0] = link(pt) | 4;
+    let code = frames.table()?;
+    let constants = frames.table()?;
+    let stack = frames.table()?;
+    let source = crate::task::IMAGE.as_ptr().add(4);
+    core::ptr::copy_nonoverlapping(source, code.as_mut_ptr().cast::<u8>(), PAGE);
+    core::ptr::copy_nonoverlapping(source.add(PAGE), constants.as_mut_ptr().cast::<u8>(), PAGE);
+    pt[1] = code.as_ptr() as u64 | 5;
+    pt[2] = constants.as_ptr() as u64 | 5 | NX;
+    pt[4] = stack.as_ptr() as u64 | 7 | NX;
     // Enable NX and supervisor write protection. Clear PGE to evict any
     // inherited global translations. The new stack has Win64 shadow space.
     asm!(
-        "mov ecx, 0xc0000080", "rdmsr", "or eax, 0x800", "wrmsr",
+        "mov ecx, 0xc0000080", "rdmsr", "or eax, 0x800", "and eax, -2", "wrmsr",
         "mov rax, cr0", "or rax, 0x10000", "mov cr0, rax",
         "mov rax, cr4", "and rax, -129", "mov cr4, rax",
         "mov cr3, r8", "mov rsp, r9", "sub rsp, 32",

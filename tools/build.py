@@ -173,6 +173,36 @@ def test_archive_rejection(linker, obj):
     raise RuntimeError("static archive was accepted")
 
 
+def shell_image(payload):
+    """Pack the fixed-address shell as entry offset followed by RX and RO pages."""
+    pe = unpack_from("<I", payload, 60)[0]
+    entry = unpack_from("<I", payload, pe+40)[0]
+    if (unpack_from("<Q", payload, pe+48)[0] != 0x100000000 or
+            unpack_from("<II", payload, pe+144) != (0, 0)):
+        raise ValueError("unexpected shell base or imports")
+    image = bytearray(8192)
+    seen = set()
+    for i in range(unpack_from("<H", payload, pe+6)[0]):
+        s = pe + 264 + 40*i
+        name = bytes(payload[s:s+8]).rstrip(b"\0")
+        length, rva, size, start = unpack_from("<IIII", payload, s+8)
+        flags = unpack_from("<I", payload, s+36)[0]
+        if name == b".pdata" and flags & 0xa0000000 == 0:
+            continue  # no unwinder in the guest
+        if (name, rva, flags & 0xe0000000) not in {
+                (b".text",4096,0x60000000), (b".rdata",8192,0x40000000)}:
+            raise ValueError(f"unsupported shell section {name}")
+        if name in seen or not 0 < length <= size <= 4096 or start + size > len(payload):
+            raise ValueError("bad shell section extent")
+        if name == b".text" and not rva <= entry < rva + length:
+            raise ValueError("invalid shell entry")
+        seen.add(name)
+        image[rva-4096:rva-4096+length] = payload[start:start+length]
+    if len(seen) != 2:
+        raise ValueError("incomplete shell")
+    return pack("<I",entry) + image
+
+
 def build():
     OUT.mkdir(exist_ok=True)
     target = "x86_64-pc-windows-gnu"
@@ -181,6 +211,14 @@ def build():
     linker = base/"lib/rustlib"/target/"bin/rust-lld.exe"
     versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                    "user/shell.rs", "-o", "build/shell.obj"], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", "/entry:shell", "/fixed",
+                    "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
+                    "/timestamp:0", "/map:build/shell.map", "/out:build/shell.exe",
+                    "build/shell.obj"], cwd=ROOT, check=True)
+    (OUT/"shell.bin").write_bytes(shell_image((OUT/"shell.exe").read_bytes()))
     obj, efi = OUT/"boot.obj", OUT/"boot.efi"
     subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
                     "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
@@ -196,7 +234,7 @@ def build():
     disk.fat(payload)
     path = OUT/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), Path(__file__), obj, efi, path]
+    files = [*sorted((ROOT/"boot").glob("*.rs")), ROOT/"user/shell.rs", OUT/"shell.bin", Path(__file__), obj, efi, path]
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI"],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}

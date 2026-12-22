@@ -5,16 +5,17 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 ## M0 · Build foundation — OS-01
 
 - [ ] Resolve the Nix boundary in R01, pin build tools and document the source and dependency audit.
-- [ ] Define the x86-64 boot handoff, syscall ABI, source layout and serial test harness.
+- [x] Document the prototype x86-64 handoff, shell ABI, source layout and serial harness in [BOOT.md](BOOT.md).
 - [x] Build the experimental EFI image and standalone dynamic VDI writer.
 - [ ] Compare unsigned payloads from two clean hosts.
 
 ## M1 · Persistent guest — OS-01
 
 - [x] Install bootstrap page tables, a guarded stack and exception handlers. Exercise write protection, guard faults and NX in VirtualBox.
-- [ ] Implement verified EFI boot, timer and device interrupts, process address spaces, scheduler, user processes and shell.
+- [x] Enter the built-in serial shell at ring 3, validate syscall buffers and exercise periodic xAPIC interrupts.
+- [ ] Implement verified EFI boot, device interrupts, independent process address spaces, scheduling and user fault containment.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.
-- [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery in the serial monitor.
+- [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [ ] Implement durable general filesystem writes and shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [ ] Publish the experimental VDI with exact VirtualBox settings and serial logs.
 

@@ -7,6 +7,7 @@ mod kernel;
 mod memory;
 mod paging;
 mod serial;
+mod task;
 mod traps;
 
 use core::{arch::asm, panic::PanicInfo};

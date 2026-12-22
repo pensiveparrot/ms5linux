@@ -15,7 +15,15 @@ struct Pointer {
 struct Emergency([u8; 16384]);
 static mut EMERGENCY: Emergency = Emergency([0; 16384]);
 static mut TSS: [u8; 104] = [0; 104];
-static mut GDT: [u64; 5] = [0, 0x00af9a000000ffff, 0x00cf92000000ffff, 0, 0];
+static mut GDT: [u64; 7] = [
+    0,
+    0x00af9a000000ffff,
+    0x00cf92000000ffff,
+    0,
+    0,
+    0x00cff2000000ffff,
+    0x00affa000000ffff,
+];
 static mut IDT: [u128; 256] = [0; 256];
 
 fn gate(handler: usize) -> u128 {
@@ -132,10 +140,14 @@ pub unsafe fn install() {
     let ist = addr_of_mut!(EMERGENCY.0).add(1) as usize;
     write_unaligned((base as *mut u8).add(36).cast::<usize>(), ist);
     write_unaligned((base as *mut u8).add(102).cast::<u16>(), 104);
+    write_unaligned(
+        (base as *mut u8).add(44).cast::<usize>(),
+        crate::task::stack_top(),
+    );
     GDT[3] = 103 | ((base & 0xffffff) << 16) | (0x89 << 40) | (((base >> 24) & 255) << 56);
     GDT[4] = base >> 32;
     let gdt = Pointer {
-        limit: 39,
+        limit: 55,
         base: addr_of_mut!(GDT) as usize,
     };
     let idt = Pointer {
@@ -143,6 +155,11 @@ pub unsafe fn install() {
         base: addr_of_mut!(IDT) as usize,
     };
     (*addr_of_mut!(IDT)).fill(gate(ms5_unexpected as *const () as usize));
+    IDT[64] = gate(crate::task::ms5_tick as *const () as usize);
+    IDT[255] = gate(crate::task::ms5_spurious as *const () as usize);
+    // DPL 3. Use IST2 for calls, keeping the exception stack separate.
+    IDT[128] =
+        (gate(crate::task::ms5_call as *const () as usize) & !(7 << 32)) | (2 << 32) | (3 << 45);
     IDT[6] = gate(ms5_invalid as *const () as usize);
     IDT[8] = gate(ms5_double as *const () as usize);
     IDT[13] = gate(ms5_protection as *const () as usize);

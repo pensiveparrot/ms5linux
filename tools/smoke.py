@@ -36,13 +36,27 @@ def exercise(conn, log, phase, token):
                           b"MS5 paging=owned stack=guarded text=rx data=nx"):
                 if stage not in data:
                     raise RuntimeError(f"missing boot evidence {stage!r}")
+        if end == b"ms5> " and expected == b"MS5 KERNEL boot-services=off":
+            if b"MS5 user-shell abi=1 bounds=ok" not in data or b"MS5 timer=advancing" not in data:
+                raise RuntimeError("missing user task or timer evidence")
         if expected not in data:
             raise RuntimeError(repr(data[-500:]))
+        return bytes(data)
 
     if phase == "invalid":
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
     receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    def ticks():
+        conn.sendall(b"ticks\r")
+        output = receive(b"ms5> ", b"ticks\r\n")
+        return int(output.split(b"\r\n")[-2], 16)
+
+    first = ticks()
+    conn.sendall(b"pwz\x08d\r")
+    receive(b"ms5> ", b"/ (ahci)")
+    if ticks() <= first:
+        raise RuntimeError("timer failed to advance across input")
     marker = (b"cat marker", b"\r\n" + token + b"\r\n")
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")

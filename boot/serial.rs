@@ -27,9 +27,6 @@ pub fn print(bytes: &[u8]) {
     }
 }
 
-pub fn input() -> u8 {
-    while read(5) & 1 == 0 {
-        core::hint::spin_loop();
-    }
-    read(0)
+pub fn poll() -> Option<u8> {
+    (read(5) & 1 != 0).then(|| read(0))
 }
