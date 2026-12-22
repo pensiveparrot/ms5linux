@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+On a fresh boot run `vm registry` and check the creation hint. Save two plans with `vm wizard`, reopen the registry and press Down then O. Check `vm handles` lists only the second plan. Run `vm close 1`. The live smoke tests also exercise paging, wraparound, malformed records and the four-handle limit.
+
 Run `vm wizard Lab`, press Down and Esc, then check `cat Lab` reports an absent file. Repeat with Down and Enter. Expect `cat Lab` to show `MS5VM001 2 4096 dynamic 65536`. Check `vm wizard lab` refuses the conflicting name. Run `vm wizard Custom`, select 2 and press C, M and D once each. Check that the VDI estimate reads 2 to 131074 MiB. Press Enter and check `cat Custom` prints `MS5VM001 4 8192 dynamic 131072`. Both live smoke boots exercise all four presets, cancellation and the full table.
 
 Run `python tools/live_smoke.py` to check the startup menu, Tab completion of `menu` and all ten numeric commands with and without a control disk. In the packaged VM press F5, Right and Enter and check for `42`. Press F5, End and Esc and verify the preview disappears without changing the display. Type `pw`, press F5, then type `d` and Enter to verify the draft survives. Use `shutdown` to exit.

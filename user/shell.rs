@@ -366,6 +366,39 @@ fn browse(document: &mut [u8; 256], query: &[u8], deleted: bool) -> Option<(usiz
     }
 }
 
+fn registry() {
+    let mut index = 0usize;
+    loop {
+        let count = call(33, index, 0);
+        if !(1..=32).contains(&count) {
+            return;
+        }
+        let last = count.saturating_sub(1);
+        loop {
+            let key = call(0, 0, 0);
+            if key == 79 || key == 111 {
+                call(33, index, 2);
+                return;
+            }
+            index = match key {
+                1 => 0,
+                5 => last,
+                16 => if index == 0 { last } else { index.saturating_sub(1) },
+                14 => if index == last { 0 } else { index.saturating_add(1) },
+                2 => index.saturating_sub(5),
+                6 => index.saturating_add(5).min(last),
+                10 | 13 => {
+                    call(33, index, 1);
+                    return;
+                }
+                7 | 27 | 256..=258 => return,
+                _ => continue,
+            };
+            break;
+        }
+    }
+}
+
 fn wizard(document: &mut [u8; 256], name: &[u8]) {
     if name.len() > 16 {
         return print(b"usage: vm wizard NAME\r\n");
@@ -417,7 +450,7 @@ fn menu() {
         "  7  Large text     8  Normal text\r\n",
         "  9  Contrast       0  Color\r\n\r\n",
         "  menu  Shortcuts  help  Commands\r\n",
-        "  vm wizard NAME   New VM plan\r\n",
+        "  vm wizard NAME   vm registry\r\n",
         "  new NAME  edit NAME  deleted  shutdown\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
@@ -747,6 +780,7 @@ pub extern "win64" fn shell() -> ! {
         match command {
             b"" => {}
             b"menu" => menu(),
+            b"vm registry" => registry(),
             b"vm wizard" => print(b"usage: vm wizard NAME\r\n"),
             cmd if cmd.starts_with(b"vm wizard ") => {
                 wizard(&mut document, cmd.get(10..).unwrap_or_default());

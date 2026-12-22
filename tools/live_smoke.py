@@ -258,6 +258,7 @@ def exercise(conn, log, phase, token, vm):
         (b"rm renamed", b"saved in RAM only"),
         (b"rm scratch", b"saved in RAM only"),
         (b"cat session", b"error: absent"),
+        (b"vm reg\t", b"No saved VM plans. Try vm wizard Lab"),
         (b"vm wizard bad/name", b"usage: vm wizard NAME"),
         (b"vm w\t Trial\r2cmd\x07", b"canceled"),
         (b"cat Trial", b"error: absent"),
@@ -442,6 +443,10 @@ def exercise(conn, log, phase, token, vm):
          b"RAM MiB required=512 shortfall=512\r\nInitial VDI MiB required=2 shortfall=2"),
         (b"vm space", b"VDI estimate (MiB) virtual=4 initial=2 maximum=6"),
         *((f"vm create slot{i} 1 512 fixed 262144".encode(), b"saved in RAM only") for i in range(1, 30)),
+        (b"vm registry\r\x07", b"VM REGISTRY     1 / 30"),
+        (b"vm registry\r\x1b[C", b"slot5 [vCPU RAM-MiB mode disk-MiB]"),
+        (b"vm registry\r\x1b[A", b"slot29 [vCPU RAM-MiB mode disk-MiB]"),
+        (b"vm registry\r\x1b[C\x1b[D", b"Lab [vCPU RAM-MiB mode disk-MiB]"),
         (b"vm wizard Extra", b"error: full"),
         (b"vm plan Extra 1 512 fixed 2", b"Preview only. File table full."),
         (b"vm plan Lab 2 1024 fixed 8", b"Projected valid plans=30 vCPU=31\r\n"
@@ -454,8 +459,10 @@ def exercise(conn, log, phase, token, vm):
         (b"vm update Lab 2 1024 fixed 8", b"saved in RAM only"),
         (b"vm handles", b"handle 1 Lab vCPU=1 RAM-MiB=512 backed-KiB=8 stopped\r\nVM handles=1"),
         (b"vm open Lab", b"Stopped VM handle 2"),
-        (b"vm open slot1", b"Stopped VM handle 3"),
+        (b"vm registry\r\x1b[Bo", b"Stopped VM handle 3"),
+        (b"vm handles", b"handle 3 slot1 vCPU=1 RAM-MiB=512"),
         (b"vm open slot2", b"Stopped VM handle 4"),
+        (b"vm registry\rO", b"error: close a VM handle first"),
         (b"vm open Lab", b"error: close a VM handle first"),
         (b"vm copy 1", b"error: close a VM handle first"),
         (b"vm diff 1 2", b"error: VM memory sizes differ"),
@@ -901,7 +908,9 @@ def exercise(conn, log, phase, token, vm):
         (b"6", b"vm media\r\nOffline profile only."),
         (b"cat session", b"\r\n" + token + b"\r\n"),
     ]:
-        conn.sendall(line if line.endswith(b"\x07") else line + b"\r")
+        immediate = line.endswith(b"\x07") or (
+            line.startswith(b"vm registry\r") and line.endswith((b"o", b"O")))
+        conn.sendall(line if immediate else line + b"\r")
         receive(prompt, expected)
     conn.sendall(b"shutdown\r")
     receive(b"MS5 shutdown discarding RAM files\r\n", b"MS5 shutdown discarding RAM files")

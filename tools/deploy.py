@@ -106,14 +106,18 @@ Full commands work too.
     display normal
     vm caps
     vm wizard Lab
-    vm show Lab
+    vm registry
+    vm handles
+    vm close 1
     vm media create 8
     vm media inspect 1
     shutdown
 
 In vm wizard Lab, press 2 for a dynamic disk, then C, M and D once each.
 Expect 4 CPUs, 8192 MiB RAM and 131072 MiB disk. Press Enter to save.
-The plan lives in RAM until shutdown. No disk is allocated or VM started.
+Press O in vm registry to open a stopped handle for Lab. Check vm handles
+and close the displayed ID (1 on a fresh boot). No guest runs. Live plans
+disappear at shutdown.
 
 After new note, type the next line at edit> and press Enter to create
 the file. After cat note, press F6 or type files to browse local files.

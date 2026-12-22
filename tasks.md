@@ -157,6 +157,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.
 - [x] Create and review stopped machine profiles on the development host. Save CPU, RAM, VDI identity, read-only ISO and boot order. Test cancellation, process restart, media changes and two external boots.
 - [x] Add host manager presets for a prepared 64 GiB installer disk and an independent recovery clone. Reopen saved profiles in separate processes, install offline, eject the ISO and verify both recovery generations on the external host.
+- [x] Browse saved VM plans in a paged console registry, inspect settings and open a stopped handle by selection.
 - [x] Adjust CPU, RAM and disk choices in the guest VM wizard and preview initial and maximum VDI size before saving.
 - [x] Preview and save offline live, dynamic, fixed and install presets from `vm wizard NAME`. Reject name conflicts and a full table.
 - [x] Save and list VM plans in the guest shell. Import a reviewed plan from a stopped VDI on the development host, install onto the new target and verify persistence across external cold boots.

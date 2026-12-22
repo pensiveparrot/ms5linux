@@ -1139,6 +1139,21 @@ Run `vm show Lab` to review it. Saving only creates a text record. It allocates
 no disk and starts no VM. The live ISO loses the plan at shutdown. For host
 import, use the writable guest VDI and shut it down after saving.
 
+### Browse saved VM plans
+
+Run `vm registry`. The browser lists valid saved plans in file slot order,
+five per page. Use Up and Down to select a plan or Left and Right to move
+five places. Home and End jump to the first and last plans.
+
+- Press Enter to print settings and VDI estimates and return to the prompt.
+- Press O to open a stopped handle using the selected settings. This has
+  the same effect as `vm open NAME` without an archive. It starts no guest.
+  Check `vm handles` and release the handle with `vm close ID`.
+- Press Esc or Ctrl-G to leave without opening a handle.
+
+Use `vm audit` to find malformed records and host name conflicts. Use
+`vm wizard Lab` to add a plan when the registry is empty.
+
 ### Guest VM plans
 
 For a diskless session, save `vm create Demo 1 1024 live 0` on a writable guest volume. Shut down and review the import on the host.

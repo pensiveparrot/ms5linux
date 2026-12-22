@@ -170,6 +170,17 @@ fn display(name: &[u8], plan: &Plan) {
     resources.estimate();
 }
 
+fn report_open(result: Result<u32, &'static [u8]>) {
+    match result {
+        Ok(id) => {
+            print(b"Stopped VM handle ");
+            decimal(id);
+            print(b" (8 KiB backed)\r\n");
+        }
+        Err(message) => print(message),
+    }
+}
+
 impl Root {
     fn audit_plans(&self) {
         // Only decoded plans participate in host import name conflicts.
@@ -259,6 +270,66 @@ impl Root {
         } else {
             b"Preview only. File table full. Free a slot before creating a plan.\r\n"
         });
+    }
+
+    // Resolve the selection from current files on every preview, show or open.
+    pub(crate) fn registry(&mut self, index: usize, action: usize) -> usize {
+        self.review = None;
+        if index >= 32 || action > 2 {
+            return usize::MAX;
+        }
+        let mut rows = [0usize; 32];
+        let mut count = 0usize;
+        for (slot, file) in self.current.files.iter().enumerate() {
+            if is_plan(unpack(&file.text)) {
+                if let Some(row) = rows.get_mut(count) {
+                    *row = slot;
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+        if index >= count {
+            print(b"No saved VM plans. Try vm wizard Lab\r\n");
+            return 0;
+        };
+        let Some(file) = self.current.files.get(rows[index]) else {
+            return usize::MAX;
+        };
+        let name = unpack(&file.name);
+        let Some(plan) = decode(unpack(&file.text)) else {
+            return usize::MAX;
+        };
+        if action != 0 {
+            print(LIMIT);
+            if action == 1 {
+                display(name, &plan);
+            } else {
+                report_open(self.handles.open(name, plan.cpus, plan.ram, plan.capacity));
+            }
+            return 0;
+        }
+        crate::serial::clear();
+        print(b"  VM REGISTRY     ");
+        decimal((index as u32).wrapping_add(1));
+        print(b" / ");
+        decimal(count as u32);
+        print(b"    Offline\r\n\r\n");
+        for (i, &slot) in rows.iter().enumerate() {
+            if i < count && i / 5 == index / 5 {
+                let Some(row) = self.current.files.get(slot) else {
+                    return usize::MAX;
+                };
+                print(if i == index { b"> " } else { b"  " });
+                print(unpack(&row.name));
+                print(b"\r\n");
+            }
+        }
+        print(b"\r\n  vCPU RAM-MiB mode disk-MiB\r\n  ");
+        print(plan.data);
+        print(b"\r\n  Boot: ");
+        print(plan.boot);
+        print(b"    UEFI   AHCI\r\n\r\n  Up/Down select   Left/Right page\r\n  Enter details    O open stopped\r\n  Esc exit\r\n");
+        count
     }
 
     fn totals(&self, list: bool) -> Resources {
@@ -847,7 +918,7 @@ impl Root {
             print(b"vm load|verify|hex ID BYTE_OFFSET FILE\r\n");
             print(b"vm pages ID | vm map|unmap ID FIRST_PAGE COUNT\r\n");
             print(b"vm open NAME [ARCHIVE [previous]] | vm handles | vm copy ID | vm diff LEFT_ID RIGHT_ID | vm close ID\r\n");
-            print(b"vm wizard NAME\r\n");
+            print(b"vm wizard NAME | vm registry\r\n");
             return print(b"vm caps | vm list | vm audit | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
@@ -870,14 +941,7 @@ impl Root {
                     } else {
                         self.handles.open(name, cpus, ram, capacity)
                     };
-                    match result {
-                        Ok(id) => {
-                            print(b"Stopped VM handle ");
-                            decimal(id);
-                            print(b" (8 KiB backed)\r\n");
-                        }
-                        Err(message) => print(message),
-                    }
+                    report_open(result);
                 } else {
                     display(name, &value);
                 }

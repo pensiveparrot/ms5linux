@@ -375,6 +375,9 @@ def package():
                 or b"cat Trial\r\nMS5VM001 2 4096 install 65536\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 4 8192 dynamic 131072\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 8 16384 fixed 131072\r\n" not in log
+                or b"VM REGISTRY     1 / 30" not in log
+                or b"slot5 [vCPU RAM-MiB mode disk-MiB]" not in log
+                or b"handle 3 slot1 vCPU=1 RAM-MiB=512" not in log
                 or b"vm wizard trial\r\nerror: exists" not in log
                 or b"Restore as> oldbee\r\nsaved in RAM only" not in log
                 or b"Rename to> archive\r\nsaved in RAM only" not in log

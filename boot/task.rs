@@ -109,6 +109,12 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         },
         18 => crate::frames::free(),
         23 => cfg!(live) as usize, // Shell-only boot mode query.
+        33 => {
+            let Some(root) = &mut *addr_of_mut!(ROOT) else {
+                return usize::MAX;
+            };
+            root.registry(ptr, len)
+        }
         24..=32 => {
             // A writable editor record must fit entirely in the private stack page.
             if !(BASE + 16384..=BASE + 20480 - 256).contains(&ptr) || len > 240 {
@@ -208,7 +214,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
-                    "vm wizard NAME  Choose an offline VM plan\r\n",
+                    "vm wizard NAME  New plan    vm registry  Browse plans\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),
                     (2, b"pwd") => serial::print(if cfg!(live) {
