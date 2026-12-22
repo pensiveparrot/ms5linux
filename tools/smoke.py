@@ -114,6 +114,20 @@ def history_checks(conn, receive, vm):
     receive(b"c", b"c")
     submit(b" 8 * 9", b"\r\n72")
     submit(b"\x10", b"calc 8 * 9\r\n72")
+    # The guest must execute the edited line, including edits after recall.
+    submit(b"calc 4  5\x1b[D\x1b[D*", b"\r\n20")
+    submit(b"\x1b[A\x1b[D\x1b[3~6", b"\r\n24")
+    submit(b"alc 7 * 8\x1b[Hc\x1b[F", b"\r\n56")
+    submit(b"calc 8x * 9" + b"\x02"*4 + b"\x08\x05", b"\r\n72")
+    submit(b"bad\x15calc 11 * 11", b"\r\n121")
+    submit(b"write abort bad\x1b[Z", b"error: unsupported escape sequence")
+    submit(b"cat abort", b"error: absent")
+    # Home, Delete, End, Left, Right, Enter on the virtual PS/2 keyboard.
+    conn.sendall(b"xcalc 7 * 9")
+    receive(b"xcalc 7 * 9", b"xcalc 7 * 9")
+    vbox("controlvm", vm, "keyboardputscancode", *(
+        "e0 47 e0 c7 e0 53 e0 d3 e0 4f e0 cf e0 4b e0 cb e0 4d e0 cd 1c 9c").split())
+    receive(b"ms5> ", b"\r\n63\r\n")
 
 
 def exercise(conn, log, phase, token, vm):

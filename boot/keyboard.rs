@@ -135,6 +135,11 @@ pub fn receive() -> Option<char> {
                 if compose.is_none() {
                     match scan {
                         0x1c => return Some('\r'),
+                        0x47 => return Some('\x01'), // Home
+                        0x4b => return Some('\x02'), // Left
+                        0x53 => return Some('\x04'), // Delete
+                        0x4f => return Some('\x05'), // End
+                        0x4d => return Some('\x06'), // Right
                         0x48 => return Some('\x10'), // Up, like serial Ctrl-P
                         0x50 => return Some('\x0e'), // Down, like serial Ctrl-N
                         _ => {}

@@ -18,6 +18,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Tab completion](BOOT.md#complete-a-name-with-tab).** Complete commands, installed program names, source filenames and saved VM plans. Ambiguous matches stop at their shared prefix. Press Enter to run the line.
 
+**[Command editing](BOOT.md#edit-a-command-line).** Move with Left, Right, Home and End. Insert text or use Backspace and Delete on the guest keyboard or over COM1.
+
 **[Shell history](BOOT.md#recall-shell-commands).** Use Up and Down on the guest keyboard or Ctrl-P and Ctrl-N over COM1 to recall and edit the last seven commands. Press Enter to run the displayed line.
 
 **[Guest storage](BOOT.md#inspect-guest-storage).** Use `df` to check free file slots and append space, `du` to list text sizes and `stat NAME` to compare current and previous file lengths.

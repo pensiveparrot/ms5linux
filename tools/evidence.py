@@ -150,6 +150,8 @@ def package():
                 or b"revert draft confirm\r\nsaved in RAM only" not in log
                 or b"previous draft\r\nnew\r\n" not in log
                 or b"replace draft /text/new/\r\nsaved in RAM only" not in log
+                or log.count(b"cat draft\r\nab\r\n") != 2
+                or b"cat draft\r\na\xc3\xa9c\r\n" not in log
                 or b"cat draft\r\naaaaaaa\r\n" not in log
                 or b"calc 6 * 7\x08 \x088\r\n48\r\n" not in log
                 or b"cat draft\r\ntext\r\n" not in log
@@ -261,6 +263,12 @@ def package():
             raise ValueError(f"missing recovery refusal: {phase}")
 
     edits = files["build/write.log"]
+    if (b"calc 4 * 5\x08\x08 5\r\n20\r\n" not in edits
+            or b"calc 4 * 6\r\n24\r\n" not in edits
+            or b"calc 7 * 9\x089\r\n63\r\n" not in edits
+            or b"write abort bad\r\nerror: unsupported escape sequence" not in edits
+            or b"cat abort\r\nerror: absent" not in edits):
+        raise ValueError("missing shell editing evidence")
     if (edits.count(b"calc 8 * 9\r\n72\r\n") < 2
             or b"run wc draft\r\n1 words, 5 bytes" not in edits
             or b"cat alpha2\r\nsecond" not in edits

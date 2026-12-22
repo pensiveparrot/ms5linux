@@ -6,6 +6,7 @@ use core::ptr::addr_of_mut;
 struct Queue {
     events: [u32; 512],
     decoder: crate::text::Decoder,
+    escape: u8,
     head: u16,
     tail: u16,
     keyboard: u32,
@@ -16,6 +17,7 @@ struct Queue {
 const EMPTY: Queue = Queue {
     events: [0; 512],
     decoder: crate::text::Decoder::EMPTY,
+    escape: 0,
     head: 0,
     tail: 0,
     keyboard: 0,
@@ -37,6 +39,45 @@ impl Queue {
     }
 
     fn serial_byte(&mut self, byte: u8) {
+        // Decode terminal keys before multiplexing serial and PS/2 events.
+        // Retain incomplete sequences across FIFO reads, never across lines.
+        if self.decoder.complete() {
+            let state = self.escape;
+            self.escape = 0;
+            let key = match (state, byte) {
+                (_, 27) => {
+                    self.escape = 27;
+                    return;
+                }
+                (27, b'[' | b'O') => {
+                    self.escape = byte;
+                    return;
+                }
+                (b'[', b'1' | b'3' | b'4' | b'7' | b'8') => {
+                    self.escape = byte;
+                    return;
+                }
+                (b'[' | b'O', b'A') => 16,
+                (b'[' | b'O', b'B') => 14,
+                (b'[' | b'O', b'C') => 6,
+                (b'[' | b'O', b'D') => 2,
+                (b'[' | b'O', b'H') | (b'1' | b'7', b'~') => 1,
+                (b'[' | b'O', b'F') | (b'4' | b'8', b'~') => 5,
+                (b'3', b'~') => 4,
+                (0, _) => 0,
+                _ => {
+                    self.push(258);
+                    if matches!(byte, 10 | 13) {
+                        self.push(byte as u32);
+                    }
+                    return;
+                }
+            };
+            if key != 0 {
+                self.push(key);
+                return;
+            }
+        }
         match self.decoder.feed(byte) {
             Ok(Some(ch)) => self.character(ch),
             Ok(None) => {}

@@ -166,6 +166,68 @@ fn probe() {
     print(b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok\r\n");
 }
 
+fn previous(line: &[u8], end: usize) -> usize {
+    call(21, line.as_ptr() as usize, end).min(end)
+}
+
+// Walk the same group boundaries as Backspace. Stop on or just after
+// the requested byte when an edit joins two previously separate groups.
+fn rewind(line: &[u8], mut end: usize, target: usize, erase: bool) -> usize {
+    while end > target {
+        let start = previous(line, end);
+        if start < target || start >= end {
+            break;
+        }
+        print(if erase { b"\x08 \x08" } else { b"\x08" });
+        end = start;
+    }
+    end
+}
+
+fn forward(line: &[u8], start: usize, end: usize) {
+    if let Some(bytes) = line.get(start..end).filter(|s| !s.is_empty()) {
+        print(bytes);
+    }
+}
+
+fn next_group(line: &[u8], pos: usize, mut end: usize) -> usize {
+    while end > pos {
+        let start = previous(line, end);
+        if start <= pos || start >= end {
+            break;
+        }
+        end = start;
+    }
+    end
+}
+
+fn edit(
+    line: &mut [u8; 112],
+    n: &mut usize,
+    pos: &mut usize,
+    start: usize,
+    end: usize,
+    insert: &[u8],
+) {
+    let mut result = [0u8; 112];
+    let prefix = line.get(..start).unwrap_or_default();
+    let suffix = line.get(end..*n).unwrap_or_default();
+    let target = prefix.len().saturating_add(insert.len());
+    let size = target.saturating_add(suffix.len());
+    for (out, byte) in result
+        .iter_mut()
+        .zip(prefix.iter().chain(insert).chain(suffix))
+    {
+        *out = *byte;
+    }
+    forward(line, *pos, *n);
+    rewind(line, *n, 0, true);
+    *line = result;
+    *n = size;
+    forward(line, 0, size);
+    *pos = rewind(line, size, target, false);
+}
+
 #[no_mangle]
 pub extern "win64" fn shell() -> ! {
     let mode = call(5, 0, 0);
@@ -217,6 +279,8 @@ pub extern "win64" fn shell() -> ! {
         let mut cursor = head;
         let mut line = [0u8; 112];
         let mut n = 0;
+        let mut pos = 0;
+        let mut unsupported = false;
         let mut overflow = false;
         let mut invalid = false;
         let mut completing = false;
@@ -232,8 +296,32 @@ pub extern "win64" fn shell() -> ! {
                 call(0, 0, 0)
             };
             match c {
-                9 if n != 0 && !invalid && !overflow => completing = true,
-                13 | 10 => break,
+                9 if n != 0 && pos == n && !invalid && !overflow => completing = true,
+                13 | 10 => {
+                    forward(&line, pos, n);
+                    break;
+                }
+                1 => pos = rewind(&line, pos, 0, false),
+                2 if pos > 0 => {
+                    pos = previous(&line, pos);
+                    print(b"\x08");
+                }
+                5 | 6 if pos < n => {
+                    let end = if c == 5 { n } else { next_group(&line, pos, n) };
+                    forward(&line, pos, end);
+                    pos = end;
+                }
+                4 if pos < n => {
+                    let start = pos;
+                    let end = next_group(&line, pos, n);
+                    edit(&mut line, &mut n, &mut pos, start, end, b"");
+                }
+                21 => {
+                    forward(&line, pos, n);
+                    rewind(&line, n, 0, true);
+                    n = 0;
+                    pos = 0;
+                }
                 16 | 14 if !overflow && !invalid => {
                     let next = if c == 16 {
                         let older = cursor.wrapping_sub(1) & 7;
@@ -250,39 +338,50 @@ pub extern "win64" fn shell() -> ! {
                     } else {
                         continue;
                     };
-                    while n > 0 {
-                        let start = call(21, line.as_ptr() as usize, n);
-                        if start >= n {
-                            break;
-                        }
-                        n = start;
-                        print(b"\x08 \x08");
-                    }
+                    forward(&line, pos, n);
+                    rewind(&line, n, 0, true);
                     cursor = next;
                     line = history[next];
                     n = lengths[next];
+                    pos = n;
                     if n != 0 {
                         print(line.get(..n).unwrap_or_default());
                     }
                 }
-                8 | 127 if n > 0 => {
-                    let start = call(21, line.as_ptr() as usize, n);
-                    if start < n {
+                8 | 127 if pos > 0 => {
+                    let start = previous(&line, pos);
+                    if pos < n {
+                        let end = pos;
+                        edit(&mut line, &mut n, &mut pos, start, end, b"");
+                    } else if start < n {
                         n = start;
+                        pos = n;
                         print(b"\x08 \x08");
                     }
                 }
                 256 => overflow = true,
                 257 => invalid = true,
-                32..=126 | 258..=0xffff_ffff => {
+                258 => unsupported = true,
+                32..=126 | 259..=0xffff_ffff => {
                     let bytes = (c as u32).to_le_bytes();
                     let len = 4 - (c as u32).leading_zeros() as usize / 8;
-                    if let Some(dest) = line.get_mut(n..n.saturating_add(len)) {
+                    if pos < n && n.saturating_add(len) <= line.len() {
+                        let start = pos;
+                        edit(
+                            &mut line,
+                            &mut n,
+                            &mut pos,
+                            start,
+                            start,
+                            bytes.get(..len).unwrap_or_default(),
+                        );
+                    } else if let Some(dest) = line.get_mut(n..n.saturating_add(len)) {
                         for (out, byte) in dest.iter_mut().zip(bytes) {
                             *out = byte;
                         }
                         print(dest);
                         n = n.saturating_add(len);
+                        pos = n;
                     } else {
                         overflow = true;
                     }
@@ -291,6 +390,10 @@ pub extern "win64" fn shell() -> ! {
             }
         }
         print(b"\r\n");
+        if unsupported {
+            print(b"error: unsupported escape sequence\r\n");
+            continue;
+        }
         if invalid {
             print(b"error: invalid UTF-8\r\n");
             continue;
@@ -308,6 +411,7 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"help" => {
                 for chunk in concat!(
+                    "Left/Right Home/End Delete edit the line. Ctrl-U clears it.\r\n",
                     "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",
                     "find TEXT preview|replace NAME /old/new/\r\n",

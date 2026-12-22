@@ -34,6 +34,12 @@ def exercise(conn, log, phase, token, vm):
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
         (b"previous", b"\r\ncapture\r\n"),
+        ("write draft ae\u0301b".encode() + b"\x1b[D\x08", b"saved in RAM only"),
+        (b"cat draft", b"\r\nab\r\n"),
+        ("write draft a\U0001f469\u200d\U0001f4bbb".encode() + b"\x1b[D\x1b[D\x1b[3~", b"saved in RAM only"),
+        (b"cat draft", b"\r\nab\r\n"),
+        (b"write draft ac\x1b[D" + "é".encode(), b"saved in RAM only"),
+        (b"cat draft", b"\r\na\xc3\xa9c\r\n"),
         (b"write draft text", b"saved in RAM only"),
         (b"rm draft", b"saved in RAM only"),
         (b"restore draft draft", b"saved in RAM only"),

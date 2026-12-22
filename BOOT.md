@@ -152,9 +152,19 @@ Completion is case-sensitive. With files named alpha1 and alpha2, typing `cat al
 
 Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update` and `vm plan`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
 
+## Edit a command line
+
+At `ms5>`, type `calc 4  5` with two spaces. Press Left twice, type `*` and press Enter. The result is 20.
+
+Use Left and Right to move one text group, Home and End to jump, Backspace to remove the preceding group and Delete to remove the following one. Tab completes names only at the end. Enter submits the whole line from any position.
+
+COM1 accepts ANSI cursor keys and Delete. Ctrl-A and Ctrl-E jump to the start and end, Ctrl-B and Ctrl-F move left and right, Ctrl-D deletes forward and Ctrl-U clears the draft. An unsupported escape sequence rejects the line at Enter. Clearing the draft cannot undo an input error or overflow.
+
+The limit is 112 UTF-8 bytes. The shell uses the same grouping rules as Backspace for combining marks and joined emoji. Redrawing assumes one column per group, so wide glyphs and wrapped lines can display incorrectly on serial terminals.
+
 ## Recall shell commands
 
-At the `ms5>` prompt, use Up for older commands and Down for newer ones. On a serial terminal send Ctrl-P and Ctrl-N. The shell does not decode ANSI arrow sequences from COM1.
+At the `ms5>` prompt, use Up for older commands and Down for newer ones. COM1 also accepts Ctrl-P and Ctrl-N.
 
 Try `calc 6 * 7`, press Enter, then Up. Backspace over the 7, type 8 and press Enter. The result is 48. The original command is still available two steps back. If you started typing before pressing Up, return to the newest position with Down to retrieve your draft. Navigating away from an edited recall discards those unsent changes.
 
@@ -699,7 +709,7 @@ For all tasks, offsets in the following description are relative to 4 GiB. Offse
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
-- **0** consumes the next keyboard or serial event. UTF-8 bytes occupy the low one to four bytes, first byte least significant, with zero padding. Event 256 signals overflow and 257 signals invalid text. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
+- **0** consumes the next keyboard or serial event. UTF-8 bytes occupy the low one to four bytes, first byte least significant, with zero padding. Event 256 signals overflow, 257 signals invalid text and 258 signals an unsupported serial escape sequence. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
 - **2** submits a printable filesystem command, `pwd`, `layout`, `display`, `mem`, `ticks` or `irqs` and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The ticks command displays it in hexadecimal through call 2. The count is uncalibrated and may miss time during long kernel calls.
