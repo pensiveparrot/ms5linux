@@ -627,7 +627,27 @@ Expect two independent blank disks of 8 MiB each and zero different sectors. Cre
 
 Clone a detached disk to keep an independent copy before experimenting. Both disks count toward the four detached slots. Compare accepts distinct detached disks of equal capacity and counts differences by sector number, including sectors present on only one disk. Attach a disk to a stopped handle to read or write sectors. Detach it again to inspect or compare using its new ID.
 
-**RAM disks disappear on shell restart or shutdown.** Use the [offline disk editor](#offline-disk-editor) on the development host for persistent VDI files.
+**RAM disks disappear on shell restart or shutdown.** Save an archive first to keep a copy on a persistent root. Use the [offline disk editor](#offline-disk-editor) on the development host for VDI files.
+
+### Save and restore a RAM disk
+
+On a persistent boot, detach the disk and check its ID with `vm media`. Choose an unused archive name of up to 13 filename characters. For example, to save detached disk 1, run the following commands.
+
+~~~text
+df
+vm media save 1 backup
+~~~
+
+Wait for `flushed`. On the live and recovery ISOs, `saved in RAM only` means the archive also disappears at shutdown. On a later boot of the same persistent guest, run the following commands.
+
+~~~text
+vm media restore backup
+vm media
+~~~
+
+Restore creates an independent detached disk with a fresh ID. Use that ID to [attach it to an empty drive](#move-a-ram-disk-between-stopped-handles). Subsequent writes change only the RAM copy. Save again under a new name to keep those edits.
+
+An archive occupies one file for a blank disk, three for one nonzero sector and up to 24 for eight. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
 
 ### Move a RAM disk between stopped handles
 

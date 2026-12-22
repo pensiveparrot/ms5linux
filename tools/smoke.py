@@ -528,6 +528,9 @@ def exercise(conn, log, phase, token, vm):
             (b"vm media clone 1", b"Detached RAM disk 3"),
             (b"vm media inspect 3", b"Volatile disk MiB=8 frame bytes=4096\r\nNonzero sectors: 16383"),
             (b"vm media compare 1 3", b"Different sectors=0"),
+            (b"vm media save 3 backup", b"flushed"),
+            (b"vm media save 3 backup", b"error: archive filename exists"),
+            (b"df", b"generation=7 slots used=6"),
             (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
             (b"vm media attach 2 3", b"\r\nRAM disk attached\r\n"),
             (b"vm sector 2 read 16383 0", b"Transferred 512 bytes"),
@@ -535,7 +538,7 @@ def exercise(conn, log, phase, token, vm):
             (b"vm close 2", b"VM handle closed"),
         ],
         "vm-reopen": [
-            (b"df", b"generation=6 slots used=3"),
+            (b"df", b"generation=7 slots used=6"),
             (b"vm handles", b"VM handles=0"),
             (b"vm open Demo", b"Stopped VM handle 1"),
             (b"vm map 1 1 1", b"VM page range updated"),
@@ -543,9 +546,15 @@ def exercise(conn, log, phase, token, vm):
             (b"vm sector 1", b"RAM disk sectors=16384 nonzero=0/8 volatile"),
             (b"vm pages 1", b"Read-only pages: none\r\n"),
             (b"vm verify 1 4000 original", b"error: VM bytes differ"),
+            (b"vm media restore backup", b"Detached RAM disk 1"),
+            (b"vm media inspect 1", b"Volatile disk MiB=8 frame bytes=4096\r\nNonzero sectors: 16383"),
+            (b"vm media detach 1", b"Detached RAM disk 2"),
+            (b"vm media attach 1 1", b"\r\nRAM disk attached\r\n"),
+            (b"vm sector 1 read 16383 0", b"Transferred 512 bytes"),
+            (b"vm verify 1 0 original", b"Verified bytes=240"),
             (b"vm load 1 4000 original", b"Loaded bytes=240"),
             (b"vm verify 1 4000 original", b"Verified bytes=240"),
-            (b"df", b"generation=6 slots used=3"),
+            (b"df", b"generation=7 slots used=6"),
             (b"write serial baf803b04feeb04beef4", b"flushed"),
             (b"vm hex 1 4094 serial", b"Loaded bytes=10"),
             (b"vm protect 1 0 1 ro", b"VM page permissions updated"),
@@ -1135,6 +1144,26 @@ def run_copy(image, phases, token, runner=exercise):
         disk.unlink(missing_ok=True)
 
 
+def check_ram_archive(path):
+    """Independently encode the guest fixture and verify its on-disk records."""
+    from base64 import b64encode
+    from struct import pack
+    from zlib import crc32
+    from rescue import inspect_snapshots
+    from vdi import locked, parse
+
+    with locked(path) as stream:
+        _, _, files = inspect_snapshots(stream, parse(stream))
+    payload = b"A"*80 + b"B"*80 + b"C"*80
+    record = b64encode(pack("<I", 16383) + payload.ljust(512, b"\0"))
+    header = pack("<IB", 16384, 1)
+    expected = b"MS5RAM01" + b64encode(header + pack("<I", crc32(header + record))) + record
+    for i, name in enumerate((b"backup", b"backup.01", b"backup.02")):
+        if files.get(name) != expected[i*240:(i+1)*240]:
+            raise RuntimeError(f"unexpected RAM disk archive bytes in {name!r}")
+    print("PASS guest RAM disk archive matches independent encoding")
+
+
 def compact_boot(image, token):
     from tempfile import TemporaryDirectory
     with TemporaryDirectory(dir=OUT) as folder:
@@ -1157,6 +1186,7 @@ def compact_boot(image, token):
                 boot(compact, phase, token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", compact, check=False)
+        check_ram_archive(compact)
         if not compare(image, fixed)["equal"]:
             raise RuntimeError("guest edits changed the fixed source")
         print("PASS standalone compact clone review and cold restart")

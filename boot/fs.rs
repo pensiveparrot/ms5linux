@@ -958,6 +958,16 @@ impl Root {
         let Some(index) = target else {
             return print(b"error: full\r\n");
         };
+        self.preserve();
+        let Some(file) = self.current.files.get_mut(index) else {
+            return;
+        };
+        store(&mut file.name, key);
+        store(&mut file.text, value);
+        self.publish();
+    }
+
+    fn preserve(&mut self) {
         // Preserve the last committed state only after all edit checks passed.
         // The inactive buffer can contain a damaged header after recovery.
         // Preserve a complete valid snapshot for a later rollback.
@@ -967,12 +977,6 @@ impl Root {
         self.previous.checksum = self.current.checksum;
         self.previous.files.copy_from_slice(&self.current.files);
         self.has_previous = true;
-        let Some(file) = self.current.files.get_mut(index) else {
-            return;
-        };
-        store(&mut file.name, key);
-        store(&mut file.text, value);
-        self.publish();
     }
 
     fn publish(&mut self) {

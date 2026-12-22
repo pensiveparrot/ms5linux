@@ -1,5 +1,8 @@
 //! Shell-only stopped VM prototypes. The boot CPU serializes access through
 //! the shell call gate. No worker, hardware page tables or vCPU exists yet.
+#[path = "vm_archive.rs"]
+mod archive;
+
 use super::{
     decimal, print,
     serial::{History, Reason, Session},

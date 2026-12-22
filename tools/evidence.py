@@ -165,6 +165,8 @@ def package():
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
     if (loaded.count(b"Verified bytes=240") != 4
             or loaded.count(b"Transferred 512 bytes (RAM only)") != 3
+            or b"generation=7 slots used=6" not in loaded
+            or b"error: archive filename exists" not in loaded
             or b"Detached RAM disks=0/4 volatile" not in reopened
             or not (0 < loaded.find(b"Detached RAM disk 1\r\n") < loaded.find(b"VM handle closed")
                     < loaded.find(b"disk 1 sectors=16384 nonzero=1/8")
@@ -188,9 +190,11 @@ def package():
             or not (0 < reopened.find(b"Software x86 HLT, virtual COM1: XY\r\n")
                     < reopened.find(b"Software x86 HLT, virtual COM1: AB\r\n"))
             or b"error: VM bytes differ" not in loaded
-            or reopened.count(b"generation=6 slots used=3") != 2
+            or reopened.count(b"generation=7 slots used=6") != 2
             or not (0 < reopened.find(b"VM handles=0") < reopened.find(b"error: VM bytes differ")
-                    < reopened.find(b"Loaded bytes=240") < reopened.find(b"Verified bytes=240"))):
+                    < reopened.find(b"vm media restore backup") < reopened.find(b"vm verify 1 0 original")
+                    < reopened.find(b"Verified bytes=240") < reopened.find(b"Loaded bytes=240")
+                    < reopened.rfind(b"Verified bytes=240"))):
         raise ValueError("missing stopped VM transfer or cold boot evidence")
 
     first, undo, damaged, mirror, recovered = (files[f"build/{phase}.log"] for phase in ROLLBACK_PHASES)
@@ -279,10 +283,15 @@ def package():
                 or b"error: RAM disk capacity mismatch" not in log
                 or log.count(b"error: detached disk table full") != 3
                 or b"Volatile disk MiB=262144 frame bytes=0\r\nNonzero sectors: none" not in log
+                or b"error: insufficient free file slots for archive" not in log
+                or b"cat snap.23\r\noccupied\r\n" not in log
+                or log.count(b"error: invalid or incomplete RAM disk archive") != 2
+                or b"vm media compare 17 18\r\nOffline profile only. Native VM execution unavailable.\r\n"
+                   b"Different sectors=0\r\n" not in log
                 or log.count(b"Different sectors=2\r\n") != 2
                 or not (0 < log.find(b"Nonzero sectors: 16383 3\r\n")
                         < log.find(b"vm media clone 13\r\n") < log.find(b"Nonzero sectors: 3 16383\r\n")
-                        < log.rfind(b"Different sectors=0\r\n") < log.find(b"Different sectors=1\r\n")
+                        < log.find(b"Different sectors=0\r\n", log.find(b"vm media compare 13 15")) < log.find(b"Different sectors=1\r\n")
                         < log.find(b"vm verify 15 0 session") < log.rfind(b"Verified bytes=32"))
                 or b"Detached RAM disks=4/4 volatile" not in log
                 or b"Detached RAM disk discarded" not in log
