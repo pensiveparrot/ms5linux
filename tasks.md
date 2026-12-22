@@ -135,6 +135,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Split new DATA objects in Rust and Python. Preview guest transmission sizes and commit complete local messages atomically in the host simulator. Test the shared vector, retries, rollback and restart.
 - [x] Persist a simulated relay payload limit. Check it before custody and forwarding, skip incompatible contacts before charging and preserve committed data across changes. Test version 8 migration.
 - [x] Run the three-node R05 outage drill against temporary stores and serial DATA frames. Record restart, loss, expiry, unavailable links, contact times, goodput and costs in the evidence package.
+- [x] Run R05 relay and recipient admission in child processes. Verify partial restart, final-fragment rollback, custody recovery and a single inbox copy after abrupt exits.
 - [ ] Integrate AF_MS5P sockets and an authenticated service after selecting protected payload formats. Test persistent custody, per-origin quotas, replay suppression and recipient receipts under the R05 outage scenarios.
 - [ ] Complete browser, media, office, development tools, printers and backup workflows. Run NAS and MS5P suites with and without a usable link.
 - [ ] Qualify physical storage, graphics, input, power and network devices. Complete independent review before sensitive use.

@@ -79,18 +79,23 @@ These synthetic byte strings test framing only. The payloads have no cryptograph
 
 ## Three-node outage drill
 
-Run `python tools/ms5p_outage.py` to exercise the [R05 outage scenario](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link) on the host. The command prints a JSON timeline. It uses temporary SQLite stores and in-memory serial DATA records. No DNS, Internet, phone, cable or modem access is required.
+Run `python tools/ms5p_outage.py` to exercise the [R05 outage scenario](REMEDIATIONS.md#r05--ms5p-cannot-create-a-missing-physical-link) on the host. The command prints a JSON timeline. It uses temporary SQLite stores and length-prefixed serial DATA records over local process pipes. No DNS, Internet, phone, cable or modem access is required.
 
 ~~~powershell
 python tools/ms5p_outage.py --outage-seconds 30 --fragment-bytes 256
 ~~~
 
-Each trial queues three equal-sized synthetic fragments at A with all paths unavailable. The drill separately checks unavailable phone and cable routes. At second 1, A transfers the message to B for later forwarding to C. C is offline. A receives custody and goes offline. B closes and reopens its store before the simulated outage ends.
+Each trial queues three equal-sized synthetic fragments at A with all paths unavailable. The drill separately checks unavailable phone and cable routes. At second 1, A transfers the message to B for later forwarding to C. C is offline. Two relay processes exit abruptly during this handoff.
 
-- In `delivery`, B forwards to C when the link returns. The first recipient receipt is lost. One second later B retries one DATA fragment and recovers the same receipt. A receives that receipt one further second later. The inbox must contain one matching message throughout recovery.
+1. The first process commits fragments 0 and 1 and exits without closing the database. At `partial_recovered`, only index 2 should be missing. A must remain queued and B must have no custody notice.
+2. The next process commits fragment 2 and exits before returning its notice. The harness reopens B and retrieves the committed notice. A acknowledges custody and goes offline. At `relay_reopened`, A should report relayed and B should report queued.
+
+- In `delivery`, B forwards to C when the link returns. The recipient process exits after committing the inbox entry and before returning the first receipt. One second later B retries one DATA fragment and recovers the same receipt. A receives that receipt one further second later. The inbox must contain one matching message throughout recovery.
 - In `expiry`, the message expires exactly when the link returns. B must send nothing to C. Both pending copies must expire.
 
 The outage lasts 1 to 86396 simulated seconds, leaving room for handoff, retry and confirmation within the 24-hour limit. Each fragment carries 1 to 1024 payload bytes. The default five-second outage and 128-byte fragments produce 384 delivered bytes at second 6 and confirmation at second 8.
+
+Each trial reports actual child exits in `relay_process_exits` and `recipient_process_exits`. Expect two relay exits in both trials and one recipient exit only in the delivery trial. The monotonic clock is simulated, so process startup and recovery take no simulated time. The drill tests abrupt host process termination. It does not exercise power loss, guest reboot or a live transport.
 
 `last_contact_seconds` records the latest successful simulated exchange on each link since the trial began. Goodput divides unique delivered payload bytes by simulated seconds from enqueue to inbox commit. Serial DATA totals include the 38-byte header, four-byte length prefix and retries. Notices are synthetic events without wire bytes. Each DATA reservation costs one synthetic unit. These measurements describe the scenario only. Physical links still need separate qualification.
 

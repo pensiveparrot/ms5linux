@@ -3,6 +3,9 @@ import argparse
 from contextlib import ExitStack
 from io import BytesIO
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,11 +14,36 @@ from ms5p_routes import Policy, Route, dispatch
 from ms5p_store import Message, SECOND, Store
 
 MID = bytes(range(16))
+PARTIAL, COMMITTED = 41, 42
 
 
 def require(condition, reason):
     if not condition:
         raise ValueError(f"MS5P outage check failed: {reason}")
+
+
+def _receive(path, node, second, limit, count):
+    """Exit immediately after admission, without closing the store or returning a notice."""
+    receiver = Store(Path(path), node, "simulation", relay=node == "B", clock=lambda: second * SECOND)
+    expected = "custody" if node == "B" else "receipt"
+    for index in range(count):
+        frame = read_serial(sys.stdin.buffer, limit)
+        notice = receiver.accept(Message("A", "C", frame))
+        if notice is not None:
+            require(index == count-1 and notice.kind == expected, "unexpected notice")
+    require(not sys.stdin.buffer.read(1), "trailing relay data")
+    os._exit(COMMITTED if notice else PARTIAL)
+
+
+def _interrupt(folder, node, second, limit, records, *, complete):
+    """Pass only length-prefixed DATA records through the child input pipe."""
+    command = [sys.executable, "-c",
+               "import sys; from ms5p_outage import _receive; "
+               "_receive(sys.argv[1], sys.argv[2], *map(int, sys.argv[3:]))",
+               str(Path(folder)/node), node, str(second), str(limit), str(len(records))]
+    result = subprocess.run(command, cwd=Path(__file__).parent, input=b"".join(records), timeout=30)
+    require(result.returncode == (COMMITTED if complete else PARTIAL),
+            f"unexpected {node} process exit {result.returncode}")
 
 
 def _trial(gap, limit, expire):
@@ -25,6 +53,7 @@ def _trial(gap, limit, expire):
     events = []
     lengths = []
     contacts = {}
+    exits = {"B": 0, "C": 0}
     inbox_at = None
     policy = Policy(allow_relays=True, max_cost=1)
 
@@ -40,17 +69,21 @@ def _trial(gap, limit, expire):
                                relay=b.status("A", MID), inbox_count=len(c.inbox()),
                                last_contact_seconds=contacts.copy()))
 
-        def send(sender, receiver, path):
+        def reserve(sender, receiver, path):
             route = Route(path, (now+1)*SECOND, available=True, verified=True, limit=limit, cost=1)
             decision = dispatch(sender, "C", (route,), policy, contact=receiver)
             require(decision.status == "reserved", decision.status)
             packet = decision.packet
             raw = packet.frame.encode(limit, serial=True)
             lengths.append(len(raw))
-            frame = read_serial(BytesIO(raw), limit)
-            notice = receiver.accept(Message(packet.origin, packet.destination, frame))
-            contacts[sender.node + "-" + receiver.node] = now
-            return notice
+            return raw
+
+        def interrupt(receiver, records, *, complete):
+            node = receiver.node
+            receiver.close()
+            _interrupt(folder, node, now, limit, records, complete=complete)
+            exits[node] += 1
+            return open_node(node)
 
         a, b, c = (open_node(name) for name in "ABC")
         b.set_relay_limit(limit)
@@ -66,17 +99,21 @@ def _trial(gap, limit, expire):
             record(f"{medium}_{status}")
 
         now = 1
-        for index in range(3):
-            notice = send(a, b, ("B", "C"))
-            if index < 2:
-                require(notice is None, "premature custody")
-        require(notice is not None and notice.kind == "custody", "missing custody")
+        first = [reserve(a, b, ("B", "C")) for _ in range(2)]
+        b = interrupt(b, first, complete=False)
+        contacts["A-B"] = now
+        require(b.missing("A", MID) == [2] and b.notice("A", MID) is None,
+                "partial set lost or acknowledged after process exit")
+        require(a.status("A", MID) == "queued", "sender advanced before custody")
+        record("partial_recovered")
+
+        last = reserve(a, b, ("B", "C"))
+        b = interrupt(b, [last], complete=True)
+        notice = b.notice("A", MID)
+        require(notice is not None and notice.kind == "custody", "custody lost on process exit")
         a.acknowledge(notice)
         a.set_offline(True)
-        b.close()
-        b = open_node("B")
-        require(b.notice("A", MID) == notice and a.status("A", MID) == "relayed",
-                "custody lost on restart")
+        require(a.status("A", MID) == "relayed", "custody not recorded")
         require(dispatch(b, "C", ()).status == "no_path", "unexpected relay route")
         record("relay_reopened")
 
@@ -89,17 +126,19 @@ def _trial(gap, limit, expire):
             require(a.status("A", MID) == b.status("A", MID) == "expired", "deadline missed")
             record("expired")
         else:
-            for index in range(3):
-                lost = send(b, c, ("C",))
-                if index < 2:
-                    require(lost is None, "premature receipt")
+            records = [reserve(b, c, ("C",)) for _ in range(3)]
+            c = interrupt(c, records, complete=True)
+            contacts["B-C"] = now
+            lost = c.notice("A", MID)
             require(lost is not None and lost.kind == "receipt", "missing receipt")
             require(len(c.inbox()) == 1 and c.inbox()[0].payload == payload, "inbox mismatch")
             require(b.status("A", MID) == "queued", "lost receipt applied")
             inbox_at = now
             record("receipt_dropped")
             now += 1
-            receipt = send(b, c, ("C",))
+            retry = read_serial(BytesIO(reserve(b, c, ("C",))), limit)
+            receipt = c.accept(Message("A", "C", retry))
+            contacts["B-C"] = now
             require(receipt == lost and len(c.inbox()) == 1, "retry changed receipt or inbox")
             b.acknowledge(receipt)
             require(a.status("A", MID) == "relayed", "false delivery during partition")
@@ -115,6 +154,7 @@ def _trial(gap, limit, expire):
         require(spent == len(lengths), "unexpected reservation charges")
         delivered = sum(len(item.payload) for item in c.inbox())
         return dict(lifetime_seconds=lifetime, events=events, data_attempts=len(lengths),
+                    relay_process_exits=exits["B"], recipient_process_exits=exits["C"],
                     serial_data_bytes=sum(lengths), cost_units=spent,
                     delivered_bytes=delivered, inbox_delay_seconds=inbox_at,
                     confirmation_delay_seconds=None if expire else now,

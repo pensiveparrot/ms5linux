@@ -22,7 +22,9 @@ Exercise the [relay preview](BOOT.md#preview-an-ms5p-relay) on the same captures
 
 ## MS5P offline custody checks
 
-Run `python tools/test_ms5p_outage.py` and `python tools/ms5p_outage.py` for the [three-node outage drill](MS5P.md#three-node-outage-drill). With defaults require seven DATA attempts, 1190 serial bytes, one inbox copy at second 6 and sender confirmation at second 8. The expiry trial must end with three attempts, 510 serial bytes and no inbox entry. Check both retry jitter extremes and reject out-of-range parameters. The local evidence ZIP includes `build/ms5p-outage.json` with its digest in `sha256.json`.
+Run `python tools/test_ms5p_outage.py` and `python tools/ms5p_outage.py` for the [three-node outage drill](MS5P.md#three-node-outage-drill). With defaults require seven DATA attempts, 1190 serial bytes, one inbox copy at second 6 and sender confirmation at second 8. The expiry trial must end with three attempts, 510 serial bytes and no inbox entry. Check both retry jitter extremes and reject out-of-range parameters.
+
+Require two abrupt relay exits per trial. The first must leave only index 2 missing with no custody notice. The second must leave a complete queued copy. In the delivery trial interrupt C after its inbox commit, reopen and retry. Require one inbox copy and an identical receipt. The expiry trial must never start a recipient intake process. Separately force an exit inside the final relay transaction before commit. Verify rollback to the partial set, then retry and recover custody. The local evidence ZIP includes `build/ms5p-outage.json` with its digest in `sha256.json`.
 
 Queue a complete object offline with `Store.enqueue`. Reopen the sender, deliver fragments out of order and check the assembled bytes and receipt. Retry the submission during backoff and after expiry. Reject conflicting IDs, partially stored messages and exhausted quotas. Abort the final insert of a 256-fragment message and verify no message or frame survives restart.
 
