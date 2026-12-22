@@ -112,7 +112,7 @@ Full commands work too.
     vm media patch 1 0 0 Lab confirm
     vm media update 1 demo
     vm media update 1 demo confirm
-    vm media view 1 0
+    vm media view 1 4096
     vm registry
     vm handles
     vm media view attached 1 0
@@ -121,9 +121,10 @@ Full commands work too.
 
 In vm wizard Lab, press 2 for a dynamic disk, then C, M and D once each.
 Expect 4 CPUs, 8192 MiB RAM and 131072 MiB disk. Press Enter to save.
-In the first viewer, look for MS5VM001. Use Up/Down to change pages,
-Left/Right to change sectors and Esc to exit. The second viewer should
-show zero bytes because it reads the earlier disk. Press Esc to return.
+In the first viewer press N to jump from sector 4096 to MS5VM001 in
+sector 0. Press Right then P to jump back. Use Up/Down to change pages
+and Esc to exit. The second viewer should show zero bytes because it
+reads the earlier disk. Press Esc to return.
 
 In vm registry press P for the previous snapshot. Expect demo with zero
 nonzero sectors and one changed sector versus current. Press Enter to open

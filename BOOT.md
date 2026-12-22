@@ -664,6 +664,10 @@ Each screen shows 64 bytes. The left column gives the hexadecimal offset
 within the 512-byte sector. Each row shows eight hex bytes and their ASCII
 text. A dot represents a nonprintable byte.
 
+- N and P jump to the next or previous 64-byte page containing at least
+  one nonzero byte. They wrap at the disk boundaries. On an empty disk the
+  cursor stays in place. The header counts occupied sectors, so several
+  pages of data in one sector count once.
 - Up and Down move one page. Home and End select the first and last pages.
 - Left and Right change sector while keeping the page. Navigation stops
   at the disk boundaries.

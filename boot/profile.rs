@@ -560,12 +560,13 @@ impl Root {
             14 => page = page.saturating_add(1).min(7),
             2 => lba = lba.saturating_sub(1),
             6 => lba = lba.saturating_add(1),
+            110 | 112 => {}
             _ => return usize::MAX,
         }
-        match self.handles.view_sector(source, lba, page, key == 6) {
-            Ok(actual) => {
+        match self.handles.view_sector(source, lba, page, key) {
+            Ok((actual, shown)) => {
                 record[112..116].copy_from_slice(&actual.to_le_bytes());
-                record[116] = page;
+                record[116] = shown;
                 0
             }
             Err(message) => {

@@ -107,6 +107,33 @@ impl Scratch {
         self.keys.iter().flatten().fold(0usize, |n, _| n.saturating_add(1))
     }
 
+    // Logical order is independent of sparse slot allocation order. Prefer
+    // pages beyond the cursor, then wrap to the opposite end of the disk.
+    fn seek_data(&self, cursor: (u32, u8), forward: bool)
+        -> Result<Option<(u32, u8)>, &'static [u8]>
+    {
+        let mut best = None;
+        let mut data = [0; SECTOR];
+        for &lba in self.keys.iter().flatten() {
+            self.read(lba, &mut data)?;
+            for (page, bytes) in (0u8..8).zip(data.chunks_exact(64)) {
+                if bytes.iter().all(|&byte| byte == 0) {
+                    continue;
+                }
+                let pos = (lba, page);
+                let better = match best {
+                    None => true,
+                    Some(old) if forward => (pos <= cursor, pos) < (old <= cursor, old),
+                    Some(old) => (pos < cursor, pos) > (old < cursor, old),
+                };
+                if better {
+                    best = Some(pos);
+                }
+            }
+        }
+        Ok(best)
+    }
+
     fn blank(sectors: u32) -> Self {
         Self { sectors, keys: [None; SLOTS], data: [const { None }; DISK_FRAMES] }
     }
@@ -599,15 +626,20 @@ impl Table {
         })
     }
 
-    pub(super) fn view_sector(&mut self, source: MediaSource, lba: u32, page: u8, advance: bool)
-        -> Result<u32, &'static [u8]>
+    pub(super) fn view_sector(&mut self, source: MediaSource, lba: u32, page: u8, key: usize)
+        -> Result<(u32, u8), &'static [u8]>
     {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let disk = self.media_source(source)?;
-        let lba = if advance { lba.min(disk.sectors.saturating_sub(1)) } else { lba };
+        let lba = if key == 6 { lba.min(disk.sectors.saturating_sub(1)) } else { lba };
         if lba >= disk.sectors || page > 7 {
             return Err(b"error: sector outside VM disk\r\n");
         }
+        let (lba, page) = match key {
+            110 | 112 => disk.seek_data((lba, page), key == 110)?
+                .unwrap_or((lba, page)),
+            _ => (lba, page),
+        };
         let mut data = [0; SECTOR];
         disk.read(lba, &mut data)?;
         crate::serial::clear();
@@ -620,8 +652,10 @@ impl Table {
         decimal(lba);
         print(b"    Page ");
         decimal(u32::from(page).saturating_add(1));
-        print(b"/8\r\n\r\n");
-        for (row, bytes) in data.chunks_exact(8).enumerate() {
+        print(b"/8\r\n  Nonzero sectors: ");
+        decimal(disk.occupied() as u32);
+        print(b"\r\n");
+        for (row, bytes) in (0usize..64).zip(data.chunks_exact(8)) {
             if row / 8 != usize::from(page) {
                 continue;
             }
@@ -636,8 +670,8 @@ impl Table {
             }
             print(b"\r\n");
         }
-        print(b"\r\n  Up/Down page   Left/Right sector\r\n  Home/End first/last page   Esc exit\r\n");
-        Ok(lba)
+        print(b"\r\n  N next data     P previous data\r\n  Up/Down page   Left/Right sector\r\n  Home/End first/last page   Esc exit\r\n");
+        Ok((lba, page))
     }
 
     pub fn inspect_disk(&self, id: u32) -> Status {

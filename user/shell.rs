@@ -375,6 +375,10 @@ fn view_sector(document: &mut [u8; 256], command: &[u8]) {
     while call(34, document.as_mut_ptr() as usize, key) == 0 {
         loop {
             key = call(0, 0, 0);
+            if matches!(key | 32, 110 | 112) {
+                key |= 32;
+                break;
+            }
             match key {
                 1 | 2 | 5 | 6 | 14 | 16 => break,
                 7 | 10 | 13 | 27 | 256..=258 => return,
