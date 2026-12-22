@@ -1,6 +1,8 @@
 # ms5linux implementation specification
 
-Draft 0.1 • Proposed architecture • No implemented features
+Draft 0.2 • Proposed architecture • No implemented features
+
+**Build every system component and bundled application from scratch.** For each problem, choose the best language for the workload, explore an original improvement and show why the selected solution wins. A developer new to the project must be able to trace its behavior, explain its failure modes and understand the risks. [Section 8](#8-engineering-requirements) makes these obligations part of acceptance.
 
 ## 1. Product contract
 
@@ -112,3 +114,78 @@ Treat applications, translators, network input, peripherals, updates and removab
 Use established algorithms and standardized wire formats. Require independent review, known-answer tests and interoperability evidence for every first-party cryptographic implementation before protecting real data. Block production release when assurance is missing. Maintain offline signing controls, key rotation, revocation, downgrade protection and an authenticated recovery path. Publish a vulnerability reporting process, patch policy, component inventory and end-of-support dates.
 
 Measure startup, memory, latency, throughput, power and translated workloads against the same hardware and data sets. Profile before optimizing. Prioritize responsive input during I/O, bounded memory, asynchronous work, zero-copy paths where safe, batching and idle power reduction. Track software rendering separately. See [release gates](TESTING.md) for provisional budgets and evidence requirements.
+
+## 8. Engineering requirements
+
+These requirements apply from the first boot experiment through maintenance releases. Record decisions beside the affected component. A change may cite an existing decision when its assumptions still hold. Reopen it when workloads, platforms, dependencies or risks change.
+
+### 8.1 Original implementation and language selection
+
+Every executable part of the strict image must trace to project-authored source under the [source boundary](#source-boundary). This includes compiler-inserted helpers, language runtimes, standard library routines, generated bindings and startup code. Record generator inputs and inspect the emitted dependencies. Reject undeclared code even if it arrives through static linking. Share first-party implementations when their contracts match.
+
+Select the language at the smallest independently testable component boundary where the choice makes a material difference. Document the problem before naming a language.
+
+1. Specify required behavior, target architectures, privilege, available memory, worst tolerable delay, concurrency, portability and failure consequences.
+2. Eliminate candidates that require an outside guest runtime, lack a viable target or cannot enforce the required safety and timing properties. Record why each was excluded.
+3. Compare viable candidates on the same representative workload. Include memory safety, latency distribution, throughput, binary size, peak memory, energy, debugging, build reproducibility, readability and long-term toolchain availability. Rank criteria for this problem before measuring. Prototype competing options when the result is uncertain.
+4. Include the cost of crossing language boundaries. Specify layout, ownership, lifetimes, calling convention, error translation and versioning. Never let an exception unwind across an incompatible boundary. Test both sides together.
+5. Choose the best supported fit. When results are indistinguishable, prefer the simpler implementation with fewer toolchains. Record the evidence that would change the choice.
+
+For example, CPU entry code may require a small assembly stub. Document its register and stack contract and move portable policy into a safer language. For a document parser, prioritize bounded memory and clear errors. For a compositor, measure missed frame deadlines under load. No example preselects a project-wide language.
+
+### 8.2 Innovation for every problem
+
+For each design problem, describe the simplest correct baseline, its limiting assumption and at least one original way to improve it. State a measurable prediction and a failure condition. Test the candidate and baseline with identical inputs, including a case unfavorable to the new idea. Record the result even when the baseline wins. Preserve standards compatibility, safety and human readability. Keep established cryptographic constructions and protocol requirements intact.
+
+For example, when a NAS reconnects after a short outage, compare a full directory rescan with a bounded list of changed directories. Measure network bytes, memory and time to a correct view. Force a missing event and an expired change token. The optimized path must detect uncertainty and fall back to a full scan. Reject it if it silently loses an edit.
+
+### 8.3 Performance, scalability and generality
+
+- Define each input dimension and its expected range. For every material algorithm, give time and auxiliary space bounds for typical and worst cases. Explain assumptions about amortization, hashing, sorting, recursion, concurrency and I/O. Include copies, allocation counts, network round trips and lock contention when they dominate.
+- Check the analysis against measurements at increasing sizes, including empty, ordinary, maximum supported and over-limit cases. Compare observed growth with the prediction. Explain discrepancies before approval. A benchmark alone cannot establish an asymptotic bound.
+- For example, sorting n filenames with up to L characters using a comparison sort with O(n log n) worst-case comparisons can require O(L n log n) character work. Test long common prefixes. Account separately for directory reads, sort workspace and retained filenames.
+- Set budgets for queues, memory, retries, recursion and parallel work. Define what happens at saturation and verify recovery after load falls. Report tail latency and fairness alongside throughput.
+- Separate reusable behavior from machine, locale, device and application policy. Test shared interfaces with distinct consumers. Avoid speculative extension points and one-off assumptions about path lengths, page sizes, byte order, screen size or network availability.
+
+### 8.4 Clean and traceable code
+
+- **Structure and names.** Organize files by responsibility. Keep a component entry point, its public contract and its tests easy to locate. Name directories and files for the behavior they own. Use domain nouns for values, verbs for actions and predicates for booleans. Include units where ambiguity matters. Prefer retry_delay_ms and flush_pending_writes over value and process. Follow the chosen language’s ordinary syntax and casing.
+- **Formatting and syntax.** Pin a formatter and diagnostic settings per language. Require a clean formatting check, successful parsing and compilation, and no unexplained warnings. Prefer direct expressions and explicit control flow. Avoid clever syntax that hides allocation, mutation, blocking or early exits.
+- **Duplication and dead code.** Remove unused imports, variables, methods, flags, dependencies, unreachable branches and obsolete alternatives. Review repeated logic for a shared invariant. Consolidate it where the behavior must evolve together. Check platform-specific builds before declaring a path dead. Keep intentional independent test oracles separate.
+- **Call paths.** Give each workflow a visible coordinator. Remove pass-through methods, circular dependencies and chains of callbacks that obscure ownership. At each cross-file hop, identify the decision, transformation or isolation boundary it provides. Document asynchronous handoffs, cancellation, lock ownership and the path back to the caller. Require a termination condition for recursion and retries.
+- **Debugging.** A reviewer must be able to start at a user action, locate the state change, follow a failure to the displayed error and identify the corresponding test. Use stable operation identifiers across processes without logging sensitive content. If the reviewer cannot reconstruct the path, simplify it before merging.
+
+### 8.5 Errors, defects and risk
+
+Define success, partial success, failure and cancellation for every fallible interface. Handle errors where recovery is possible. Otherwise propagate them with context and preserve the original cause. Never swallow exceptions, silently discard failed writes or report success before the promised durability point. Release resources on every exit. Retry only when safe, with a deadline and attempt limit.
+
+Test interrupted operations, invalid inputs, resource exhaustion, concurrency and cleanup. For each bug, preserve the smallest reproducing case and demonstrate the regression test failing before the fix and passing afterward. Review privilege, input trust, memory ownership, sensitive data and possible consequences of misuse. Record how the design prevents or contains exploitation and how a faulty update can be withdrawn.
+
+Classify the highest credible harm for every change. Record likelihood and uncertainty separately, including who is exposed, what can be lost, how far failure spreads, how it is detected and whether recovery is possible.
+
+- **Low** covers localized, reversible effects such as a cosmetic defect. Require a focused check and normal review.
+- **Moderate** covers a recoverable workflow interruption or degraded service. Add failure and recovery tests.
+- **High** covers possible data loss, unauthorized access or system-wide failure. Require independent review, isolation evidence and a rehearsed recovery procedure.
+- **Critical** covers plausible irreversible widespread harm or compromise of the boot or update trust chain. Require independent specialist review and verified containment before enabling the change.
+
+Record initial risk, mitigations, residual risk, reviewer and open questions. Escalate uncertain high-impact changes for review. Unresolved high or critical defects block release. A high-impact component retains its review obligations even after its tests pass.
+
+### 8.6 Human understanding and a 20-year maintenance horizon
+
+Write documentation in layers. A beginner should find a plain-language purpose and worked example. A novice should be able to build it, run a test and trace a normal operation. A mid-level developer should be able to change behavior and diagnose failure. A senior reviewer should find invariants, tradeoffs, complexity, compatibility and recovery assumptions. Explain why constraints exist beside the relevant code.
+
+For each new component or major redesign, ask a reviewer unfamiliar with it to explain one success and one failure to another person using the repository alone. Record confusing names, missing steps and unnecessary indirection. Fix them and repeat the walkthrough. Include reviewers of different experience levels in milestone usability checks.
+
+Plan for at least 20 years of change. Version persistent formats, wire protocols and public interfaces. Specify integer widths, units, encoding, endianness, time ranges and unknown-field behavior. Preserve old fixtures, migration tools, build instructions and source provenance. Test upgrade from the oldest supported version, interrupted migration, restoration and export to a documented format. Give users a recovery path before retiring a reader or toolchain. Reassess assumptions at each major release and at least annually.
+
+### 8.7 Required review record
+
+Include the following in each change review, linking reusable component records where applicable. Explain any inapplicable item. Missing evidence keeps the relevant gate open.
+
+1. What problem does this solve, for whom, and how can another developer reproduce it?
+2. Where did the code come from, why is this language the best fit, and what alternatives were measured or excluded?
+3. What original improvement was explored, what failed, and what evidence selected the final approach?
+4. What are the time, space and scaling limits, and what happens beyond them?
+5. Can a reader trace a successful operation and a failed one? Which names, files or calls were simplified?
+6. Which automated checks, regression cases and human reviews passed? What remains untested?
+7. What can go wrong, what risk remains, and how will users recover now and after future migrations?

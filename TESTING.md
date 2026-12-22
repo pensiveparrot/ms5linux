@@ -46,6 +46,15 @@ On a declared reference host with the proposed VM profile, target a cold desktop
 
 Record 30 trials with fixed workloads and cold/warm cache labels. Publish median, p95 and worst case. Investigate regressions exceeding 10% against the last accepted build. Revise budgets only with published rationale and retain prior measurements.
 
+## Engineering checks
+
+Apply [the engineering requirements](SPEC.md#8-engineering-requirements) to each change. Store the [review record](SPEC.md#87-required-review-record) with the revision under test.
+
+- On each change, check formatting, compiler diagnostics, unused imports, unreachable code, duplication, dependencies and source provenance. Review flagged findings individually. Record scoped exceptions with justification and a review date. No exception may introduce outside code into the strict image.
+- For affected components, run error and cancellation tests, compare scaling against the documented complexity, and verify language boundaries. Attach results and the human walkthrough for new or redesigned components.
+- Before each milestone, review outstanding risks, repeat recovery drills appropriate to the impact and check that developers at different experience levels can use the documentation. Record actual participants and gaps.
+- At major releases and annually, verify archived fixtures, migration paths, reproducible builds and toolchain availability. Track retirement plans for unsupported formats.
+
 ## Release decision
 
 Require 100% of declared mandatory cases to pass on each advertised profile. Count skipped, flaky, missing and untested cases as unresolved. Publish totals and exclusions. Require zero unresolved critical or high-severity safety, security or data-loss defects. Block release on missing provenance, failed recovery, unsigned artifacts or unexplained dependency imports.
