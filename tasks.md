@@ -91,6 +91,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Add host manager presets for a prepared 64 GiB installer disk and an independent recovery clone. Reopen saved profiles in separate processes, install offline, eject the ISO and verify both recovery generations on the external host.
 - [x] Save and list VM plans in the guest shell. Import a reviewed plan from a stopped VDI on the development host, install onto the new target and verify persistence across external cold boots.
 - [x] Discover plans on a stopped guest VDI, compare space estimates with the guest and flag resource, media and name conflicts before import.
+- [x] Select a host ISO and boot priority when importing a fixed or dynamic plan. Reject stale media and boot order confirmations. Boot the live ISO externally and compare both disks and the ISO after shutdown.
 - [x] Import a guest plan under a chosen host name and attach a matching detached disk by UUID. Bind confirmation to disk contents and verify the original marker after cold boot.
 - [x] Preview and update an existing guest VM plan in place. Test invalid records, full file tables, restart persistence and installation from the edited plan.
 - [x] Persist a one-time boot medium per stopped host profile. Verify attachment identity, isolate choices across VMs and test interrupted consumption and an external installer boot.

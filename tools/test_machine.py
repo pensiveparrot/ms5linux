@@ -223,6 +223,58 @@ class Profiles(unittest.TestCase):
             self.call("import-profile", source, "Lab", "--disk-id", target["uuid"])
         self.assertFalse(self.call("list"))
 
+    def test_guest_iso_import(self):
+        for kind, first in (("fixed", "iso"), ("dynamic", "disk")):
+            with self.subTest(kind=kind):
+                source = self.guest(f"MS5VM001 1 512 {kind} 3".encode())
+                original = source.read_bytes(), self.iso.read_bytes()
+                args = ("import-profile", source, "Lab", "--iso", self.iso, "--boot-first", first)
+                if kind == "dynamic":
+                    disk = self.call("create-disk", "--size-mib", "3")
+                    args += ("--disk-id", disk["uuid"])
+                review = self.call(*args)
+                expected = review["machine"]
+                self.assertEqual(expected["boot_order"][0], first)
+                self.assertEqual(expected["iso"], machine.optical(self.iso))
+                self.assertFalse(self.call("list"))
+                saved = self.call(*args, "--confirm", review["confirmation"])
+                self.assertEqual(saved["iso"], expected["iso"])
+                self.assertEqual(saved["boot_order"], expected["boot_order"])
+                self.assertEqual(self.call("check", "Lab")["machine"], saved)
+                if kind == "dynamic":
+                    self.assertEqual(saved["disk"]["uuid"], disk["uuid"])
+                self.call("configure", "Lab", "--eject")
+                self.assertEqual(self.call("check", "Lab")["effective_boot_order"], ["disk"])
+                self.call("unregister", "Lab")
+                self.assertEqual((source.read_bytes(), self.iso.read_bytes()), original)
+
+    def test_guest_iso_confirmation(self):
+        source = self.guest(b"MS5VM001 1 512 dynamic 4")
+        action = ("import-profile", source, "Lab")
+        args = (*action, "--iso", self.iso)
+        review = self.call(*args)
+        self.assertEqual(review["machine"]["boot_order"], ["iso", "disk"])
+        other = self.base/"copy.iso"
+        other.write_bytes(self.iso.read_bytes())
+        for changed in (action, (*action, "--iso", other), (*args, "--boot-first", "disk")):
+            with self.assertRaisesRegex(ValueError, "review"):
+                self.call(*changed, "--confirm", review["confirmation"])
+        with self.iso.open("r+b") as stream:
+            stream.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.call(*args, "--confirm", review["confirmation"])
+        self.iso.write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "ISO 9660"):
+            self.call(*args)
+        with self.assertRaisesRegex(ValueError, "attach"):
+            self.call(*action, "--boot-first", "iso")
+        self.guest(b"MS5VM001 1 512 install 65536")
+        for override in (("--iso", other), ("--boot-first", "disk")):
+            with self.assertRaisesRegex(ValueError, "installer plans"):
+                self.call(*action, *override)
+        self.assertFalse(self.call("list"))
+        self.assertFalse(self.call("disks"))
+
     def test_guest_install_review(self):
         source = self.guest(b"MS5VM001 2 1024 install 65536")
         args = ("import-profile", source, "Lab")

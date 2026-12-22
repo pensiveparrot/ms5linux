@@ -72,7 +72,7 @@ def evidence_files():
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
         yield OUT/f"recovery-{phase}.log"
     yield OUT/"live-media.log"
-    for phase in ("live", "live-control"):
+    for phase in ("live", "live-control", "import-live"):
         yield OUT/f"{phase}.log"
         yield OUT/f"{phase}.png"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
@@ -120,7 +120,7 @@ def package():
         if files[f"build/{mode}-composed.png"] != files[f"build/{mode}-decomposed.png"]:
             raise ValueError(f"accent rendering mismatch: {mode}")
 
-    for phase in ("live", "live-control", "extended", "machine-write", "installed-write"):
+    for phase in ("live", "live-control", "import-live", "extended", "machine-write", "installed-write"):
         log = files[f"build/{phase}.log"]
         for fixture, line in (("data.bin", b"datagram DATA index=255 count=256 bytes=5 hops=8 ttl=86400s"),
                               ("receipt.serial", b"serial RECEIPT index=0 count=1 bytes=2 hops=0 ttl=1s")):
@@ -137,7 +137,7 @@ def package():
     if (len(media) != 2 or media[0] != f"Unchanged ISO SHA256 {digest}".encode()
             or not re.fullmatch(rb"Unchanged control VDI SHA256 [0-9a-f]{64}", media[1])):
         raise ValueError("wrong live image evidence")
-    for phase in ("live", "live-control"):
+    for phase in ("live", "live-control", "import-live"):
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log

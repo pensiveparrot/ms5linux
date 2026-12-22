@@ -294,6 +294,32 @@ def run():
             f"Installed target {label}\nUnchanged source SHA256 {saved}\n", encoding="ascii")
         print("PASS guest profile imported, installed and cold booted")
 
+        from live_smoke import exercise as live
+        source_disk = Path(dynamic["path"])
+        source_hash = digest(source_disk)
+        optical = smoke.OUT/"ms5linux-x86_64.iso"
+        request = ("import-profile", source_disk, "Copy", "--host-name", "Live",
+                   "--iso", optical, "--boot-first", "iso")
+        review = manager(*request)
+        imported = manager(*request, "--confirm", review["confirmation"])
+        profile = manager("check", "Live")["machine"]
+        if (profile != imported or profile["boot_order"] != ["iso", "disk"]
+                or profile["iso"] != review["machine"]["iso"] or not profile["iso"]["read_only"]
+                or Path(profile["iso"]["path"]) != optical):
+            raise RuntimeError("imported live ISO settings changed")
+        target = Path(profile["disk"]["path"])
+        before = digest(target)
+        try:
+            smoke.boot(target, "import-live", uuid4().hex.encode(), live, optical=optical,
+                       ram_mib=profile["ram_mib"], cpus=profile["cpus"])
+        finally:
+            smoke.vbox("closemedium", "dvd", optical, check=False)
+            smoke.vbox("closemedium", "disk", target, check=False)
+        if (manager("check", "Live")["machine"] != profile or digest(target) != before
+                or digest(source_disk) != source_hash):
+            raise RuntimeError("live boot changed the profile or media")
+        print("PASS imported live ISO boot with unchanged source, target and ISO")
+
 
 if __name__ == "__main__":
     run()

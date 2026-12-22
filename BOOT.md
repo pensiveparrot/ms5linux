@@ -302,6 +302,20 @@ For a name starting with a hyphen, put any confirmation option immediately after
 
 The manager locks the source, reads the newest valid snapshot and validates the record independently. The review token binds the registry location, source path and UUID, generation, filename, record, ISO metadata, boot order and devices. It confirms a review and grants no permissions. The host chooses media paths. Review reserves no disk or machine ID. By default confirmation creates a separate disk and a stopped profile with networking and shared folders disabled. The source stays unchanged.
 
+#### Select a boot ISO during import
+
+For a fixed or dynamic plan, use `--iso` to attach a read-only ISO from the host. With an ISO attached, the default boot order is ISO then disk. Use `--boot-first disk` to reverse it. Without an ISO the disk boots first. The guest record supplies no host paths. Installer plans always select the built installer ISO first.
+
+For example, import a fixed plan named Copy with a new disk and the live ISO. Review the absolute ISO path, SHA-256 and boot order before replacing TOKEN.
+
+```text
+python tools/machine.py import-profile build/working.vdi Copy --host-name Live --iso build/ms5linux-x86_64.iso --boot-first iso
+python tools/machine.py import-profile build/working.vdi Copy --host-name Live --iso build/ms5linux-x86_64.iso --boot-first iso --confirm TOKEN
+python tools/machine.py check Live
+```
+
+Changing the ISO path, its contents or the resulting order requires a new review. The manager checks the ISO 9660 descriptor and digest. Bootability still depends on the image and external host. You can combine `--iso` with `--disk-id`. Only the ISO is read-only, so use a disposable disk when testing unfamiliar media. After shutdown, use `python tools/machine.py configure Live --eject` to remove the ISO attachment.
+
 #### Reuse a disk or change the host name
 
 Use `--host-name` to avoid an existing name without editing the guest file. For a fixed or dynamic plan, use `--disk-id` to attach a detached VDI from this registry with the same format and capacity. Either option works independently. For example, given a fixed 128 MiB plan named Copy, select a matching UUID from `disks` and repeat the same options at confirmation.

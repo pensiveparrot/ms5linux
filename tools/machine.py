@@ -454,6 +454,9 @@ def guest_profile(args, report, files):
     host_name = args.name if args.host_name is None else args.host_name
     create = parser().parse_args(["create", "--", host_name])
     create.cpus, create.ram_mib = cpu, ram
+    if mode == b"install" and (args.iso or args.boot_first == "disk"):
+        raise ValueError("installer plans select the built installer ISO and boot it first")
+    create.iso, create.boot_first = args.iso, args.boot_first
     if args.disk_id is not None:
         if mode == b"install":
             raise ValueError("installer plans require a fresh target")
@@ -641,6 +644,8 @@ def parser():
     incoming.add_argument("name", help="guest profile filename")
     incoming.add_argument("--host-name", help="choose a different name for the new host profile")
     incoming.add_argument("--disk-id", help="reuse a matching detached fixed or dynamic VDI by UUID")
+    incoming.add_argument("--iso", type=Path, help="attach a host-selected read-only ISO to a fixed or dynamic plan")
+    incoming.add_argument("--boot-first", choices=("disk", "iso"), help="prefer this attached medium")
     incoming.add_argument("--confirm", help="create a stopped profile with the exact review token")
     actions.add_parser("disks", help="inspect disks created by this registry, including detached disks")
     space = actions.add_parser("disk-space", help="compare VDI capacity, host allocation and growth")
