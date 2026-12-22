@@ -267,6 +267,9 @@ def package():
                 or b"vm budget 1 512 4 slot0\r\nOffline profile only. Native VM execution unavailable.\r\nerror: invalid VM profile" not in log
                 or b"Valid plans=2\r\nvCPU required=3 remaining=0\r\nRAM MiB required=1536 remaining=0\r\n"
                    b"Initial VDI MiB required=262156 remaining=0\r\nMaximum VDI MiB required=262156 remaining=0" not in log
+                or b"Memory MiB guest=15872 video=3840 host=1024" not in log
+                or b"Total RAM MiB required=20736 shortfall=1" not in log
+                or b"Total RAM MiB required=2816 remaining=0" not in log
                 or b"Valid plans=30\r\nvCPU required=31 shortfall=1\r\nRAM MiB required=15872 remaining=0\r\n"
                    b"Initial VDI MiB required=7602244 shortfall=1\r\nMaximum VDI MiB required=7602244 shortfall=1" not in log
                 or b"Valid saved plans=30 (host free space unknown)\r\n"
@@ -515,6 +518,7 @@ def package():
     install = files["build/import-install.log"]
     edits = files["build/machine-write.log"]
     if (b"vm budget 2 1024 8 Archive Thin\r\n" not in edits
+            or b"Total RAM MiB required=3328 remaining=0" not in files["build/clone-restart.log"]
             or b"Maximum VDI MiB required=14 shortfall=6" not in edits
             or b"error: duplicate VM plan" not in edits
             or b"Valid plans=2\r\nvCPU required=3 remaining=0\r\nRAM MiB required=2048 remaining=0\r\n"

@@ -152,7 +152,7 @@ Type at least one character of a command or supported argument, then press Tab o
 
 Completion is case-sensitive. With files named alpha1 and alpha2, typing `cat al` and pressing Tab fills in `cat alpha`. Type the final digit yourself. Tab stops at an exact match and leaves unknown prefixes alone.
 
-Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update`, `vm plan` and the optional name in `vm budget`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
+Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update`, `vm plan` and optional names in `vm budget` and `vm fit`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
 
 ## Edit a command line
 
@@ -560,6 +560,12 @@ Each line reports the requirement and either the amount remaining or the shortfa
 
 The aggregate skips ordinary files and invalid records. A named check rejects the entire request for a missing, invalid or repeated plan. Names are case-sensitive. Checking leaves the filesystem unchanged. Estimates assume a new VDI per plan and exclude ISO files, host overhead and other workloads. The guest cannot inspect host capacity, reserve resources or start a VM. Check actual host limits before [importing a plan](#guest-vm-plans).
 
+### Include host and video memory
+
+Run `vm fit 3 2816 5 Lab Thin` to compare the same two plans with 2,816 MiB available before reserves. The guest shows 1,536 MiB for the VMs, 256 MiB for video and 1,024 MiB for the host. This fits exactly. With 2,815 MiB the shortfall is 1 MiB.
+
+Use `vm fit VCPUS AVAILABLE_RAM_MiB VDI_MiB [NAME ...]` for this calculation. Each VM, including a diskless one, adds 128 MiB for video. The group shares a single host reserve. An empty group needs zero memory. Use `vm budget` when you already subtracted those reserves. Both commands use the same CPU, disk and name rules.
+
 ### Compare selected plans on the host
 
 For example, run `vm budget 3 1536 5 Lab Thin` in a persistent guest with both plans saved. Shut down and release the working VDI. Check the same group on the host with the following command.
@@ -570,7 +576,7 @@ python tools/machine.py guest-plans build/working.vdi --select Lab --select Thin
 
 Repeat `--select` for each exact filename. For a name beginning with a dash, use `--select=-name`. The report covers only those plans, including conflicts within the selection and with the registry. An unknown, malformed or repeated selection fails the request. Without selectors the report covers all valid plans and lists malformed records separately.
 
-Read `budget` for simultaneous demand. Each resource reports `required`, `available`, `remaining` and `shortfall`. CPU capacity uses the logical CPUs available to the manager. RAM uses currently available memory after leaving 1 GiB for the host and 128 MiB per VM for video. The initial and maximum VDI lengths each use the same free-space sample from the registry volume. Divide byte counts by 1,048,576 to compare with guest MiB estimates.
+Read `budget` for simultaneous demand. Each resource reports `required`, `available`, `remaining` and `shortfall`. CPU capacity uses the logical CPUs available to the manager. RAM uses currently available memory after leaving 1 GiB for the host and 128 MiB per VM for video. Compare `ram_mib` with `vm budget` and `total_ram_mib` with `vm fit`. The latter includes any shortage in the reserves themselves. The initial and maximum VDI lengths each use the same free-space sample from the registry volume. Divide byte counts by 1,048,576 to compare with guest MiB estimates.
 
 A zero shortfall does not guarantee that all imports will succeed. Review individual `issues` and `name_conflicts` too. The report includes blocked plans in the totals. Resource availability can change, and discovery reserves nothing.
 

@@ -171,6 +171,12 @@ def exercise(conn, log, phase, token, vm):
         (b"\x10cat Lab", b"\r\nMS5VM001 2 1024 fixed 8\r\n"),
         (b"vm space", b"Valid saved plans=30 (host free space unknown)\r\n"
          b"VDI estimate (MiB) virtual=7602184 initial=7602244 maximum=7602244"),
+        (b"vm fit 31 20735 7602244", b"Memory MiB guest=15872 video=3840 host=1024\r\n"
+         b"Budget comparison only. Valid plans=30\r\nvCPU required=31 remaining=0\r\n"
+         b"Total RAM MiB required=20736 shortfall=1"),
+        (b"vm f\t 3 2816 262156 Lab slot29", b"Total RAM MiB required=2816 remaining=0"),
+        (b"vm fit 3 0 0 Lab Lab", b"error: duplicate VM plan"),
+        (b"vm fit 3 4294967296 0", b"usage: vm fit"),
         (b"vm budget 30 15872 7602243", b"Valid plans=30\r\nvCPU required=31 shortfall=1\r\n"
          b"RAM MiB required=15872 remaining=0\r\nInitial VDI MiB required=7602244 shortfall=1\r\n"
          b"Maximum VDI MiB required=7602244 shortfall=1"),

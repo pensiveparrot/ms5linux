@@ -113,6 +113,8 @@ def exercise(conn, log, phase, token, vm):
         receive(b"ms5> ", b"Valid plans=1\r\nvCPU required=1 remaining=0\r\n"
                 b"RAM MiB required=1024 remaining=0\r\nInitial VDI MiB required=0 remaining=0\r\n"
                 b"Maximum VDI MiB required=0 remaining=0")
+        conn.sendall(b"vm fit 3 3328 133 Copy Lab\r")
+        receive(b"ms5> ", b"Total RAM MiB required=3328 remaining=0")
         conn.sendall(b"vm budget 3 2048 133 Copy Lab\r")
         receive(b"ms5> ", b"Valid plans=2\r\nvCPU required=3 remaining=0\r\n"
                 b"RAM MiB required=2048 remaining=0\r\nInitial VDI MiB required=133 remaining=0\r\n"
@@ -259,7 +261,7 @@ def run():
         boot("Copy", dynamic, "clone-restart", second)
         group = manager("guest-plans", path, "--select", "Lab", "--select", "Copy")
         required = {key: entry["required"] for key, entry in group["budget"].items()}
-        if required != dict(cpus=3, ram_mib=2048, initial_bytes=133*vdi.BLOCK,
+        if required != dict(cpus=3, ram_mib=2048, total_ram_mib=3328, initial_bytes=133*vdi.BLOCK,
                             maximum_bytes=65668*vdi.BLOCK):
             raise RuntimeError("host and guest group budgets disagree")
         print("PASS selected host and guest VM budgets after clone restart")

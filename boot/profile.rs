@@ -3,6 +3,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
+const FIT_USAGE: &[u8] = b"usage: vm fit VCPUS AVAILABLE_RAM_MiB VDI_MiB [NAME ...]\r\n";
 const BUDGET_USAGE: &[u8] = b"usage: vm budget VCPUS RAM_MiB VDI_MiB [NAME ...]\r\n";
 
 fn number(bytes: &[u8], low: u32, high: u32) -> Option<u32> {
@@ -103,13 +104,28 @@ impl Resources {
         print(b"\r\n");
     }
 
-    fn report(&self, cpus: u32, ram: u32, disk: u32) {
+    fn report(&self, cpus: u32, ram: u32, disk: u32, host: bool) {
+        let (ram_label, required_ram): (&[u8], u32) = if host {
+            // Match the offline manager's shared host and per-VM video reserves.
+            let video = self.count.saturating_mul(128);
+            let reserve = if self.count == 0 { 0 } else { 1024 };
+            print(b"Memory MiB guest=");
+            decimal(self.ram);
+            print(b" video=");
+            decimal(video);
+            print(b" host=");
+            decimal(reserve);
+            print(b"\r\n");
+            (b"Total RAM MiB", self.ram.saturating_add(video).saturating_add(reserve))
+        } else {
+            (b"RAM MiB", self.ram)
+        };
         print(b"Budget comparison only. Valid plans=");
         decimal(self.count);
         print(b"\r\n");
         for (label, required, available) in [
             (&b"vCPU"[..], self.cpus, cpus),
-            (b"RAM MiB", self.ram, ram),
+            (ram_label, required_ram, ram),
             (b"Initial VDI MiB", self.initial, disk),
             (b"Maximum VDI MiB", self.maximum, disk),
         ] {
@@ -154,12 +170,13 @@ impl Root {
         total
     }
 
-    fn budget(&self, args: &[u8]) {
+    fn budget(&self, args: &[u8], host: bool) {
+        let usage = if host { FIT_USAGE } else { BUDGET_USAGE };
         let mut words = args.split(|&b| b == b' ');
         let mut limits = [0; 3];
         for value in &mut limits {
             let Some(n) = words.next().and_then(|s| number(s, 0, u32::MAX)) else {
-                return print(BUDGET_USAGE);
+                return print(usage);
             };
             *value = n;
         }
@@ -167,7 +184,7 @@ impl Root {
         let mut selected = [false; 32];
         for name in words {
             if !valid_name(name) {
-                return print(BUDGET_USAGE);
+                return print(usage);
             }
             let Some((used, file)) = selected
                 .iter_mut()
@@ -189,13 +206,16 @@ impl Root {
             total = self.totals(false);
         }
         let [cpus, ram, disk] = limits;
-        total.report(cpus, ram, disk);
+        total.report(cpus, ram, disk, host);
     }
 
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
         if let Some(args) = line.strip_prefix(b"vm budget ") {
-            return self.budget(args);
+            return self.budget(args, false);
+        }
+        if let Some(args) = line.strip_prefix(b"vm fit ") {
+            return self.budget(args, true);
         }
         if line == b"vm list" || line == b"vm space" {
             let total = self.totals(line == b"vm list");
@@ -213,6 +233,7 @@ impl Root {
         let data = parts.next();
         if !valid_name(name) {
             print(BUDGET_USAGE);
+            print(FIT_USAGE);
             return print(b"vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {

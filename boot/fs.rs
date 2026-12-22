@@ -387,10 +387,10 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update budget".split(|&c| c == b' '),
+                b"list space show plan create update budget fit".split(|&c| c == b' '),
             ),
-            (b"vm", b"show" | b"update" | b"plan" | b"budget", Some(args)) => {
-                let prefix = if first == b"budget" {
+            (b"vm", b"show" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
+                let prefix = if first == b"budget" || first == b"fit" {
                     let names = args.splitn(4, |&b| b == b' ').nth(3)?;
                     names.rsplit(|&b| b == b' ').next()?
                 } else {

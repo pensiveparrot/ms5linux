@@ -133,6 +133,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(result["budget"], dict(
             cpus=dict(required=3, available=2, remaining=0, shortfall=1),
             ram_mib=dict(required=1024, available=1023, remaining=0, shortfall=1),
+            total_ram_mib=dict(required=2304, available=2303, remaining=0, shortfall=1),
             initial_bytes=dict(required=6*vdi.BLOCK, available=8*vdi.BLOCK,
                                remaining=2*vdi.BLOCK, shortfall=0),
             maximum_bytes=dict(required=14*vdi.BLOCK, available=8*vdi.BLOCK,
@@ -156,6 +157,15 @@ class Profiles(unittest.TestCase):
         with patch("machine.limits", return_value=(1, -12)):
             empty = machine.guest_plans(self.base, {}, dict(source_uuid="test", selected=1), {})
         self.assertEqual(empty["budget"]["ram_mib"], dict(required=0, available=0, remaining=0, shortfall=0))
+
+    def test_group_video_reserve_exceeds_available_memory(self):
+        with patch("machine.limits", return_value=(4, -640)):
+            plans = [dict(cpus=1, ram_mib=512)]*2
+            result = machine.compute_budget(plans)
+            self.assertEqual(result["ram_mib"]["available"], 0)
+            self.assertEqual(result["total_ram_mib"],
+                             dict(required=2304, available=512, remaining=0, shortfall=1792))
+            self.assertEqual(machine.compute_budget([])["total_ram_mib"]["required"], 0)
 
     def test_guest_plans_host_limits(self):
         self.call("create", "lab", "--disk", self.disk)
@@ -1394,6 +1404,8 @@ class Profiles(unittest.TestCase):
         self.assertFalse(result["execution_available"])
         self.assertEqual(result["budget"]["cpus"]["shortfall"], 1)
         self.assertEqual(result["budget"]["ram_mib"]["shortfall"], 128)
+        self.assertEqual(result["budget"]["total_ram_mib"],
+                         dict(required=9472, available=9344, remaining=0, shortfall=128))
         self.assertEqual(result["volumes"], [dict(disks=[first["disk"]["uuid"], second["disk"]["uuid"]],
             growth_bytes=dict(required=7*vdi.BLOCK, available=6*vdi.BLOCK,
                               remaining=0, shortfall=vdi.BLOCK))])

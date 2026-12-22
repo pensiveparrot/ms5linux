@@ -19,6 +19,7 @@ from prepare_target import inspect_plan, new_marker, provision, verified_plan
 from rescue import inspect_snapshots
 
 DEFAULT = Path.home() / ".ms5linux" / "machines"
+HOST_RESERVE_MIB = 1024
 DEVICES = dict(firmware="x86_64-uefi", storage="ahci", video_mib=128,
                input="ps2", network=False, shared_folders=False)
 
@@ -36,7 +37,7 @@ def limits(available=False):
     else:
         pages = os.sysconf("SC_AVPHYS_PAGES" if available else "SC_PHYS_PAGES")
         memory = pages * os.sysconf("SC_PAGE_SIZE")
-    return os.process_cpu_count() or 1, memory // vdi.BLOCK - 1024 - DEVICES["video_mib"]
+    return os.process_cpu_count() or 1, memory // vdi.BLOCK - HOST_RESERVE_MIB - DEVICES["video_mib"]
 
 
 def resources(cpu, ram, *, available=False):
@@ -410,11 +411,13 @@ def compare(required, available):
 def compute_budget(plans):
     """Compare simultaneous requests with a sample, without reserving resources."""
     cores, ram = limits(available=True)
-    # limits already leaves space for the host and the first framebuffer.
-    ram -= max(0, len(plans) - 1) * DEVICES["video_mib"]
-
+    # Recover the original available sample before clamping guest capacity.
+    available = ram + HOST_RESERVE_MIB + DEVICES["video_mib"]
+    reserve = HOST_RESERVE_MIB + len(plans)*DEVICES["video_mib"] if plans else 0
+    guest = sum(p["ram_mib"] for p in plans)
     return dict(cpus=compare(sum(p["cpus"] for p in plans), cores),
-                ram_mib=compare(sum(p["ram_mib"] for p in plans), max(0, ram)))
+                ram_mib=compare(guest, max(0, available - reserve) if plans else max(0, ram)),
+                total_ram_mib=compare(guest + reserve, available))
 
 
 def check_group(doc, stack, selectors):
