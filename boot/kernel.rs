@@ -7,6 +7,11 @@ pub extern "win64" fn start() -> ! {
     }
     print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
     print(b"MS5 frames=dynamic partial-oom=ok\r\n");
+    if crate::fs::handles::probe().is_none() {
+        print(b"FAIL VM handle isolation\r\n");
+        crate::halt();
+    }
+    print(b"MS5 VM handles=private stale=blocked frames=reclaimed\r\n");
     let keyboard = crate::keyboard::init();
     print(if keyboard {
         b"MS5 keyboard=ps2\r\n"

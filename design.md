@@ -120,6 +120,8 @@ For K selections and N registered machines, selection scans O(KN) entries with b
 
 The current `vm caps` command reads CPUID on the executing CPU. It checks the maximum basic and extended leaves before querying VMX and SVM. It queries NPT only if SVM is advertised and leaf 0x8000000A exists. It never accesses model-specific registers, enables virtualization or opens media. Results describe exposed features and cannot authorize launch.
 
+The stopped VM prototype keeps four slots in the shell's kernel state. Only the shell can dispatch these commands. A successful open publishes a fresh nonzero ID after both frames are allocated. Reusing a slot preserves the increasing ID sequence, including across shell restarts. Exhaustion fails closed. The kernel resolves a guest physical byte only within the first or last page of the captured RAM size. The supervisor identity map provides access while the handle owns those frames. No user mapping, hardware translation table, disk attachment or vCPU is created.
+
 A kernel virtualization interface creates a VM handle, maps only its assigned guest pages, runs vCPUs and reports exits to a restricted worker per machine. Use separate VMX and SVM backends. Check firmware enablement, CPU support, memory headroom and disk locks before entering running state. Fail with a specific reason when unavailable.
 
 The worker provides first-party UEFI firmware, ACPI tables, interrupt controller, timers, PCI, AHCI disk and optical devices, framebuffer, serial console and PS/2 input. Begin with serial boot, then bring up the graphical installer. Pass only selected disk, ISO and console handles. Route display and input through the compositor with a visible release shortcut. No network device in the initial profile.

@@ -154,6 +154,7 @@ def exercise(conn, log, phase, token, vm):
                           b"MS5 trap-14 write-protection=ok",
                           b"MS5 trap-14 guard=ok nx=ok",
                           b"MS5 frames=dynamic partial-oom=ok",
+                          b"MS5 VM handles=private stale=blocked frames=reclaimed",
                           b"MS5 paging=owned stack=guarded text=rx data=nx"):
                 if stage not in data:
                     raise RuntimeError(f"missing boot evidence {stage!r}")
@@ -562,6 +563,7 @@ def exercise(conn, log, phase, token, vm):
                     (b"run wc test", b"2 words, 12 bytes"),
                     (b"grep test usable", b"\r\nstill usable\r\n")],
         "write": [
+            (b"vm handles", b"VM handles=0"),
             (b"vm caps", b"Firmware enablement unchecked. Offline VM plans available."),
             (b"calc -14 + 3", b"\r\n-11\r\n"),
             (b"calc 0 - 9", b"\r\n-9\r\n"),

@@ -212,6 +212,11 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or b"MS5 VM handles=private stale=blocked frames=reclaimed" not in log
+                or b"error: close a VM handle first" not in log
+                or log.count(b"error: unknown VM handle") != 2
+                or not (0 < log.find(b"VM handles=4") < log.find(b"MS5 shell restart fault=6")
+                        < log.find(b"VM handles=0") < log.find(b"handle 6 Lab vCPU=2 RAM-MiB=1024"))
                 or b"VMX not exposed\r\nSVM not exposed\r\nNo virtualization extensions visible." not in log
                 or b"Firmware enablement unchecked. Offline VM plans available." not in log
                 or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log

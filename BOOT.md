@@ -152,7 +152,7 @@ Type at least one character of a command or supported argument, then press Tab o
 
 Completion is case-sensitive. With files named alpha1 and alpha2, typing `cat al` and pressing Tab fills in `cat alpha`. Type the final digit yourself. Tab stops at an exact match and leaves unknown prefixes alone.
 
-Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm show`, `vm update`, `vm plan` and optional names in `vm budget` and `vm fit`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
+Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names for `vm open`, `vm show`, `vm update`, `vm plan` and optional names in `vm budget` and `vm fit`, and program names after `run` or the first `pair` position. It also works for source filenames such as `cat`, `cp` and `run wc`. The `previous` and `restore` commands search the older snapshot. Tab leaves destination names, replacement text and confirmation words alone.
 
 ## Edit a command line
 
@@ -540,6 +540,21 @@ python tools/machine.py create Guest --disk-id RESULT_UUID
 A fixed disk writes every logical block. A dynamic clone scans mapped 1 MiB blocks under the source lock and omits blocks containing only zeros. This can make review of a large fixed source slow. Free and zero blocks read as zeros. Both formats use a 2 MiB header and map. The estimate covers the VDI file itself. Allow additional space for registry updates, filesystem overhead and later growth. Publication uses the same staged verification and [interruption recovery](#interrupted-profile-changes) as profile creation.
 
 Clones have fresh VDI identifiers and no parent dependency. File contents, guest partition identifiers and any installer preparation marker are copied exactly. Use --install-ms5 to create a fresh installation target with a unique marker.
+
+### Open a stopped VM handle
+
+Try these commands in a fresh session with a free file slot and an unused plan name.
+
+```text
+vm create Demo 1 512 dynamic 8
+vm open Demo
+vm handles
+vm close 1
+```
+
+Use the number printed by `vm open`. Up to four handles can coexist. Opening a plan captures its name, vCPU count and RAM size. Later edits or deletion leave existing handles unchanged. You can open the same plan twice. Each handle owns two private 4 KiB pages at the beginning and end of its guest address range. The rest is unallocated. No disk is opened or created and no guest CPU starts.
+
+Closing a handle clears and releases its pages. Shell restart and guest shutdown close all handles. IDs stay retired until reboot. The saved plan remains available after close.
 
 ### Check virtualization features
 

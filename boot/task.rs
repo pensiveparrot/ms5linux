@@ -43,7 +43,7 @@ static mut ROOT: Option<Root> = None;
 // Called on the boot CPU with interrupts masked before restarting the shell.
 pub unsafe fn cancel_review() {
     if let Some(root) = &mut *addr_of_mut!(ROOT) {
-        root.cancel_review();
+        root.reset_shell();
     }
 }
 
@@ -110,6 +110,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         18 => crate::frames::free(),
         13 => {
             if let Some(root) = &mut *addr_of_mut!(ROOT) {
+                root.reset_shell();
                 if root.sync() {
                     crate::power::shutdown();
                 } else {

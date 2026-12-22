@@ -214,6 +214,19 @@ impl Root {
 
     pub(super) fn profile(&mut self, line: &[u8]) {
         print(LIMIT);
+        if line == b"vm handles" {
+            return self.handles.list();
+        }
+        if let Some(arg) = line.strip_prefix(b"vm close ") {
+            let Some(id) = number(arg, 1, u32::MAX) else {
+                return print(b"usage: vm close ID\r\n");
+            };
+            return print(if self.handles.close(id) {
+                b"VM handle closed\r\n"
+            } else {
+                b"error: unknown VM handle\r\n"
+            });
+        }
         if line == b"vm caps" {
             return caps::report(print);
         }
@@ -243,17 +256,30 @@ impl Root {
         if !valid_name(name) {
             print(BUDGET_USAGE);
             print(FIT_USAGE);
+            print(b"vm open NAME | vm handles | vm close ID\r\n");
             return print(b"vm caps | vm list | vm space | vm show NAME | vm plan|create|update NAME CPUS RAM_MiB dynamic|fixed|install DISK_MiB or live 0\r\n");
         }
         match (op, data) {
-            (Some(b"show"), None) => {
+            (Some(b"show" | b"open"), None) => {
                 let Some(file) = self.read(name) else {
                     return print(b"error: absent\r\n");
                 };
                 let Some(value) = decode(file) else {
                     return print(b"error: invalid VM profile\r\n");
                 };
-                display(name, &value);
+                if op == Some(b"open") {
+                    let (cpus, ram) = (value.cpus, value.ram);
+                    match self.handles.open(name, cpus, ram) {
+                        Ok(id) => {
+                            print(b"Stopped VM handle ");
+                            decimal(id);
+                            print(b" (8 KiB backed)\r\n");
+                        }
+                        Err(message) => print(message),
+                    }
+                } else {
+                    display(name, &value);
+                }
             }
             (Some(b"plan" | b"create" | b"update"), Some(value)) => {
                 let Some(plan) = settings(value) else {

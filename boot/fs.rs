@@ -6,6 +6,8 @@ use crate::{disk::Disk, keyboard::Layout, serial::print};
 mod lines;
 #[path = "profile.rs"]
 mod profile;
+#[path = "vm_handles.rs"]
+pub(crate) mod handles;
 
 pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
@@ -313,6 +315,7 @@ pub struct Root {
     pipeline: &'static mut [u8],
     has_previous: bool,
     review: Option<Review>,
+    handles: handles::Table,
     #[cfg(not(live))]
     degraded: bool,
     #[cfg(not(live))]
@@ -387,9 +390,9 @@ impl Root {
             ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
-                b"list space show plan create update budget fit caps".split(|&c| c == b' '),
+                b"list space show plan create update budget fit caps open handles close".split(|&c| c == b' '),
             ),
-            (b"vm", b"show" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
+            (b"vm", b"show" | b"open" | b"update" | b"plan" | b"budget" | b"fit", Some(args)) => {
                 let prefix = if first == b"budget" || first == b"fit" {
                     let names = args.splitn(4, |&b| b == b' ').nth(3)?;
                     names.rsplit(|&b| b == b' ').next()?
@@ -457,6 +460,7 @@ impl Root {
             disk,
             current,
             previous,
+            handles: handles::Table::new(),
             has_previous: false,
             review: None,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
@@ -489,6 +493,7 @@ impl Root {
         let (current, previous) = if second { (b, a) } else { (a, b) };
         Some(Self {
             disk,
+            handles: handles::Table::new(),
             degraded: valid != (true, true),
             has_previous: valid == (true, true) && current.version() != previous.version(),
             review: None,
@@ -593,7 +598,8 @@ impl Root {
         any
     }
 
-    pub fn cancel_review(&mut self) {
+    pub fn reset_shell(&mut self) {
+        self.handles.clear();
         self.review = None;
     }
 
