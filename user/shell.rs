@@ -221,7 +221,7 @@ pub extern "win64" fn shell() -> ! {
                     n += 1;
                     print(&[c as u8]);
                 }
-                32..=126 => overflow = true,
+                32..=126 | 256 => overflow = true,
                 _ => core::hint::spin_loop(),
             }
         }
@@ -234,7 +234,7 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"help" => {
                 print(b"clear pwd ls write NAME TEXT cat NAME rm NAME cp mv append apps run APP ARGS pair APP | APP ");
-                print(b"mem ticks probe probe-restart halt shutdown\r\n")
+                print(b"irqs mem ticks probe probe-restart halt shutdown\r\n")
             }
             b"pwd" => print(b"/ (ahci)\r\n"),
             b"calc" => print(b"usage: calc INTEGER +|-|*|/|% INTEGER\r\n"),

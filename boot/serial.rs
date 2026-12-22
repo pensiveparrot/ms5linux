@@ -48,12 +48,17 @@ fn transmit(bytes: &[u8]) {
     }
 }
 
-pub fn poll() -> Option<u8> {
+pub fn enable_irq() -> bool {
     if !unsafe { PRESENT } {
-        return crate::keyboard::poll();
+        return false;
     }
+    send(1, 0);
+    send(4, 0x0b); // OUT2 gates PC UART interrupts.
+    send(1, 1); // receive data only
+    true
+}
+
+pub fn receive() -> Option<u8> {
     let status = read(5);
-    (status != 0xff && status & 1 != 0)
-        .then(|| read(0))
-        .or_else(crate::keyboard::poll)
+    (status != 0xff && status & 1 != 0).then(|| read(0))
 }

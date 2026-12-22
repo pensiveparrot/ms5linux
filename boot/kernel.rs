@@ -27,5 +27,5 @@ pub extern "win64" fn start() -> ! {
         crate::halt();
     };
     print(b"MS5 root=ahci ms5fs-v2\r\n");
-    unsafe { crate::task::run(fs) }
+    unsafe { crate::task::run(fs, keyboard) }
 }

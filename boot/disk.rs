@@ -348,7 +348,7 @@ impl Disk {
     #[cfg(power_test)]
     fn boundary(stage: &[u8]) {
         crate::serial::print(stage);
-        while crate::serial::poll() != Some(b'+') {
+        while crate::serial::receive() != Some(b'+') {
             core::hint::spin_loop();
         }
     }

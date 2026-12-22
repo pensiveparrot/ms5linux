@@ -1,6 +1,7 @@
 """Exercise the actual serial shell on an isolated disposable VM."""
 from pathlib import Path
 from build import ROOT_SECTORS, SNAPSHOT
+import re
 import socket
 import shutil
 from struct import unpack
@@ -64,6 +65,8 @@ def exercise(conn, log, phase, token, vm):
                 if stage not in data:
                     raise RuntimeError(f"missing boot evidence {stage!r}")
         if end == b"ms5> " and expected == b"MS5 KERNEL boot-services=off":
+            if b"MS5 input=ioapic queue=ok" not in data:
+                raise RuntimeError("missing interrupt input or queue check")
             if b"MS5 user-shell abi=1 bounds=ok" not in data or b"MS5 timer=advancing" not in data:
                 raise RuntimeError("missing user task or timer evidence")
         if expected not in data:
@@ -74,6 +77,14 @@ def exercise(conn, log, phase, token, vm):
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
     receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    def interrupts():
+        conn.sendall(b"irqs\r")
+        response = receive(b"ms5> ", b"ps2=")
+        counts = re.search(rb"ps2=([0-9a-f]{8}) com1=([0-9a-f]{8}) overflow=00000000\r\n", response)
+        if not counts:
+            raise RuntimeError(f"input overflow or missing counters: {response!r}")
+        return tuple(int(value, 16) for value in counts.groups())
+
     if phase == "shutdown":
         conn.sendall(b"write note " + token + b"\r")
         receive(b"ms5> ", b"flushed")
@@ -106,6 +117,10 @@ def exercise(conn, log, phase, token, vm):
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         wait_screen(vm, "clear.png", "cleared-again.png")
+    keys, uart = interrupts()
+    if not uart or (phase == "control" and not keys):
+        raise RuntimeError("missing input interrupts")
+
     def free_frames():
         conn.sendall(b"mem\r")
         output = receive(b"ms5> ", b"mem\r\n")
@@ -253,6 +268,8 @@ def exercise(conn, log, phase, token, vm):
                 reply = receive(b"ms5> ", b"\r\n42\r\n")
                 if b"\r\n2 words, 8 bytes\r\n" not in reply or b"error:" in reply:
                     raise RuntimeError(repr(reply))
+    if interrupts()[1] <= uart:
+        raise RuntimeError("COM1 interrupts stalled")
     if free_frames() != baseline:
         raise RuntimeError("leaked child frames")
     if phase == "write":

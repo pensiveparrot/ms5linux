@@ -61,8 +61,8 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
     match op {
         0 => loop {
             crate::schedule::shell_ready();
-            if let Some(byte) = serial::poll() {
-                return usize::from(byte);
+            if let Some(event) = crate::input::next() {
+                return event;
             }
             if crate::schedule::running() {
                 return usize::MAX;
@@ -120,7 +120,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     if matches!(op, 9 | 10 | 15) {
                         return crate::schedule::launch(root, op, data);
                     }
-                    root.command(data);
+                    if data == b"irqs" {
+                        crate::input::report();
+                    } else {
+                        root.command(data);
+                    }
                 } else {
                     return usize::MAX;
                 }
@@ -160,9 +164,14 @@ unsafe fn timer() {
     }
 }
 
-pub unsafe fn run(root: Root) -> ! {
+pub unsafe fn run(root: Root, keyboard: bool) -> ! {
     ROOT = Some(root);
     timer();
+    if !crate::input::enable(keyboard) {
+        serial::print(b"FAIL input-irq\r\n");
+        crate::halt();
+    }
+    serial::print(b"MS5 input=ioapic queue=ok\r\n");
     crate::schedule::reset_shell_tls();
     let entry = BASE | u32::from_le_bytes([IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3]]) as usize;
     // IRETQ loads user SS:RSP, enables interrupts with IOPL zero and enters user CS.

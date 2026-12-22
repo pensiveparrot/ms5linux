@@ -15,13 +15,13 @@ python tools/smoke.py
 python tools/power_test.py
 ~~~
 
-The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
+The builder replaces build/ms5linux-x86_64.vdi. Keep it pristine. The runner makes disposable copies with unique media IDs, registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM, VMSVGA with 128 MiB, SATA port zero and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown flushes SATA and requests ACPI S5.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `fa3bfe4afdc456990648b4ea0d2e3dad80ba38441bc2d9435f53b6a346d7db1d`. Eleven base, three extension and eight power-test VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `f122c7ef10831ff9e5bf9836ac8e0d773d5476b942f94cbea402b7ed14add17a`. Eleven base, three extension and eight power-test VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -57,7 +57,15 @@ boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the
 
 boot/font.rs defines original glyphs for printable ASCII. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
-boot/keyboard.rs polls translated PS/2 scan codes for a US keyboard. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards, hotplug and interrupt-driven input remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
+boot/keyboard.rs decodes translated PS/2 scan codes for a US keyboard. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards and hotplug remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
+
+### Input interrupts
+
+On this VirtualBox profile the kernel routes active-high edge-triggered IRQ1 and IRQ4 through the I/O APIC at 0xfec00000 to vectors 65 and 66 on the boot CPU. It enables keyboard interrupts after receiving the PS/2 scanning acknowledgement and enables receive interrupts on COM1 when present. The interrupt handlers save volatile registers and x87/SSE state on IST1, drain a bounded amount of input, acknowledge the local APIC and return to the interrupted context. Only the shell consumes queued input.
+
+Run `irqs` for hexadecimal counters of PS/2 and COM1 interrupts and software queue overflows. The counters count deliveries. A single interrupt can carry several bytes. The queue holds 511 events. On overflow it discards pending input and inserts event 256 before the newest byte. The shell rejects the affected line through the next newline. The boot check exercises queue wraparound, ordering and overflow before enabling interrupts.
+
+The shell no longer polls input ports. COM1 transmission and AHCI commands are still polled. The separate power-test image reads its serial acknowledgement directly while interrupts are masked inside a storage command. Routing is specific to this VM. Hardware FIFO overruns during long kernel calls and physical device routing remain unqualified.
 
 ### User tasks and prototype ABI 1
 
@@ -65,9 +73,9 @@ tools/build.py optimizes the shell for size to keep its code within one page. It
 
 The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX and length in R8. RAX returns the result or all ones on rejection. Win64 volatile registers may change. The gate checks the saved user code selector and switches to a dedicated 32 KiB IST2 stack. This private interface has no Linux ABI compatibility.
 
-- **0** polls COM1 then the keyboard. When both are empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
+- **0** consumes the next keyboard or serial event. When the queue is empty, the CPU sleeps until an interrupt unless a worker is runnable. In that case it returns all ones so user code can retry.
 - **1** accepts a byte string and returns its length. Shell output is immediate. Application output is buffered until successful exit.
-- **2** submits a printable filesystem command and returns the submitted length. The kernel prints results and errors directly.
+- **2** submits a printable filesystem command or the `irqs` diagnostic and returns the submitted length. The kernel prints results and errors directly.
 - **3** reads the count of delivered local APIC ticks. The shell displays it in hexadecimal. The count is uncalibrated and may miss time during long kernel calls.
 - **4** halts the machine. Only the shell may use operations 0, 2 and 4. Disk applications can print with operation 1.
 - **5** identifies the shell as zero or returns the worker mode. Mode 5 identifies a disk application.
@@ -89,7 +97,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 
 Calls 1, 2, 9, 10 and 15 accept 1 through 112 bytes wholly inside the constants or stack page. The task cannot change mappings during a call. Before displaying a prompt the shell checks rejection of unknown calls, supervisor addresses, page crossings, integer wraparound, empty buffers and oversized buffers. The normal serial tests check tick advancement across an edited input line except during shutdown.
 
-The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Time calibration and interrupt-driven serial input remain open.
+The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter on IST1 and acknowledges the interrupt. The legacy PIC is masked. Only the boot CPU runs. Timer calibration remains open.
 
 ### Thread-local storage
 

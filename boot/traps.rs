@@ -175,6 +175,8 @@ pub unsafe fn install() {
     };
     (*addr_of_mut!(IDT)).fill(gate(ms5_unexpected as *const () as usize));
     IDT[64] = gate(crate::task::ms5_tick as *const () as usize);
+    IDT[65] = gate(crate::input::ms5_keyboard as *const () as usize);
+    IDT[66] = gate(crate::input::ms5_uart as *const () as usize);
     IDT[255] = gate(crate::task::ms5_spurious as *const () as usize);
     // DPL 3. Use IST2 for calls, keeping the exception stack separate.
     IDT[128] =

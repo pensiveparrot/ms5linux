@@ -1,4 +1,4 @@
-//! Poll the translated PS/2 keyboard on the VirtualBox PC profile.
+//! Decode the translated PS/2 keyboard on the VirtualBox PC profile.
 use core::arch::asm;
 
 static mut SHIFT: u8 = 0;
@@ -42,8 +42,17 @@ pub fn init() -> bool {
 const KEYS: &[u8] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 const UPPER: &[u8] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
-pub fn poll() -> Option<u8> {
-    // The shell is the only input consumer. Dispatch runs with IRQs masked.
+pub fn enable_irq() -> bool {
+    // Consume the enable-scanning ACK before unmasking the keyboard.
+    for _ in 0..100000 {
+        if read(0x64) & 1 != 0 {
+            return read(0x60) == 0xfa && send(0x64, 0x60) && send(0x60, 0x65);
+        }
+    }
+    false
+}
+
+pub fn receive() -> Option<u8> {
     for _ in 0..32 {
         let status = read(0x64);
         if status == 0xff || status & 1 == 0 {

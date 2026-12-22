@@ -6,6 +6,7 @@ mod disk;
 mod font;
 mod frames;
 mod fs;
+mod input;
 mod kernel;
 mod keyboard;
 mod memory;
