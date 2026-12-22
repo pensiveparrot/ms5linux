@@ -4,7 +4,7 @@ All items are planned. No tests have run against an OS build. A passing result a
 
 ## Deliverables
 
-For every bootable release publish a dynamically allocated standalone ms5linux-x86_64.vdi, a bootable ms5linux-x86_64.iso, signed checksums, source revision, dependency inventory, build instructions, machine settings, compatibility matrix, test report and recovery notes. Keep binaries in release storage. Never distribute personal accounts, passwords, signing secrets, machine IDs or reused host keys. Generate unique guest identities on first boot.
+For M1 publish the experimental VDI and applicable evidence only. From M2 onward publish a dynamically allocated standalone ms5linux-x86_64.vdi, a bootable ms5linux-x86_64.iso, signed checksums, source revision, dependency inventory, build instructions, machine settings, compatibility matrix, test report and recovery notes. Keep binaries in release storage. Never distribute personal accounts, passwords, signing secrets, machine IDs or reused host keys. Generate unique guest identities on first boot.
 
 Produce the VDI from the same offline closure as the ISO. Partition a blank virtual drive, install the bootloader and system, reset first-boot state, shut down cleanly and export without snapshot parents or host paths. Verify the exported download on a second host. Provide an optional OVA only after testing import.
 
@@ -39,6 +39,18 @@ Assign each normative requirement a stable ID before implementation. Store the I
 - **Compatibility.** Maintain a corpus of legally available programs with versioned reference output from original platforms. Compare exit status, files, rendering, audio, accessibility and timings. A launch-only result is partial.
 - **Security and reliability.** Run parser robustness tests, boundary checks, permission-denial tests, update authenticity tests, independent reviews, privacy inspection and recovery exercises. Include a 72-hour mixed workload, 100 cold boots and 100 suspend/resume cycles on applicable profiles.
 - **Hardware.** Cover laptops, desktops, integrated and discrete graphics, wired and wireless networking, external displays, Bluetooth headsets, USB storage, printers and battery operation. Record unsupported functions per device.
+
+## Native VM hosting suite
+
+Run on ms5linux as the host. Record host build, CPU and firmware settings, guest ISO digest, disk variant, allocations, peak resource use and observed state transitions. Keep results separate from the external VirtualBox quick start.
+
+1. **M3 / VM-01–02.** Disconnect the network and disable hardware virtualization. Open the preinstalled manager as a normal user. Verify a clear launch limitation. Create fixed and dynamic images, compare capacity with occupied space, read unwritten blocks as zeros and clone a marked image. Change the clone and confirm the source digest is unchanged. Verify a disposable copy in VirtualBox. Reject truncated maps, overlapping blocks, raw devices and a second writer through an alias.
+2. **M4 / VM-03.** Cancel creation with an existing disk selected and verify its digest. Reject invalid CPU and memory requests. Save a valid M2 machine, restart the host and compare settings, disk identity and read-only ISO attachment.
+3. **M5 / VM-04.** On each supported physical backend, install the M2 guest offline, release input, pause and resume. Write and flush a unique marker, shut down, eject the ISO and cold boot. Compare marker bytes and verify an untouched control lacks the marker. Repeat on both disk variants.
+4. **M5 / VM-05.** Confirm no network adapter or host shares appear. Deny access from another local account. Exhaust a bounded test volume during a write, restore space and retry. Interrupt a worker during block allocation and restart through recovery. Verify prior flushed data, image consistency, released locks and host responsiveness. Test forced shutdown confirmation separately.
+5. **M5 / VM-06.** Refuse deletion of running or referenced disks. Unregister a stopped machine and reopen its disk. Cancel deletion and verify unchanged bytes. Confirm deletion of an unreferenced disposable clone and verify the source and ISO remain intact.
+
+At M6 rerun all five cases on every advertised host profile. Any missing mandatory result blocks daily-driver qualification.
 
 ## Provisional performance budgets
 

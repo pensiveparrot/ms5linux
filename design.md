@@ -1,0 +1,44 @@
+# ms5linux design
+
+Proposed architecture, draft 0.3. See [requirements](requirements.md) for machine profiles and [SPEC.md](SPEC.md) for subsystem contracts.
+
+## System structure
+
+1. **Boot and recovery.** The EFI loader verifies a selected generation and hands the kernel a memory map, framebuffer and boot record. Keep the previous generation bootable. Recovery can select it without starting the desktop.
+2. **Kernel.** Architecture-specific code handles privileged CPU operations, interrupts and page tables. Common scheduling, virtual memory, process isolation, permissions, filesystems and device interfaces serve native programs, compatibility processes and VM workers.
+3. **User services.** The installer stages a verified offline closure. The store daemon publishes a generation atomically. Keep home directories and VM disks outside the immutable store and outside system rollback. Back up guest disks separately while stopped.
+4. **Desktop.** The compositor and shell provide accessible input, windows, launch menu and settings. Bundled applications share first-party graphics, text, storage and media services. Network services expose local connectivity separately from Internet reachability.
+5. **Application loading.** Inspect executable headers and route ELF, PE and Mach-O programs to the appropriate runtime. Keep translation in restricted processes. A VM instead boots a complete guest kernel with its own memory and devices.
+
+## Virtual Machine Manager
+
+### Create and run
+
+The launch menu opens a per-user machine list with state, allocated resources and last error. New Machine walks through name and media, CPU and memory, disk selection and a final review. Offer the M2 profile as a preset. Show virtual capacity separately from current host usage. A disk-only action opens the same disk editor without creating a VM.
+
+The desktop submits a versioned configuration to a per-user service. Store a stable machine ID, display name, CPU count, RAM, firmware profile, boot order, disk IDs, media references and device settings. Store firmware variables per machine. Stage new files in a private directory, flush them and publish the configuration last. On cancellation remove only unpublished files created by this operation.
+
+### Storage
+
+Use one independently written VDI codec for release tooling and the manager. Start with standalone fixed and dynamic images. Validate header version, geometry, offsets, block map, file bounds and arithmetic before use. Reject parent-dependent images. Test interoperability with a disposable copy on the external VirtualBox test host.
+
+Open regular files through owner-authorized handles. Lock by file identity across aliases. Reserve space for fixed images before publication. For dynamic images, return zeros for unallocated blocks. Persist new block data before publishing its mapping. Journal mapping changes and honor guest flushes. On recovery replay complete changes or retain the prior mapping. If integrity is uncertain, refuse writes and offer read-only inspection. Guest filesystem recovery remains a separate step.
+
+Clone a stopped image into a temporary file with a fresh disk ID. Verify logical contents before publication. Keep the source intact on failure. Track disk references separately from VM registration and recheck them under lock before deletion.
+
+### Execution boundary
+
+A kernel virtualization interface creates a VM handle, maps only its assigned guest pages, runs vCPUs and reports exits to a restricted worker per machine. Use separate VMX and SVM backends. Check firmware enablement, CPU support, memory headroom and disk locks before entering running state. Fail with a specific reason when unavailable.
+
+The worker provides first-party UEFI firmware, ACPI tables, interrupt controller, timers, PCI, AHCI disk and optical devices, framebuffer, serial console and PS/2 input. Begin with serial boot, then bring up the graphical installer. Pass only selected disk, ISO and console handles. Route display and input through the compositor with a visible release shortcut. No network device in the initial profile.
+
+### State and failure handling
+
+- **Stopped → Starting → Running.** Validate settings and acquire resources. Release partial allocations on failure. Prevent concurrent starts.
+- **Running ↔ Paused.** Stop vCPUs and drain pending device work. Retain memory and disk locks. On disk full, preserve pending writes and allow retry after space is restored.
+- **Running → Stopping → Stopped.** Signal guest shutdown, drain writes, flush storage and release handles. A timeout leaves the user in control. Forced power-off warns of possible guest data loss.
+- **Unexpected exit → Recovery required.** Reclaim host resources, mark the disk unclean and validate before restart. Preserve a diagnostic record without guest memory or document contents. Closing the manager window leaves running workers under service control.
+
+## Delivery order
+
+M1 runs ms5linux inside an external VM. M3 adds offline image management. M4 adds machine configuration and privileged backend prototypes. M5 proves execution on physical hosts. M6 qualifies the complete workflow. This order avoids requiring nested virtualization to develop the OS.

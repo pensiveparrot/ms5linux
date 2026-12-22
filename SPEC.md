@@ -1,6 +1,6 @@
 # ms5linux implementation specification
 
-Draft 0.2 • Proposed architecture • No implemented features
+Draft 0.3 • Proposed architecture • No implemented features
 
 **Build every system component and bundled application from scratch.** For each problem, choose the best language for the workload, explore an original improvement and show why the selected solution wins. A developer new to the project must be able to trace its behavior, explain its failure modes and understand the risks. [Section 8](#8-engineering-requirements) makes these obligations part of acceptance.
 
@@ -9,6 +9,8 @@ Draft 0.2 • Proposed architecture • No implemented features
 A user should be able to try the live environment, install offline on a blank PC, migrate personal data, connect to a NAS, work on documents, browse, develop software, play media and recover from a failed update without another OS. The same release must ship as a VirtualBox disk. Preserve a usable local desktop and essential tools when DNS, external accounts and Internet access are unavailable.
 
 Universal replacement is the long-term objective. Every claimed workload needs a named version, machine, test and result. Unknown hardware, proprietary services, future programs and arbitrary combinations cannot be certified in advance. Publish unsupported combinations prominently. A bootable demo alone cannot qualify as a daily driver.
+
+The desktop must also host virtual machines on supported hardware. See [hardware and acceptance requirements](requirements.md), [system design](design.md) and [implementation tasks](tasks.md). The external VirtualBox guest milestone remains independent of native hosting.
 
 ### Source boundary
 
@@ -84,6 +86,7 @@ Build a shared first-party widget toolkit with menus, dialogs, drag-and-drop, pr
 ### Preinstalled application acceptance workflows
 
 - **Browser** — implement URL handling, HTTP, HTML parsing, CSS layout, DOM, JavaScript, WebAssembly, canvas, media, storage, workers, downloads, tabs, bookmarks, history, private mode and developer tools. Isolate sites and renderers. Test forms, video calls, offline apps, international text and session recovery.
+- **Virtual Machine Manager** — preinstall an original offline disk editor and VM manager. Create, inspect and clone fixed and dynamic VDI images. Configure CPU, memory, storage and boot media, install a guest from ISO, release captured input, pause, resume and cold boot. Build the hypervisor, virtual devices and guest firmware in this project. Keep disk editing available without virtualization support. Require [VM-01 through VM-06](requirements.md#preinstalled-virtual-machine-manager).
 - **Calculator** — standard, scientific, programmer and conversion modes with decimal precision, history, copy and explicit domain errors. Compare against independent numeric fixtures.
 - **Notepad** — plain text, encodings, line endings, large files, find/replace, autosave and conflict detection. Preserve untouched bytes and recover a draft after forced exit.
 - **SCM** — implement Git-compatible objects, index, refs, packs, clone, fetch, branch, diff, merge, conflict resolution, commit, push and history through a GUI and CLI. Round-trip with an independent Git peer over HTTPS and SSH.
