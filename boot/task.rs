@@ -168,9 +168,6 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     (2, b"ticks") => report(ticks() as usize),
                     (2, b"mem") => report(crate::frames::free()),
                     (2, b"irqs") => crate::input::report(),
-                    (2, _) if data == b"display" || data.starts_with(b"display ") => {
-                        crate::console::configure(data)
-                    }
                     (2, b"layout") => crate::keyboard::layout(data),
                     (2, _) if data.starts_with(b"layout ") => crate::keyboard::layout(data),
                     _ => {
@@ -233,6 +230,8 @@ pub unsafe fn timer() {
 }
 
 pub unsafe fn run(root: Root, keyboard: bool) -> ! {
+    #[cfg(not(live))]
+    root.load_display(true);
     ROOT = Some(root);
     if !crate::input::enable(keyboard) {
         serial::print(b"FAIL input-irq\r\n");

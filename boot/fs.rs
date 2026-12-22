@@ -367,7 +367,7 @@ impl Root {
         match (command, first, second) {
             (b"run" | b"pair", prefix, None) => shared_next(prefix, self.disk.apps()),
             (b"display", prefix, None) => shared_next(
-                prefix, b"normal large contrast color".split(|&c| c == b' '),
+                prefix, b"normal large contrast color save load".split(|&c| c == b' '),
             ),
             (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak greek korean".split(|&c| c == b' ')),
             (b"vm", prefix, None) => shared_next(
@@ -576,9 +576,45 @@ impl Root {
         }
     }
 
+    pub fn load_display(&self, boot: bool) {
+        match self.read(b"display.cfg") {
+            Some(record) => crate::console::restore(record),
+            None if !boot => print(b"error: absent\r\n"),
+            None => {}
+        }
+    }
+
+    fn save_display(&mut self) {
+        let name = b"display.cfg";
+        let Some(record) = crate::console::current_record() else {
+            return print(b"error: serial only\r\n");
+        };
+        let files = &self.current.files;
+        let slot = files.iter().position(|file| unpack(&file.name) == name);
+        if let Some(old) = self.read(name) {
+            if old == record {
+                return print(b"display settings unchanged\r\n");
+            }
+            if crate::console::preset(old).is_none() {
+                return print(b"error: move display.cfg before saving\r\n");
+            }
+        }
+        let target = slot.or_else(|| files.iter().position(|file| file.name[0] == 0));
+        self.commit(target, name, record);
+    }
+
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
         let reviewed = self.revert_review.take();
+        if line == b"display save" {
+            return self.save_display();
+        }
+        if line == b"display load" {
+            return self.load_display(false);
+        }
+        if line == b"display" || line.starts_with(b"display ") {
+            return crate::console::configure(line);
+        }
         if line == b"df" || line == b"du" {
             return self.usage(line == b"du");
         }

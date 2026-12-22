@@ -34,6 +34,10 @@ def exercise(conn, log, phase, token, vm):
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
         (b"previous", b"\r\ncapture\r\n"),
+        (b"display save", b"saved in RAM only"),
+        (b"display contrast", b"text: normal, contrast"),
+        (b"display load", b"text: normal, color"),
+        (b"rm display.cfg", b"saved in RAM only"),
         (b"write a z|a", b"saved in RAM only"),
         (b"write b \xc3\xa9", b"saved in RAM only"),
         (b"cat b a b | sort", b"\r\nz|a\r\n\xc3\xa9\r\n\xc3\xa9\r\nms5> "),

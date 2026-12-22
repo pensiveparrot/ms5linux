@@ -14,7 +14,7 @@ from install_smoke import STAGES as INSTALL_STAGES, TEARS
 from power_test import STAGES
 from reproduce import LOCK, portable_map, reproduce
 from rescue import system_inventory
-from smoke import MODES
+from smoke import DISPLAY_PHASES, MODES
 
 
 def revision():
@@ -80,7 +80,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, *MODES):
+    for phase in (*phases, *MODES, *DISPLAY_PHASES):
         yield OUT/f"{phase}.log"
     for stage in ("irq-timeout", *STAGES):
         for action in ("cut", "check"):
@@ -117,6 +117,17 @@ def package():
             if not data or (ROOT/name).stat().st_mtime_ns < (folder/"manifest.json").stat().st_mtime_ns:
                 raise ValueError(f"empty or stale evidence: {name}")
 
+    saved, restored, invalid, reset = (files[f"build/{phase}.log"] for phase in DISPLAY_PHASES)
+    if (b"display save\r\nflushed" not in saved or b"display settings unchanged" not in saved
+            or b"text: large, contrast" not in restored.split(b"ms5> ", 1)[0]
+            or b"previous display.cfg\r\nMS5DISPLAY1 large contrast" not in restored
+            or b"error: invalid display.cfg" not in invalid.split(b"ms5> ", 1)[0]
+            or b"error: move display.cfg before saving" not in invalid
+            or b"display save\r\nerror: full" not in invalid
+            or b"display load\r\nerror: absent" not in reset
+            or b"cat keep\r\nMS5DISPLAY1 large bogus" not in reset):
+        raise ValueError("missing display preference persistence or fallback evidence")
+
     for mode in MODES:
         log = files[f"build/{mode}.log"]
         for sample in ("한글", "갑사 꽈", "가x", "Αθη\u0301να", "aςσΣσ", "υ\u0308\u0301"):
@@ -152,6 +163,8 @@ def package():
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log
+                or b"display save\r\nsaved in RAM only" not in log
+                or b"display load\r\ntext: normal, color" not in log
                 or b"session bytes=32 appendable=208 previous-bytes=absent" not in log
                 or b"slots used=32 free=0" not in log
                 or b"vm show Lab\r\n" not in log

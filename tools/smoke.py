@@ -9,6 +9,7 @@ import subprocess
 import time
 import uuid
 
+DISPLAY_PHASES = ("display-save", "display-restart", "display-invalid", "display-reset")
 MODES = {"compact": (800, 600), "large": (1280, 1024)}
 
 OUT = Path(__file__).resolve().parents[1]/"build"
@@ -167,7 +168,59 @@ def exercise(conn, log, phase, token, vm):
     if phase == "invalid":
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
-    receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    startup = receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    if phase in DISPLAY_PHASES:
+        if phase == "display-restart" and b"text: large, contrast\r\n" not in startup:
+            raise RuntimeError("display preferences missing at startup")
+        if phase == "display-invalid" and b"error: invalid display.cfg" not in startup:
+            raise RuntimeError("damaged display settings silently accepted")
+        normal = b"text: normal, color"
+        enlarged = b"text: large, contrast"
+        cases = {
+            "display-save": [
+                (b"display load", b"error: absent"),
+                (b"display large", b"text: large, color"),
+                (b"display contrast", enlarged),
+                (b"display sa\t", b"display save\r\nflushed"),
+                (b"display save", b"display settings unchanged"),
+                (b"previous display.cfg", b"error: absent"),
+                (b"display normal", b"text: normal, contrast"),
+                (b"display color", normal),
+                (b"display lo\t", enlarged),
+                (b"display normal", b"text: normal, contrast"),
+            ],
+            "display-restart": [
+                (b"display", enlarged),
+                (b"cat display.cfg", b"MS5DISPLAY1 large contrast"),
+                (b"display normal", b"text: normal, contrast"),
+                *((f"write f{i} x".encode(), b"flushed") for i in range(31)),
+                (b"display save", b"flushed"),
+                (b"previous display.cfg", b"MS5DISPLAY1 large contrast"),
+                (b"cat display.cfg", b"MS5DISPLAY1 normal contrast"),
+                (b"write display.cfg MS5DISPLAY1 large bogus", b"flushed"),
+                (b"display load", b"error: invalid display.cfg"),
+                (b"display", b"text: normal, contrast"),
+            ],
+            "display-invalid": [
+                (b"display", normal),
+                (b"display save", b"error: move display.cfg before saving"),
+                (b"mv display.cfg keep", b"flushed"),
+                (b"display save", b"error: full"),
+                (b"cat keep", b"MS5DISPLAY1 large bogus"),
+            ],
+            "display-reset": [
+                (b"display", normal),
+                (b"display load", b"error: absent"),
+                (b"cat keep", b"MS5DISPLAY1 large bogus"),
+            ],
+        }
+        for line, expected in cases[phase]:
+            conn.sendall(line + b"\r")
+            receive(b"ms5> ", expected)
+        conn.sendall(b"halt\r")
+        receive(b"MS5 halted\r\n", b"MS5 halted")
+        return
+
     def interrupts():
         conn.sendall(b"irqs\r")
         response = receive(b"ms5> ", b"ps2=")
@@ -256,7 +309,7 @@ def exercise(conn, log, phase, token, vm):
         normal = f"display: {width}x{height} pixels, {cols}x{rows} cells".encode()
         large = f"display: {width}x{height} pixels, {cols//2}x{rows//2} cells".encode()
         command(b"display la\t", b"text: large, color\r\n" + large)
-        command(b"display invalid", b"usage: display [normal|large|contrast|color]")
+        command(b"display invalid", b"usage: display [normal|large|contrast|color|save|load]")
         command(b"display", b"text: large, color\r\n" + large)
         sample = "Café  Αθήνα  한글".encode()
         command(b"write keys " + sample, b"flushed")
@@ -870,6 +923,7 @@ def run():
     token = uuid.uuid4().hex.encode()
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
+    run_copy(OUT/"ms5linux-x86_64.vdi", DISPLAY_PHASES, token)
     for phase in MODES:
         run_copy(OUT/"ms5linux-x86_64.vdi", (phase,), token)
     migrated_boot()

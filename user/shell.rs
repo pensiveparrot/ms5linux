@@ -469,7 +469,7 @@ pub extern "win64" fn shell() -> ! {
                     "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",
-                    "display [normal|large|contrast|color]  Changing text size clears the console.\r\n",
+                    "display [normal|large|contrast|color|save|load]  Changing text size clears the console.\r\n",
                     "layout [us|uk|dvorak|greek|korean] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
                 ).as_bytes().chunks(112) { print(chunk); }
             }

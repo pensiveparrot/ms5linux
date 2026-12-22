@@ -888,7 +888,9 @@ Run `display` to see the active text size, palette, framebuffer dimensions and c
 
 - `display large` doubles the text and cursor in the console body. `display normal` restores the original size. Changing size clears the visible grid. Files and command history survive. The header and footer keep their original dimensions.
 - `display contrast` redraws visible cells in white on black with a yellow cursor and accents. `display color` restores the standard palette. Changing the palette preserves the current text size.
-- Settings survive `clear` and reset at boot. They apply to the local framebuffer only. Serial-only systems report `display: serial only`.
+- Use `display save` to keep both choices in `display.cfg` on a writable guest disk. Disk boots load this file before the shell starts. Use `display load` to undo unsaved changes. The first save needs one free file slot. Repeating the same save leaves the previous snapshot intact.
+- The file is ordinary text. Inspect it with `cat display.cfg`. Move it with `mv display.cfg old.cfg` to return to defaults on the next boot. A malformed file triggers a warning and is never overwritten by `display save`. Move it aside before saving again.
+- Settings survive `clear`. Live and recovery sessions start at defaults and save only in RAM. Serial-only systems cannot save framebuffer settings.
 
 The firmware resolution stays fixed. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids at normal size, or 31 by 12 and 51 by 22 at double size. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
 

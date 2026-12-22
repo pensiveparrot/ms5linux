@@ -43,6 +43,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Render all 11,172 modern Hangul syllables. Compare decompositions with Unicode data, exercise F2 input and grouped Backspace and match screenshots at both display sizes.
 - [x] Compose modern Hangul with a Korean two-set PS/2 layout. Test all 11,172 syllables, shifted input, compound finals, vowel transitions and mid-line editing.
 - [x] Add keyboard-controlled double-size text and high contrast to the boot console. Verify multilingual redraw, scrolling, grid geometry and restoration at both test resolutions.
+- [x] Save and restore console size and contrast on guest disks. Exercise cold restart, unchanged saves, a full file table, invalid records, default fallback and live RAM storage.
 - [ ] Implement full Unicode grapheme segmentation, wider script coverage and live display mode switching.
 - [ ] Implement verified EFI boot and broader device routing.
 - [x] Exercise AHCI port zero, marker flush, cold restart and an untouched-copy control on one VirtualBox host.

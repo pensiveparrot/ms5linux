@@ -324,6 +324,29 @@ impl Screen {
 
 static mut ACTIVE: bool = false;
 
+// Only these four records are meaningful. Never interpret file bytes as commands.
+const PRESETS: &[(&[u8], usize, bool)] = &[
+    (b"MS5DISPLAY1 normal color", 1, false),
+    (b"MS5DISPLAY1 normal contrast", 1, true),
+    (b"MS5DISPLAY1 large color", 2, false),
+    (b"MS5DISPLAY1 large contrast", 2, true),
+];
+
+pub fn current_record() -> Option<&'static [u8]> {
+    let screen = unsafe { (*addr_of_mut!(SCREEN)).as_ref()? };
+    PRESETS
+        .iter()
+        .find(|&&(_, size, contrast)| (size, contrast) == (screen.scale, screen.contrast))
+        .map(|&(record, _, _)| record)
+}
+
+pub fn preset(record: &[u8]) -> Option<(usize, bool)> {
+    PRESETS
+        .iter()
+        .find(|&&(value, _, _)| record == value)
+        .map(|&(_, size, contrast)| (size, contrast))
+}
+
 pub fn configure(command: &[u8]) {
     let (size, palette) = match command {
         b"display" => (None, None),
@@ -331,15 +354,34 @@ pub fn configure(command: &[u8]) {
         b"display normal" => (Some(1), None),
         b"display contrast" => (None, Some(true)),
         b"display color" => (None, Some(false)),
-        _ => return crate::serial::print(b"usage: display [normal|large|contrast|color]\r\n"),
+        _ => {
+            return crate::serial::print(
+                b"usage: display [normal|large|contrast|color|save|load]\r\n",
+            )
+        }
     };
+    apply(size, palette);
+}
+
+pub fn restore(record: &[u8]) {
+    let Some((size, contrast)) = preset(record) else {
+        return crate::serial::print(b"error: invalid display.cfg\r\n");
+    };
+    apply(Some(size), Some(contrast));
+}
+
+fn apply(size: Option<usize>, palette: Option<bool>) {
     unsafe {
         if !ACTIVE {
             return;
         }
         ACTIVE = false;
         if let Some(s) = &mut *addr_of_mut!(SCREEN) {
-            if let Some(scale) = size.filter(|&value| value != s.scale) {
+            let changed = palette.is_some_and(|value| value != s.contrast);
+            if let Some(contrast) = palette {
+                s.contrast = contrast;
+            }
+            if let Some(scale) = size.filter(|&value| matches!(value, 1 | 2) && value != s.scale) {
                 // No scrollback exists to reflow. Discard the old grid on resize.
                 s.scale = scale;
                 s.cols = (s.width.saturating_sub(48) / WIDTH / scale).min(160);
@@ -348,9 +390,7 @@ pub fn configure(command: &[u8]) {
                 s.x = 0;
                 s.y = 0;
                 s.frame();
-            }
-            if let Some(contrast) = palette.filter(|&value| value != s.contrast) {
-                s.contrast = contrast;
+            } else if changed {
                 s.frame();
                 for (y, row) in (*addr_of_mut!(CELLS))
                     .chunks_exact(160)
