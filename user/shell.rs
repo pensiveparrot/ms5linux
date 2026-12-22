@@ -418,6 +418,7 @@ pub extern "win64" fn shell() -> ! {
                     "ls, previous, cat or sort NAME ... | sort [-r|-u|-ru] | head or tail [-n COUNT]\r\n",
                     "Filters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], final wc -l|-w|-c|-m\r\n",
                     "Use sed s/old/new/ for the first literal match per row or append g for all.\r\n",
+                    "Use xargs cat, xargs sort or xargs du with up to 32 file names.\r\n",
                     "Finish with | paste -s [-d CHAR] to join rows. > NAME saves one row, >> NAME appends.\r\n",
                     "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
                     "changes previous [NAME] restore NAME DEST revert NAME vm apps run APP ARGS pair APP | APP\r\n",

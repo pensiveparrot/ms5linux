@@ -153,6 +153,10 @@ def package():
                 or b"cat draft | grep \xf0\x9f\x8c\x8d | wc -c\r\n10\r\n" not in log
                 or b"cat draft | wc -m\r\n7\r\n" not in log
                 or b"cat draft | cut -f 3 -d , >> draft\r\nerror: empty output" not in log
+                or b"ls | sort | xargs du\r\n3 a\r\n2 b\r\n" not in log
+                or b"cat names | xargs cat | wc -c\r\n96\r\n" not in log
+                or b"cat names | xargs cat > b\r\nerror: too many files" not in log
+                or b"cat a | xargs cat > b\r\nerror: invalid name" not in log
                 or b"cat globe | sed s/\xf0\x9f\x8c\x8d/terre/ > globe\r\nsaved in RAM only" not in log
                 or b"previous globe\r\n\xf0\x9f\x8c\x8d\r\n" not in log
                 or b"cat globe | sed s/r/rr/g\r\nterrrre\r\n" not in log
@@ -308,6 +312,14 @@ def package():
             or b"long bytes=240 appendable=0 previous-bytes=240" not in restart
             or b"note bytes=8 appendable=232 previous-bytes=unavailable" not in files["build/recover.log"]):
         raise ValueError("missing guest storage accounting evidence")
+    if (b"ls | sort | xargs cat\r\nprefix\r\nfirst\r\nsecond\r\n" not in edits
+            or b"cat names | xargs sort\r\nfirst\r\nsecond\r\nsecond\r\n" not in edits
+            or b"cat names | xargs cat > joined\r\nerror: absent" not in edits
+            or edits.count(b"cat joined\r\nsecond,first,second\r\n") != 2
+            or b"ls | xargs cat | wc -c\r\n758\r\n" not in restart
+            or b"previous | grep -x note | xargs cat\r\nold text\r\n" not in restart
+            or b"ls | grep -x note | xargs cat\r\nnew text\r\n" not in restart):
+        raise ValueError("missing filename expansion evidence")
     if (b"cat menu | sed s/caf\xc3\xa9/tea room/\r\ntea room / caf\xc3\xa9\r\n" not in edits
             or b"previous menu | sed s/caf\xc3\xa9/tea/g > index\r\nflushed" not in edits
             or b"cat note long | sed s/a/aa/g > backup\r\nerror: too long" not in edits

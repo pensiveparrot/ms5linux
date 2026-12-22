@@ -209,6 +209,27 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 
 The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
 
+## Read files selected by a pipeline
+
+Use `xargs` when one stage produces filenames and the next needs their contents or sizes. Try this in a fresh live session.
+
+```text
+write note1 pear
+write note2 apple
+ls | grep note | sort | xargs du
+write names note2 note1 note2
+cat names | xargs cat | paste -s -d , > fruit
+cat fruit
+cat names | xargs sort | head -n 1
+```
+
+The listing shows `4 note1` and `5 note2`. The saved file contains `apple,pear,apple`, and the last command prints `apple`.
+
+- `xargs cat` returns one row per file in input order. `xargs sort` sorts the contents by UTF-8 bytes. `xargs du` prints stored byte counts and names. Tab completes these three operations.
+- Each stage accepts up to 32 names across all rows. Spaces and row boundaries separate names. Repeated spaces and blank rows are skipped. Duplicate names count separately. Empty input yields zero rows.
+- The source selects the snapshot for every lookup. For example, `previous | grep note | xargs cat` reads older versions. Redirection still writes to the current table.
+- Names are never executed. Quoting, flags and arbitrary commands are unsupported. Missing or invalid names and excess arguments reject the entire pipeline before any rows print or files change.
+
 ## Substitute text in a pipeline
 
 Try this in a fresh live session.
@@ -226,7 +247,7 @@ The preview prints `green apple red pear`. The redirected command saves `green a
 - Use `sed s/old/new/` for the first match in each row. Add `g` for all non-overlapping matches. Matching is literal and case-sensitive. Unmatched rows pass through unchanged.
 - Use `#` instead of `/` to include slashes, as in `sed s#one/two#three#`. Spaces inside either string are significant. The shell reserves `|` and `>` for pipelines and redirection. Regular expressions, backreferences and escaping are unsupported.
 - An empty replacement deletes matching text. A blank result is still one row for `wc -l`. Saving a blank row is rejected.
-- Each output row must fit in 240 UTF-8 bytes. All substitution stages together can produce 7,680 bytes of changed rows per command. Exceeding either limit stops the pipeline before it prints any rows or saves a file.
+- Each output row must fit in 240 UTF-8 bytes. Changed substitution rows and formatted `xargs du` rows share a 7,680-byte workspace per command. Exceeding either limit stops the pipeline before it prints any rows or saves a file.
 
 ## Match, extract and count pipeline rows
 

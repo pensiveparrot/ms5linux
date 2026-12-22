@@ -26,6 +26,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **[Shell pipelines](BOOT.md#sort-and-limit-guest-output).** Try `ls | sort | head -n 5` or combine files with `cat first second | sort -u`. Use `previous | sort` to inspect names in the prior snapshot.
 
+**[Read selected files](BOOT.md#read-files-selected-by-a-pipeline).** Try `ls | grep note | xargs du` to see matching file sizes or `cat names | xargs cat` to read the files in a saved list.
+
 **[Pipeline substitution](BOOT.md#substitute-text-in-a-pipeline).** Preview a literal edit with `cat note | sed s/old/new/g`. Add `> note` to save it.
 
 **[Pipeline filters](BOOT.md#match-extract-and-count-pipeline-rows).** Use `ls | grep log | wc -l` to count matching names or `cat first second | cut -f 1 | sort -u` to list distinct first fields.

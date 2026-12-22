@@ -352,9 +352,12 @@ impl Root {
             }
             if line.iter().any(|&b| b == b'|') {
                 let stage = line.rsplit(|&b| b == b'|').next()?.trim_ascii_start();
+                if let Some(prefix) = stage.strip_prefix(b"xargs ") {
+                    return shared_next(prefix, b"cat sort du".split(|&c| c == b' '));
+                }
                 return shared_next(
                     stage,
-                    b"sort head tail paste grep cut wc sed".split(|&c| c == b' '),
+                    b"sort head tail paste grep cut wc sed xargs".split(|&c| c == b' '),
                 );
             }
             if command == b"cat" || command == b"sort" {

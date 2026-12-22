@@ -1,5 +1,5 @@
 //! Bounded filters over a mounted file table, with optional single-record output.
-use super::{number, print, unpack, valid_name, Cut, Root, Substitution, TEXT_BYTES};
+use super::{number, print, unpack, valid_name, Cut, Root, Snapshot, Substitution, TEXT_BYTES};
 
 const USAGE: &[u8] = b"usage: ls | sort [-r|-u|-ru] | head|tail [-n COUNT]\r\nFilters: grep [-v|-x|--] TEXT, cut -c RANGE or -f RANGE [-d CHAR], wc -l|-w|-c|-m\r\n";
 
@@ -60,6 +60,10 @@ fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 4]) -> Option<&'a
         }
     }
     // At most 32 * (240 + 1) bytes.
+    decimal(n, digits)
+}
+
+fn decimal(mut n: usize, digits: &mut [u8; 4]) -> Option<&[u8]> {
     let mut start = digits.len();
     loop {
         start = start.checked_sub(1)?;
@@ -168,6 +172,62 @@ fn render<'a>(
     buffer.get(..buffer.len().checked_sub(remaining)?)
 }
 
+fn contents<'a>(source: &'a Snapshot, name: &[u8]) -> Result<&'a [u8], &'static [u8]> {
+    if !valid_name(name) {
+        return Err(b"error: invalid name\r\n");
+    }
+    let Some(file) = source.files.iter().find(|f| unpack(&f.name) == name) else {
+        return Err(b"error: absent\r\n");
+    };
+    Ok(unpack(&file.text))
+}
+
+fn save_row<'a>(free: &mut &'a mut [u8], value: &[u8]) -> Result<&'a [u8], &'static [u8]> {
+    let Some((saved, rest)) = core::mem::take(free).split_at_mut_checked(value.len()) else {
+        return Err(b"error: pipeline storage full\r\n");
+    };
+    for (out, &byte) in saved.iter_mut().zip(value) {
+        *out = byte;
+    }
+    *free = rest;
+    Ok(saved)
+}
+
+// File names are data. Never dispatch the expanded text as a shell command.
+fn expand<'a>(
+    source: &'a Snapshot,
+    rows: &[&[u8]],
+    command: &[u8],
+    output: &mut [&'a [u8]],
+    free: &mut &'a mut [u8],
+) -> Result<usize, &'static [u8]> {
+    if !matches!(command, b"xargs cat" | b"xargs sort" | b"xargs du") {
+        return Err(b"usage: xargs cat|sort|du\r\n");
+    }
+    let mut slots = output.iter_mut();
+    for row in rows {
+        for name in row.split(|&b| b == b' ').filter(|n| !n.is_empty()) {
+            let Some(slot) = slots.next() else {
+                return Err(b"error: too many files\r\n");
+            };
+            let text = contents(source, name)?;
+            *slot = if command == b"xargs du" {
+                let mut digits = [0; 4];
+                let mut buffer = [0; 20]; // 3 digits, space and a 16-byte name.
+                let size = decimal(text.len(), &mut digits).unwrap_or_default();
+                let Some(line) = render(&mut buffer, b"", &[size, name], Some(b' ')) else {
+                    return Err(b"error: too long\r\n");
+                };
+                save_row(free, line)?
+            } else {
+                text
+            };
+        }
+    }
+    let remaining = slots.len();
+    Ok(output.len().saturating_sub(remaining))
+}
+
 pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     let source = if history {
         &*root.previous
@@ -207,16 +267,14 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
         }
     } else {
         for name in words {
-            if !valid_name(name) {
-                return print(b"error: invalid name\r\n");
-            }
-            let Some(file) = source.files.iter().find(|f| unpack(&f.name) == name) else {
-                return print(b"error: absent\r\n");
+            let text = match contents(source, name) {
+                Ok(text) => text,
+                Err(message) => return print(message),
             };
             let Some(out) = slots.next() else {
                 return print(b"error: too many files\r\n");
             };
-            *out = unpack(&file.text);
+            *out = text;
         }
         if slots.len() == capacity {
             return print(b"usage: cat|sort NAME [NAME ...]\r\n");
@@ -235,6 +293,23 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     while let Some(stage) = pipeline.next() {
         if separator.is_some() {
             return print(b"error: paste must be last\r\n");
+        }
+        if stage == b"xargs" || stage.starts_with(b"xargs ") {
+            // A single input row can expand into several output rows.
+            let mut expanded: [&[u8]; 32] = [&[]; 32];
+            let n = match expand(source, rows, stage, &mut expanded, &mut free) {
+                Ok(n) => n,
+                Err(message) => return print(message),
+            };
+            storage = expanded;
+            let Some(result) = storage.get_mut(..n) else {
+                return;
+            };
+            rows = result;
+            if stage == b"xargs sort" && sort(rows, false, false).is_none() {
+                return print(USAGE);
+            }
+            continue;
         }
         if let Some(expr) = stage.strip_prefix(b"sed s") {
             let (body, global) = match expr.strip_suffix(b"g") {
@@ -257,14 +332,10 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
                 if value == *row {
                     continue;
                 }
-                let Some((saved, rest)) = free.split_at_mut_checked(n) else {
-                    return print(b"error: pipeline storage full\r\n");
+                *row = match save_row(&mut free, value) {
+                    Ok(saved) => saved,
+                    Err(message) => return print(message),
                 };
-                for (out, &byte) in saved.iter_mut().zip(value) {
-                    *out = byte;
-                }
-                *row = saved;
-                free = rest;
             }
             continue;
         }
