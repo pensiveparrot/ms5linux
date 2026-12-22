@@ -82,7 +82,7 @@ def evidence_files():
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
               "import-install", "import-write", "import-restart", "import-media")
     yield OUT/"import-install.png"
-    for phase in (*phases, *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
+    for phase in (*phases, "vm-exchange", *MODES, *DISPLAY_PHASES, *ROLLBACK_PHASES, *TRANSFER_PHASES):
         yield OUT/f"{phase}.log"
     for stage in TRIALS:
         for action in ("cut", "check"):
@@ -161,6 +161,13 @@ def package():
 
     for trial in TRIALS:
         verify_trial(trial, files[f"build/cut-{trial}.log"], files[f"build/check-{trial}.log"])
+
+    exchanged = files["build/vm-exchange.log"]
+    if not (0 < exchanged.find(b"vm media restore imported\r\n")
+            < exchanged.find(b"Different sectors=0\r\n") < exchanged.find(b"vm media attach 1 2\r\n")
+            < exchanged.find(b"vm sector 1 read 16383 0\r\n") < exchanged.find(b"Verified bytes=240\r\n")
+            < exchanged.find(b"write exchanged ok\r\nflushed\r\n") < exchanged.find(b"MS5 halted")):
+        raise ValueError("missing VDI exchange evidence")
 
     loaded, reopened = (files[f"build/{phase}.log"] for phase in TRANSFER_PHASES)
     if (loaded.count(b"Verified bytes=240") != 4

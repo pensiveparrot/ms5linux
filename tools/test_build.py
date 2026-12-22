@@ -635,6 +635,106 @@ class Rescue(unittest.TestCase):
         disk.put(ESP+LENGTH, left+right)
         disk.write(self.source)
 
+    def test_ramdisk_round_trip(self):
+        from ramdisk import exchange
+        from vdi import compare, create, write_sector
+        from rescue import verify_system
+        empty = self.snapshot(0, [(b"keep", b"original")])
+        self.fixture(empty, empty)
+        guest = self.source.read_bytes()
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                disk = self.source.with_name(f"data-{fixed}.vdi")
+                exported = self.source.with_name(f"export-{fixed}.vdi")
+                rebuilt = self.source.with_name(f"guest-{fixed}.vdi")
+                create(disk, 4, fixed)
+                for i, sector in enumerate((8191, 0, 2047, 2048, 1, 2, 3, 4)):
+                    write_sector(disk, sector, bytes([i+1])*512)
+                before = disk.read_bytes()
+                plan = exchange(self.source, "test", rebuilt, source=disk, review=True)
+                self.assertEqual((plan["archive_files"], plan["nonzero_sectors"]), (24, 8))
+                self.assertFalse(rebuilt.exists())
+                exchange(self.source, "test", rebuilt, source=disk)
+                self.assertEqual(rebuilt.stat().st_size, plan["file_bytes"])
+                verify_system(rebuilt)
+                plan = exchange(rebuilt, "test", exported, fixed=fixed, review=True)
+                self.assertFalse(exported.exists())
+                self.assertEqual(plan["file_bytes"], (6 if fixed else 5) << 20)
+                exchange(rebuilt, "test", exported, fixed=fixed)
+                self.assertEqual(exported.stat().st_size, plan["file_bytes"])
+                report = compare(disk, exported)
+                self.assertTrue(report["equal"])
+                self.assertFalse(report["same_uuid"])
+                self.assertEqual(disk.read_bytes(), before)
+                self.assertEqual(self.source.read_bytes(), guest)
+
+    def test_ramdisk_rejections(self):
+        from ramdisk import exchange
+        from vdi import create, locked, write_sector
+        disk = self.source.with_name("data.vdi")
+        create(disk, 1)
+        write_sector(disk, 0, bytes([1])*512)
+        self.fixture(self.snapshot(1, [(b"test.02", b"occupied")]),
+                     self.snapshot(2, [(str(i).encode(), b"x") for i in range(30)]))
+        with self.assertRaisesRegex(ValueError, "filename exists"):
+            exchange(self.source, "test", self.target, source=disk, generation=1)
+        with self.assertRaisesRegex(ValueError, "file slots"):
+            exchange(self.source, "test", self.target, source=disk)
+        with locked(disk), self.assertRaises(OSError):
+            exchange(self.source, "test", self.target, source=disk)
+        for sector in range(1, 9):
+            write_sector(disk, sector, bytes([sector])*512)
+        with self.assertRaisesRegex(ValueError, "eight nonzero"):
+            exchange(self.source, "test", self.target, source=disk)
+        self.assertFalse(self.target.exists())
+        with self.assertRaises(FileExistsError):
+            exchange(self.source, "test", disk)
+        with self.assertRaisesRegex(ValueError, "filename"):
+            exchange(self.source, "../bad", self.target)
+
+    def test_ramdisk_blank_and_space(self):
+        from unittest.mock import patch
+        from ramdisk import exchange
+        from vdi import create, MAX_BLOCKS, DATA
+        disk = self.source.with_name("blank.vdi")
+        create(disk, MAX_BLOCKS)
+        empty = self.snapshot(0, [])
+        self.fixture(empty, empty)
+        exchange(self.source, "blank", self.target, source=disk)
+        dest = self.source.with_name("export.vdi")
+        with patch("ramdisk.disk_usage") as usage:
+            usage.return_value.free = DATA - 1
+            plan = exchange(self.target, "blank", dest, review=True)
+            self.assertEqual((plan["shortfall_bytes"], plan["capacity_mib"]), (1, MAX_BLOCKS))
+            with self.assertRaises(OSError):
+                exchange(self.target, "blank", dest)
+        self.assertFalse(dest.exists())
+        exchange(self.target, "blank", dest)
+        self.assertEqual(dest.stat().st_size, DATA)
+
+    def test_ramdisk_bad_archives(self):
+        from base64 import b64encode
+        from struct import pack
+        from ramdisk import decode
+        def fixture(sectors, records):
+            body = b64encode(b"".join(pack("<I", lba) + data for lba, data in records))
+            prefix = pack("<IB", sectors, len(records))
+            blob = b"MS5RAM01" + b64encode(prefix + pack("<I", crc32(prefix + body))) + body
+            return {b"test" if i == 0 else f"test.{i:02}".encode(): blob[pos:pos+240]
+                    for i, pos in enumerate(range(0, len(blob), 240))}
+        item = (0, b"A"*512)
+        for sectors, records in ((0, []), (2049, []), (2048, [item, item]),
+                                 (2048, [(2048, item[1])]), (2048, [(0, bytes(512))])):
+            with self.assertRaises(ValueError):
+                decode(fixture(sectors, records), b"test")
+        files = fixture(2048, [item])
+        files[b"test.01"] = b"Z"*240
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            decode(files, b"test")
+        del files[b"test.02"]
+        with self.assertRaisesRegex(ValueError, "missing"):
+            decode(files, b"test")
+
     def test_system_inventory_excludes_root_and_unused_space(self):
         from hashlib import sha256
         from rescue import layout, verify_system

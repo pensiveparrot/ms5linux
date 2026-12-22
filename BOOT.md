@@ -649,6 +649,24 @@ Restore creates an independent detached disk with a fresh ID. Use that ID to [at
 
 An archive occupies one file for a blank disk, three for one nonzero sector and up to 24 for eight. Keep the base file and numbered parts together, for example `backup`, `backup.01` and `backup.02`. Save refuses existing filenames and insufficient free slots before changing the filesystem. All parts are ordinary readable text files. Editing, renaming or removing a part can prevent restore.
 
+### Exchange guest archives with standalone VDIs
+
+Build locally first. Power off the guest, close its media and work on disposable copies. The examples assume `build/working.vdi` holds the `backup` archive saved above. Use unused destination paths.
+
+~~~powershell
+python tools/ramdisk.py export build/working.vdi backup build/data.vdi --review
+python tools/ramdisk.py export build/working.vdi backup build/data.vdi
+python tools/vdi.py inspect build/data.vdi --scan
+python tools/ramdisk.py import build/working.vdi imported build/data.vdi build/rebuilt.vdi --review
+python tools/ramdisk.py import build/working.vdi imported build/data.vdi build/rebuilt.vdi
+~~~
+
+Export creates a standalone dynamic VDI containing the archived sectors at their original addresses. Other sectors read as zero. Add `--fixed` to both export commands to allocate the entire capacity. A large fixed export can require up to 256 GiB plus metadata. The archive supplies only disk contents. It does not install a bootloader.
+
+Import reads a fixed or dynamic VDI containing at most eight nonzero 512-byte sectors. It creates a **new bootable ms5linux guest** with the selected guest files plus the archive, local boot and application binaries and two identical generation-zero snapshots. This starts a new history. Boot the rebuilt guest and run `vm media restore imported`. Use `vm media compare` with the IDs of the restored original and imported disks to check equality.
+
+Both commands select the newest valid guest snapshot by default. Use `--generation N` to select a specific valid snapshot. Review validates the inputs and estimates the output file length and space shortfall without writing. Actual conversion repeats the checks. The JSON capacity and file length describe the output VDI. Neither command edits its inputs.
+
 ### Move a RAM disk between stopped handles
 
 Start in a fresh boot with unused names. Replace the example numbers with the handle and disk IDs printed by your shell.

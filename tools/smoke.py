@@ -499,6 +499,19 @@ def exercise(conn, log, phase, token, vm):
         "\u2764\ufe0f", "\U0001f469\u200d\U0001f4bb")).encode()
     unicode_file = (b"cat four", b"\r\n" + unicode_text + b"\r\n")
     cases = {
+        "vm-exchange": [
+            (b"vm media restore backup", b"Detached RAM disk 1"),
+            (b"vm media restore imported", b"Detached RAM disk 2"),
+            (b"vm media compare 1 2", b"Different sectors=0"),
+            (b"vm media discard 1 confirm", b"Detached RAM disk discarded"),
+            (b"vm open Demo", b"Stopped VM handle 1"),
+            (b"vm media detach 1", b"Detached RAM disk 3"),
+            (b"vm media attach 1 2", b"\r\nRAM disk attached\r\n"),
+            (b"vm sector 1 read 16383 0", b"Transferred 512 bytes"),
+            (b"vm verify 1 0 original", b"Verified bytes=240"),
+            (b"vm close 1", b"VM handle closed"),
+            (b"write exchanged ok", b"flushed"),
+        ],
         "vm-load": [
             (b"vm create Demo 1 512 dynamic 8", b"flushed"),
             (b"write payload " + b"A"*80, b"flushed"),
@@ -1165,6 +1178,7 @@ def check_ram_archive(path):
 
 
 def compact_boot(image, token):
+    from ramdisk import exchange
     from tempfile import TemporaryDirectory
     with TemporaryDirectory(dir=OUT) as folder:
         fixed = Path(folder)/"fixed.vdi"
@@ -1187,6 +1201,14 @@ def compact_boot(image, token):
         finally:
             vbox("closemedium", "disk", compact, check=False)
         check_ram_archive(compact)
+        exported = Path(folder)/"exported.vdi"
+        rebuilt = Path(folder)/"rebuilt.vdi"
+        exchange(compact, "backup", exported)
+        exchange(compact, "imported", rebuilt, source=exported)
+        try:
+            boot(rebuilt, "vm-exchange", token, ram_mib=1024)
+        finally:
+            vbox("closemedium", "disk", rebuilt, check=False)
         if not compare(image, fixed)["equal"]:
             raise RuntimeError("guest edits changed the fixed source")
         print("PASS standalone compact clone review and cold restart")

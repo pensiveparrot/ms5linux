@@ -105,6 +105,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Detach and reattach volatile disks between stopped guest handles. Check single ownership, capacity matching, confirmed discard, slot exhaustion and restart cleanup.
 - [x] Create, inspect, clone and compare detached RAM disks without opening a VM. Exercise sparse order, clone isolation, allocation failure and maximum capacity.
 - [x] Archive detached RAM disks in one MS5FS002 snapshot. Restore after cold boot and verify independent encoding, full storage, collisions, missing parts and damaged data.
+- [x] Export guest RAM disk archives as standalone fixed and dynamic VDIs. Import compatible VDIs into a rebuilt guest and verify sector contents on boot.
 - [ ] Connect live block allocation and flushes to the VM backend. Qualify physical power loss, space accounting and disk detach in the guest manager.
 - [ ] Preinstall the manager and disk editor. Complete the offline disk suite on a host with virtualization disabled.
 
