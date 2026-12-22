@@ -12,29 +12,10 @@ import machine
 import vdi
 
 
-class Profiles(unittest.TestCase):
-    def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.base = Path(directory.name)
-        self.root = self.base/"profiles"
-        self.disk = self.base/"existing.vdi"
-        vdi.create(self.disk, 3)
-        self.iso = self.base/"installer.iso"
-        # Descriptor fixture only. It contains no boot code.
-        self.iso.write_bytes(bytes(16*2048) + b"\x01CD001\x01" + bytes(2041))
-        self.cli = machine.parser()
-        self.limits = patch("machine.limits", return_value=(4, 8192))
-        self.limits.start()
-        self.addCleanup(self.limits.stop)
-
-    def call(self, *args):
-        return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
-
-    def interrupt(self, point, *args):
-        # Terminate a real process without unwinding temporary directories,
-        # locks or the Windows delete handle. No test switches in the CLI.
-        script = """
+def interrupt_manager(root, point, *args):
+    # Terminate a real process without unwinding temporary directories,
+    # locks or the Windows delete handle. No test switches in the CLI.
+    script = """
 import os, sys, machine, managed
 from contextlib import contextmanager
 point = sys.argv[1]
@@ -59,40 +40,116 @@ if point == "marked":
     managed.exclusive_delete_handle = interrupted_close
 machine.run(machine.parser().parse_args(sys.argv[2:]))
 """
-        result = subprocess.run([sys.executable, "-c", script, point, "--root", self.root, *args],
-                                cwd=Path(__file__).parent, timeout=30)
-        self.assertEqual(result.returncode, 42)
+    result = subprocess.run([sys.executable, "-c", script, point, "--root", root, *args],
+                            cwd=Path(__file__).parent, timeout=30)
+    if result.returncode != 42:
+        raise RuntimeError(f"worker did not reach {point}: {result.returncode}")
+
+
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.root = self.base/"profiles"
+        self.disk = self.base/"existing.vdi"
+        vdi.create(self.disk, 3)
+        self.iso = self.base/"installer.iso"
+        # Descriptor fixture only. It contains no boot code.
+        self.iso.write_bytes(bytes(16*2048) + b"\x01CD001\x01" + bytes(2041))
+        self.cli = machine.parser()
+        self.limits = patch("machine.limits", return_value=(4, 8192))
+        self.limits.start()
+        self.addCleanup(self.limits.stop)
+
+    def call(self, *args):
+        return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
 
     def test_interrupt_creation(self):
         for kind in ("--size-mib", "--fixed-mib"):
             for point in ("intent", "before-final", "committed"):
                 with self.subTest(kind=kind, point=point):
                     self.root = self.base/(kind+point)
-                    self.interrupt(point, "create", "Guest", kind, "2", "--cpus", "1", "--ram-mib", "512")
+                    interrupt_manager(self.root, point, "create", "Guest", kind, "2", "--cpus", "1", "--ram-mib", "512")
                     disks = self.call("disks")
                     self.assertEqual(disks, self.call("disks"))
                     self.assertEqual(len(self.call("list")), int(point == "committed"))
-                    if point == "intent":
-                        self.assertEqual(disks, [])
-                        continue
                     self.assertEqual(len(disks), 1)
+                    self.assertEqual(disks[0].get("recovered_from_staging", False), point == "intent")
                     self.assertEqual(disks[0]["status"], "available")
                     self.assertEqual(disks[0]["attached_to"], ["Guest"] if point == "committed" else [])
-                    if point == "before-final":
+                    if point != "committed":
                         self.call("create", "Recovered", "--disk-id", disks[0]["uuid"])
                         self.assertEqual(self.call("check", "Recovered")["machine"]["disk"]["uuid"],
                                          disks[0]["uuid"])
 
     def test_publication_collision_does_not_claim_another_disk(self):
-        self.interrupt("intent", "create", "New", "--size-mib", "1", "--cpus", "1", "--ram-mib", "512")
+        interrupt_manager(self.root, "intent", "create", "New", "--size-mib", "1", "--cpus", "1", "--ram-mib", "512")
         registry = self.root/"machines.json"
         state = json.loads(registry.read_text())
         key = state["pending_disk"]["uuid"]
         path = Path(state["managed_disks"][key]["path"])
         path.write_bytes(self.disk.read_bytes())
-        self.assertEqual(self.call("disks"), [])
+        recovered, = self.call("disks")
+        self.assertTrue(recovered["recovered_from_staging"])
+        self.assertNotEqual(path, Path(recovered["path"]))
         self.assertEqual(path.read_bytes(), self.disk.read_bytes())
         self.assertNotIn("pending_disk", json.loads(registry.read_text()))
+
+    def staged_fixture(self):
+        interrupt_manager(self.root, "intent", "create", "Guest", "--fixed-mib", "1",
+                          "--cpus", "1", "--ram-mib", "512")
+        registry = self.root/"machines.json"
+        state = json.loads(registry.read_text())
+        pending = state["pending_disk"]
+        target = Path(state["managed_disks"][pending["uuid"]]["path"])
+        return registry, state, self.root/pending["folder"]/target.name
+
+    def test_staged_content_change_and_retry(self):
+        registry, state, path = self.staged_fixture()
+        before = path.read_bytes()
+        with path.open("r+b") as out:
+            out.seek(-1, 2)
+            out.write(b"x")
+        with self.assertRaisesRegex(ValueError, "contents changed"):
+            self.call("disks")
+        self.assertEqual(json.loads(registry.read_text()), state)
+        self.assertEqual(path.read_bytes(), before[:-1]+b"x")
+        path.write_bytes(before)
+        with patch("machine.os.replace", side_effect=OSError("no space")), self.assertRaises(OSError):
+            self.call("disks")
+        self.assertEqual(json.loads(registry.read_text()), state)
+        self.assertEqual(Path(self.call("disks")[0]["path"]), path)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_staged_identity_alias_and_lock(self):
+        registry, state, path = self.staged_fixture()
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call("disks")
+        alias = self.base/"alias.vdi"
+        os.link(path, alias)
+        with self.assertRaisesRegex(ValueError, "other links"):
+            self.call("disks")
+        path.unlink()
+        path.write_bytes(alias.read_bytes())
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.call("disks")
+        self.assertEqual(json.loads(registry.read_text()), state)
+        self.assertEqual(alias.read_bytes(), path.read_bytes())
+
+    def test_staged_path_validation_and_legacy_intent(self):
+        registry, state, path = self.staged_fixture()
+        pending = state["pending_disk"]
+        for bad in ("../outside", ".ms5-stage-abcdefgh/..", str(self.base), None):
+            pending["folder"] = bad
+            registry.write_text(json.dumps(state))
+            with self.assertRaisesRegex(ValueError, "staging directory"):
+                self.call("list")
+        # Older records have no binding to any particular staged file.
+        del pending["folder"], pending["sha256"]
+        registry.write_text(json.dumps(state))
+        self.assertEqual(self.call("disks"), [])
+        self.assertTrue(path.exists())
 
     def test_recovery_refuses_bad_intent_and_live_references(self):
         disk = self.call("create", "Guest", "--size-mib", 1)["disk"]
@@ -115,7 +172,7 @@ machine.run(machine.parser().parse_args(sys.argv[2:]))
         self.call("unregister", "Guest")
         action = ("delete-disk", disk["uuid"])
         token = self.call(*action)["confirmation"]
-        self.interrupt("before-final", *action, "--confirm", token)
+        interrupt_manager(self.root, "before-final", *action, "--confirm", token)
         path = Path(disk["path"])
         self.assertFalse(path.exists())
         path.write_bytes(self.disk.read_bytes())
@@ -140,7 +197,7 @@ machine.run(machine.parser().parse_args(sys.argv[2:]))
                     before = path.read_bytes()
                     action = ("delete-disk", disk["uuid"])
                     confirm = (*action, "--confirm", self.call(*action)["confirmation"])
-                    self.interrupt(point, *confirm)
+                    interrupt_manager(self.root, point, *confirm)
                     disks = self.call("disks")
                     self.assertEqual(disks, self.call("disks"))
                     self.assertEqual(self.call("list"), [kept])

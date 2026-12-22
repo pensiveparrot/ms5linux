@@ -116,8 +116,17 @@ def preset(root, name, *args):
 
 
 def check_recovery(source, restored, tokens, ram_mib):
+    from test_machine import interrupt_manager
+
     restored_hash = digest(restored)
-    profile = preset(source.parent, "Restored", "--recover-from", restored, "--ram-mib", str(ram_mib))
+    root = source.parent
+    interrupt_manager(root, "intent", "create", "Interrupted", "--recover-from", restored,
+                      "--ram-mib", str(ram_mib))
+    staged, = [entry for entry in manager(root, "disks") if entry.get("recovered_from_staging")]
+    if staged["attached_to"] or staged["status"] != "available":
+        raise RuntimeError("staged clone was not recovered independently")
+    profile = preset(root, "Restored", "--disk-id", staged["uuid"], "--iso",
+                     OUT/"ms5linux-recovery-x86_64.iso", "--ram-mib", str(ram_mib))
     optical = Path(profile["iso"]["path"])
     original = digest(optical)
     saved = digest(source)
@@ -125,7 +134,6 @@ def check_recovery(source, restored, tokens, ram_mib):
     if test.samefile(restored):
         raise RuntimeError("recovery attached the original")
     disk_id = profile["disk"]["uuid"]
-    root = source.parent
     manager(root, "unregister", profile["id"])
     entry = next(d for d in manager(root, "disks") if d["uuid"] == disk_id)
     if entry["attached_to"] or entry["status"] != "available":
@@ -165,7 +173,8 @@ def check_recovery(source, restored, tokens, ram_mib):
     (OUT/"removal.log").write_text(
         f"Reopened and removed clone {disk_id}\nUnchanged source SHA256 {restored_hash}\n"
         f"Unchanged ISO SHA256 {original}\n", encoding="ascii")
-    print("PASS reopened and removed disposable clone without changing source or ISO")
+    (OUT/"staging.log").write_text(f"Recovered staged clone {disk_id}\n", encoding="ascii")
+    print("PASS recovered, reopened and removed staged clone without changing source or ISO")
     # VirtualBox EFI repairs a damaged primary header before booting the
     # DVD when the protective MBR is intact. Exercise fallback on a clone
     # missing both sectors so firmware leaves the backup GPT alone.

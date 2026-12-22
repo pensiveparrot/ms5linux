@@ -130,8 +130,8 @@ def save(root, doc):
 def publish_disk(root, doc, disk, builder):
     """Publish only after recording the staged identity, before registering the VM."""
     target = Path(disk["path"])
-    with TemporaryDirectory(dir=root) as folder:
-        image_path = Path(folder)/"new.vdi"
+    with TemporaryDirectory(dir=root, prefix=managed.STAGE_PREFIX) as folder:
+        image_path = Path(folder)/target.name
         if builder is None:
             image = vdi.create(image_path, disk["capacity_bytes"] // vdi.BLOCK,
                                fixed=disk["format"] == "fixed")
@@ -141,8 +141,15 @@ def publish_disk(root, doc, disk, builder):
         if key in doc["managed_disks"] or any(managed.references(doc, dict(path=str(target), uuid=key))):
             raise ValueError("new disk conflicts with existing media")
         disk["uuid"] = key
-        doc["managed_disks"][key] = dict(disk, file_id=managed.identity(image_path.stat()))
-        save(root, dict(doc, pending_disk=dict(action="create", uuid=key)))
+        with vdi.locked(image_path) as stream:
+            stats = os.fstat(stream.fileno())
+            record = dict(disk, file_id=managed.identity(stats))
+            managed.verify(record, vdi.parse(stream).info(), stats)
+            stream.seek(0)
+            pending = dict(action="create", uuid=key, folder=Path(folder).name,
+                           sha256=file_digest(stream, "sha256").hexdigest())
+            doc["managed_disks"][key] = record
+            save(root, dict(doc, pending_disk=pending))
         # Windows rename refuses an existing destination. On POSIX link
         # exclusively so a concurrent creator can never be overwritten.
         if os.name == "nt":

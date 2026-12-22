@@ -4,6 +4,7 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 import stat
 from uuid import UUID, uuid4
 
@@ -11,6 +12,16 @@ import vdi
 
 
 PREFIX = "ms5-managed-"
+STAGE_PREFIX = ".ms5-stage-"
+
+
+def stage_directory(root, name):
+    if not isinstance(name, str) or not re.fullmatch(re.escape(STAGE_PREFIX) + r"[a-z0-9_-]{8,64}", name):
+        raise ValueError("invalid staging directory")
+    directory = root/name
+    if directory.is_symlink() or directory.is_junction():
+        raise ValueError("redirected staging directory")
+    return directory
 
 
 def identity(info):
@@ -24,7 +35,8 @@ def validate(root, doc):
     for key, record in records.items():
         path = Path(record["path"])
         owner = UUID(path.stem.removeprefix(PREFIX))
-        if (str(UUID(key)) != key or record["uuid"] != key or path.parent != root
+        parent = stage_directory(root, record["recovered_folder"]) if "recovered_folder" in record else root
+        if (str(UUID(key)) != key or record["uuid"] != key or path.parent != parent
                 or path.name != f"{PREFIX}{owner}.vdi"
                 or record["format"] not in ("dynamic", "fixed")
                 or type(record["capacity_bytes"]) is not int
@@ -49,29 +61,57 @@ def references(doc, record):
                 yield item["name"]
 
 
+def recover_stage(record, pending):
+    """Adopt only the recorded, verified file. No search, move or second copy."""
+    target = Path(record["path"])
+    folder = stage_directory(target.parent, pending["folder"])
+    path = folder/target.name
+    try:
+        with vdi.locked(path) as stream:
+            stats = os.fstat(stream.fileno())
+            if stats.st_nlink != 1:
+                raise ValueError("staged disk has other links")
+            verify(record, vdi.parse(stream).info(), stats)
+            stream.seek(0)
+            if file_digest(stream, "sha256").hexdigest() != pending["sha256"]:
+                raise ValueError("staged disk contents changed, preserve for inspection")
+    except FileNotFoundError:
+        return False
+    record.update(path=str(path), recovered_folder=folder.name)
+    return True
+
+
 def reconcile(doc):
     """Resolve a recorded interruption under the registry lock, without touching disk data."""
     if "pending_disk" not in doc:
         return False
     pending = doc["pending_disk"]
-    if (not isinstance(pending, dict) or set(pending) != {"action", "uuid"}
+    if (not isinstance(pending, dict) or not {"action", "uuid"} <= pending.keys()
             or pending["action"] not in ("create", "remove") or not isinstance(pending["uuid"], str)):
         raise ValueError("invalid pending disk operation")
     key = pending["uuid"]
     record = lookup(doc, key)
+    staged = set(pending) == {"action", "uuid", "folder", "sha256"}
+    if staged:
+        if (pending["action"] != "create" or "recovered_folder" in record
+                or not isinstance(pending["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", pending["sha256"])):
+            raise ValueError("invalid staging record")
+        stage_directory(Path(record["path"]).parent, pending["folder"])
+    elif set(pending) != {"action", "uuid"}:
+        raise ValueError("invalid pending disk operation")
     if any(references(doc, record)):
         raise ValueError("pending disk is referenced, inspect registry")
     try:
-        current = Path(record["path"]).lstat()
+        current = identity(Path(record["path"]).lstat())
     except FileNotFoundError:
-        # Publication never happened, or confirmed removal already finished.
-        del doc["managed_disks"][key]
-    else:
-        # Do not claim a different file that raced a no-overwrite publication.
-        # For removal preserve the original record so a replacement remains
-        # visible as unavailable. Never replay a delete on restart.
-        if pending["action"] == "create" and identity(current) != record["file_id"]:
+        current = None
+    if pending["action"] == "create":
+        if current != record["file_id"] and not (staged and recover_stage(record, pending)):
             del doc["managed_disks"][key]
+    elif current is None:
+        # A surviving replacement remains unavailable. Never replay removal.
+        del doc["managed_disks"][key]
     del doc["pending_disk"]
     return True
 
@@ -82,6 +122,8 @@ def inventory(doc):
         path = Path(record["path"])
         entry = dict(path=str(path), uuid=record["uuid"], format=record["format"],
                      capacity_bytes=record["capacity_bytes"], attached_to=list(references(doc, record)))
+        if "recovered_folder" in record:
+            entry["recovered_from_staging"] = True
         try:
             with vdi.locked(path) as stream:
                 info = vdi.parse(stream).info()

@@ -50,6 +50,7 @@ def evidence_files():
     yield OUT/"install-clean.png"
     yield OUT/"preset.log"
     yield OUT/"removal.log"
+    yield OUT/"staging.log"
     for phase in ("install", "seed", "latest", "previous", "media"):
         yield OUT/f"rescue-{phase}.log"
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
@@ -151,6 +152,7 @@ def package():
     recovery = sha256(files["build/ms5linux-recovery-x86_64.iso"]).hexdigest()
     removal = files["build/removal.log"].splitlines()
     if (len(removal) != 3 or not re.fullmatch(rb"Reopened and removed clone [0-9a-f-]{36}", removal[0])
+            or files["build/staging.log"].strip() != b"Recovered staged clone " + removal[0].split()[-1]
             or not re.fullmatch(rb"Unchanged source SHA256 [0-9a-f]{64}", removal[1])
             or removal[2] != f"Unchanged ISO SHA256 {recovery}".encode()):
         raise ValueError("missing disk removal evidence")
