@@ -131,7 +131,9 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"probe\r")
     receive(b"ms5> ", b"MS5 preemption=ok stacks=private faults=14,6,13 workers=4 registers=ok heap=ok")
     conn.sendall(b"apps\r")
-    receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\nvmem\r\n")
+    listing = receive(b"ms5> ", b"\r\ncalc\r\nwc\r\ngrep\r\nvmem\r\n")
+    if (b"\r\necho\r\n" in listing) != (phase in ("extended", "bad-extra")):
+        raise RuntimeError("unexpected extension list")
     report = b"vmem: 16 reserved, 8 zero-page reads, 8 copy-on-write, 8 direct writes, 16 released\r\n"
     conn.sendall(b"run vmem\r")
     receive(b"ms5> ", report)
@@ -166,6 +168,14 @@ def exercise(conn, log, phase, token, vm):
     absent = (b"cat marker", b"error: absent")
     missing = (b"cat five", b"error: absent")
     cases = {
+        "extended": [absent, (b"write note private", b"flushed"),
+                     (b"run echo note", b"\r\nnote\r\n"),
+                     (b"run echo " + token, b"\r\n" + token + b"\r\n"),
+                     (b"pair echo first | echo second", b"\r\nfirst\r\n")],
+        "bad-extra": [(b"run echo test", b"error: program unavailable"),
+                      (b"calc 7 * 8", b"\r\n56\r\n")],
+        "duplicate-extra": [(b"run echo test", b"error: program unavailable"),
+                            (b"calc 7 * 8", b"\r\n56\r\n")],
         "bad-app": [absent, (b"write test still usable", b"flushed"),
                     (b"run wc test", b"2 words, 12 bytes"),
                     (b"grep test usable", b"\r\nstill usable\r\n")],
@@ -234,7 +244,9 @@ def exercise(conn, log, phase, token, vm):
     }
     for line, result in cases[phase]:
         conn.sendall(line + b"\r")
-        receive(b"ms5> ", result)
+        reply = receive(b"ms5> ", result)
+        if line.startswith(b"pair echo ") and b"\r\nsecond\r\n" not in reply:
+            raise RuntimeError("second TLS instance failed")
         if line == b"write note old text":
             for _ in range(3):
                 conn.sendall(b"pair calc 6 * 7 | wc note\r")
@@ -291,6 +303,21 @@ def damage(path, phase):
         slot, = unpack("<I", stream.read(4))
         start = (slot + 2) * 1048576
         stream.seek(start)
+        if phase in ("bad-extra", "duplicate-extra"):
+            from build import PROGRAMS
+            header = start + (ROOT_SECTORS + 17*len(PROGRAMS))*512
+            stream.seek(header)
+            if stream.read(8) != b"MS5APP03":
+                raise ValueError("unexpected extension location")
+            if phase == "duplicate-extra":
+                stream.seek(header + 12)
+                stream.write(b"calc".ljust(16, b"\0"))
+            else:
+                stream.seek(header + 512)
+                byte = stream.read(1)[0]
+                stream.seek(-1, 1)
+                stream.write(bytes([byte ^ 1]))
+            return
         if phase == "bad-app":
             stream.seek(start + ROOT_SECTORS*512)
             if stream.read(8) != b"MS5APP02":
@@ -339,7 +366,7 @@ def run_copy(image, phases, token, runner=exercise):
         copy.write(uuid.uuid4().bytes_le)
     try:
         for phase in phases:
-            if phase in ("recover", "invalid", "bad-app"):
+            if phase in ("recover", "invalid", "bad-app", "bad-extra", "duplicate-extra"):
                 damage(disk, phase)
             boot(disk, phase, token, runner)
     finally:
@@ -352,6 +379,13 @@ def run():
     for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
         run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
     migrated_boot()
+    from tempfile import TemporaryDirectory
+    from extend import extend
+    with TemporaryDirectory(dir=OUT) as directory:
+        extended = Path(directory)/"extended.vdi"
+        extend(extended, ["echo"])
+        for phase in ("extended", "bad-extra", "duplicate-extra"):
+            run_copy(extended, (phase,), token)
 
 
 if __name__ == "__main__":

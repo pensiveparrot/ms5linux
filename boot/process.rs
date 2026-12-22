@@ -76,10 +76,11 @@ impl Space {
                     copy_nonoverlapping(text.as_ptr(), dest.add(1), text.len());
                 }
             }
-            volume.load_app(
+            volume.disk.load_app(
                 slot,
                 &mut *(code as *mut [u8; 4096]),
                 &mut *(constants as *mut [u8; 4096]),
+                &mut *(tls as *mut [u8; 4096]),
             )?
         } else {
             copy_nonoverlapping(IMAGE.as_ptr().add(4), code as *mut u8, 4096);

@@ -1,6 +1,6 @@
 # Experimental x86-64 boot prototype
 
-Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the four-entry disk catalog. There is no authentication or support for untrusted programs.
+Use only disposable VirtualBox guests. Never attach physical drives or personal data. One built-in ring-3 shell controls the entire test volume and can halt the VM. Four child slots run diagnostic workers or programs from the disk catalog of four built-ins and up to eight extensions. There is no authentication or support for untrusted programs.
 
 ## Reproduce on Windows
 
@@ -21,7 +21,7 @@ The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmw
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `433f1afa8eaebcf11759396fbcf1d764e7a365225b010537b3188d8d4cf2dda1`. Eleven normal and eight diagnostic VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `fa3bfe4afdc456990648b4ea0d2e3dad80ba38441bc2d9435f53b6a346d7db1d`. Eleven base, three extension and eight power-test VirtualBox boots passed. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
 - **migrated.log** verifies read, append and word count after converting a synthetic MS5FS001 fixture.
@@ -32,11 +32,12 @@ Two successive builds produced VDI SHA-256 `433f1afa8eaebcf11759396fbcf1d764e7a3
 - **control.log** shows absence on an independent copy of the pristine image. It also records PS/2 editing, listing and calculation, followed by a clear-screen check.
 - **prompt.png** and **console.png** show the prompt and keyboard session. A fresh VM with COM1 disabled repeats the commands. The harness requires byte-identical **local-prompt.png** and **local.png** screenshots. The harness compares two clear-screen captures separated by a wrapped help command. **wrap.png** and **scroll.png** show line wrapping and the end of the file capacity test.
 - **bad-app.log** shows two rejected calculator launches after a byte flip in executable code. The scheduler probe then reuses all four slots. A paired launch with the damaged calculator in the second slot fails before the first program can print. Both text programs launch and read a new file.
+- **extended.log** shows discovery and repeated launches of echo. **bad-extra.log** shows launch rejection after a code byte changes. **duplicate-extra.log** confirms that an extension named calc cannot replace the original calculator.
 - **invalid.log** shows FAIL root-fs before the prompt after corruption of both snapshots.
 
 ## Implementation and review notes
 
-The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a 68-sector read-only program partition. The writer supports this layout only.
+The project sources in boot, user and tools were authored here. Python standard library packing and CRC routines run only on the build host. The sparse writer allocates touched MiB blocks and a block map, producing a 7 MiB file for a 128 MiB virtual disk. The GPT contains a 96 MiB FAT32 ESP, a 34-sector text volume and a read-only program partition starting at 68 sectors. Each extra program adds 17 sectors.
 
 Rust provides bounded slices and direct access to the EFI calling convention and device registers. Rust emits separate freestanding kernel, shell and application objects. LLD links each alone with default libraries disabled. The builder rejects PE imports in each binary and unexpected symbol origins in the kernel link map. A negative test wraps the object in a static library and confirms rejection. boot/memory.rs supplies compiler memory routines. Inlined compiler and core operations still need provenance review. This is preliminary evidence. Nix pinning, independent builds, broader dependency checks and human review remain open.
 
@@ -74,7 +75,7 @@ The native shell calls INT 0x80 with the operation in RCX, buffer address in RDX
 - **7** returns the result for the zero-based slot in RDX to the shell. Slots 0 through 3 retain results until the next batch. Zero means no result, one means normal completion, 255 means diagnostic failure and 6, 13 or 14 identify CPU faults. A worker calling this operation learns whether the scheduler has preempted it. A child passes 1 in RDX to reset that indicator.
 - **8** requests child exit on the next timer tick. RDX zero means success.
 - **9** launches the calculator with printable arguments from the shell. Zero indicates successful launch. Call 7 reports completion.
-- **10** launches a named application from the build catalog. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
+- **10** launches a named application from the built-in or discovered program list. The first space separates the name from its arguments. Unknown names, occupied slots and invalid images return all ones. Only the shell may launch programs.
 - **11** lists the catalog for the shell. Listing does not verify disk contents.
 - **12** clears the local console and sends terminal clear and home sequences to COM1. Only the shell can request this.
 - **13** requests a final disk flush and S5 power-off. Only the shell can request this. The shell waits for all launched children before accepting another command. There is no multi-session shutdown protocol.
@@ -92,7 +93,7 @@ The supported VM uses xAPIC at 0xfee00000. Vector 64 increments the tick counter
 
 ### Thread-local storage
 
-The shell and each child start with a cleared 4 KiB page at 0x100018000 and FS pointing to its first byte. The kernel disables CR4.FSGSBASE and uses IA32_FS_BASE to select the task's offset after switching page tables. User programs must leave the FS selector alone. Address-space permissions enforce isolation. The selected offset is a pointer into the page, with no bounds enforcement on subsequent FS-relative instructions.
+The shell and each child receive a cleared 4 KiB page at 0x100018000 with FS pointing to its first byte. For native extensions the loader copies up to 256 initializer bytes into the start of this page before launch. The kernel disables CR4.FSGSBASE and uses IA32_FS_BASE to select the task's offset after switching page tables. User programs must leave the FS selector alone. Address-space permissions enforce isolation. The selected offset is a pointer into the page, with no bounds enforcement on subsequent FS-relative instructions.
 
 Try `pair vmem tls A | vmem tls B`. A stores a value at offset 8 and B at 4088. Each checks the initial zero word, independent values at offset zero and the selected offset, rejection of invalid offsets, a recoverable heap fault and a timer switch. The smoke runner reverses the pair to test slot reuse. The shell writes a marker on startup and checks for a cleared word every time it restarts. Shell recovery clears the page and restores offset zero. Child exit or failure drops the page with the address space.
 
@@ -137,7 +138,23 @@ Try `pair calc 6 * 7 | wc saved` to run two independent programs. The bar separa
 
 Try `calc 6 * 7` or `calc -17 / 3` at the serial prompt. Each invocation evaluates two signed 64-bit decimal integers separated by a space-delimited operator. The five operations are addition, subtraction, multiplication, division toward zero and remainder. Syntax errors, arithmetic overflow and division by zero return to the prompt. Desktop, scientific and decimal modes remain open.
 
-The builder packs calc, wc, grep and vmem into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198757. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The loader accepts this one layout and build only.
+The builder packs calc, wc, grep and vmem into native MS5APP02 records in GPT partition 3 at sectors 198690 through 198757. The embedded apps.idx catalog stores a 16-byte name, CRC32 and one file-input flag per program. Record order determines the disk offset. Only wc and grep receive a file snapshot. The first sector of each record holds an eight-byte format tag, a little-endian entry offset and the padded program name. One page of code and one page of constants follow. boot/disk.rs reads the fixed extent through AHCI on each launch, checks the tag, name and entry range, then compares all 17 sectors against a build-time CRC32. The CRC detects accidental damage. The unsigned image has no authenticity guarantee. The first four slots remain pinned to the build.
+
+### Adding a native program
+
+After the normal build, create a fresh disk with an unused output filename.
+
+~~~powershell
+python tools/extend.py build/ms5linux-echo.vdi echo
+~~~
+
+Boot a disposable copy. Run `apps`, `run echo hello world` and `pair echo first | echo second`. The new disk has an empty text volume. The tool checks the existing EFI and built-in binary hashes against build/manifest.json, compiles the requested programs and reuses the EFI unchanged. It never transfers files from a working disk.
+
+Supply one to eight first-party source names. Each names a user/NAME.rs file with a matching Win64 entry point and an optional raw user/NAME.tls initializer. Use an ASCII letter followed by up to 15 letters or digits. Names must be distinct even when folded to lowercase. The compiler uses the same fixed RX and read-only pages as the built-ins. Extensions can print and use private memory. They receive no file snapshots. The echo fixture checks that its initializer contains the four bytes `echo` followed by zeros and clears the word on each invocation.
+
+The kernel scans additional 17-sector records at mount. An MS5APP03 header starts with the same layout as MS5APP02 through byte 27. Bytes 28 through 31 contain the little-endian CRC32 of the record with that field zeroed. Bytes 32 and 33 hold the little-endian initializer length. The bytes starting at 34 hold the initializer followed by zero padding to 512 bytes. An invalid header or duplicate name disables extension discovery. Each launch rechecks the partition bounds, name, entry offset and full checksum before scheduling. A malformed partition extent prevents all program loads. The disk supplies both extension code and CRC. **Use only trusted source and disposable disks.** No signatures, dynamic linking or foreign executable support are provided.
+
+### Child lifetime
 
 boot/process.rs lends each child four page-table frames, two program frames, a stack and a thread-local page. The first stack byte gives the argument length followed by the argument bytes. At offset 128 another length byte precedes up to 240 file bytes. Zero indicates no file. A failed read or validation drops the unpublished address space. On exit or fault, the scheduler switches to another address space before releasing its eight initial frames and all outstanding private pages. Shell restart cancels the batch. The smoke runner compares free frame counts before and after each normal serial workload, including failed paired launches, worker faults and shell restart. Swapping and multicore allocation remain open.
 

@@ -190,7 +190,7 @@ pub unsafe fn launch(root: &mut crate::fs::Root, op: usize, data: &[u8]) -> usiz
                 fields.next().unwrap_or_default(),
             )
         };
-        let Some(slot) = crate::disk::lookup(name) else {
+        let Some(slot) = root.disk.lookup(name) else {
             reset_children();
             return usize::MAX;
         };

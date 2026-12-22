@@ -10,6 +10,50 @@ from zlib import crc32
 from build import OUT, PROGRAMS, audit, user_image
 
 
+class Extensions(unittest.TestCase):
+    def test_names(self):
+        from extend import validate
+        for names in ([], ["calc"], ["Boot"], ["../echo"], ["echo", "Echo"],
+                      ["x"*17], [f"x{i}" for i in range(9)]):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                validate(names)
+
+    def test_record(self):
+        from extend import record
+        binary = (OUT/"calc.bin").read_bytes()
+        image = record("example", binary, bytes(range(256)))
+        self.assertEqual(len(image), 17*512)
+        self.assertEqual(image[:8], b"MS5APP03")
+        self.assertEqual(image[34:290], bytes(range(256)))
+        expected, = unpack_from("<I", image, 28)
+        pack_into("<I", image, 28, 0)
+        self.assertEqual(expected, crc32(image))
+        for payload, tls in [(binary, bytes(257)), (binary[:-1], b""), (bytes(8196), b"")]:
+            with self.assertRaises(ValueError):
+                record("example", payload, tls)
+
+    def test_extension_preserves_efi(self):
+        from extend import extend
+        with TemporaryDirectory() as directory:
+            target = Path(directory)/"extended.vdi"
+            extend(target, ["echo"])
+            image = target.read_bytes()
+            payload = (OUT/"boot.efi").read_bytes()
+            self.assertEqual(image.count(payload), 1)
+            self.assertEqual(image.count(b"MS5APP03" + (OUT/"echo.bin").read_bytes()[:4]
+                                         + b"echo".ljust(16, b"\0")), 1)
+            self.assertNotIn(b"echo", (OUT/"apps.idx").read_bytes())
+
+    def test_no_overwrite(self):
+        from extend import extend
+        with TemporaryDirectory() as directory:
+            path = Path(directory)/"existing.vdi"
+            path.write_bytes(b"keep")
+            with self.assertRaises(ValueError):
+                extend(path, ["echo"])
+            self.assertEqual(path.read_bytes(), b"keep")
+
+
 class ImageAudit(unittest.TestCase):
     def setUp(self):
         self.payload = bytearray((OUT/"boot.efi").read_bytes())

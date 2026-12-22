@@ -109,7 +109,7 @@ impl Snapshot {
 }
 
 pub struct Root {
-    disk: Disk,
+    pub(crate) disk: Disk,
     current: &'static mut Snapshot,
     second: bool,
 }
@@ -127,15 +127,6 @@ impl Root {
             .iter()
             .find(|f| unpack(&f.name) == name)
             .map(|f| unpack(&f.text))
-    }
-
-    pub fn load_app(
-        &mut self,
-        slot: usize,
-        code: &mut [u8; 4096],
-        data: &mut [u8; 4096],
-    ) -> Option<usize> {
-        self.disk.load_app(slot, code, data)
     }
 
     // Safety: called once by the boot CPU before any task can access the buffers.

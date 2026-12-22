@@ -116,7 +116,7 @@ class Disk:
                  + entry(b"BOOTX64 EFI", 5, len(payload)))
         self.put(first + 3, payload)
 
-    def write(self, path):
+    def write(self, path, *, exclusive=False):
         header = bytearray(2 * BLOCK)
         pack_into("<64sIIIII", header, 0, b"<<< ms5linux developer disk >>>\n",
                   0xbeda107f, 0x10001, 400, 1, 0)
@@ -132,7 +132,7 @@ class Disk:
             digest.update(pack("<I", index))
             digest.update(self.blocks[index])
         header[392:424] = identity(digest.digest()) + identity(b"mod" + digest.digest())
-        with path.open("wb") as output:
+        with path.open("xb" if exclusive else "wb") as output:
             output.write(header)
             for index in order:
                 output.write(self.blocks[index])
@@ -231,24 +231,33 @@ def user_image(payload):
     return pack("<I",entry) + image
 
 
-def build(power_test=False):
-    OUT.mkdir(exist_ok=True)
+def toolchain():
     target = "x86_64-pc-windows-gnu"
     base = Path(os.environ.get("RUST_TOOLCHAIN", Path.home()/".rustup"/"toolchains"/("stable-"+target)))
     rustc = base/"bin/rustc.exe"
     linker = base/"lib/rustlib"/target/"bin/rust-lld.exe"
+    return rustc, linker
+
+
+def compile_user(name, rustc, linker):
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
+                    "-Copt-level=s" if name == "shell" else "-Copt-level=2",
+                    "-Cno-redzone=yes", "-Coverflow-checks=yes",
+                    f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
+                    "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
+                    "/timestamp:0", f"/map:build/{name}.map", f"/out:build/{name}.exe",
+                    f"build/{name}.obj"], cwd=ROOT, check=True)
+    (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
+
+
+def build(power_test=False):
+    OUT.mkdir(exist_ok=True)
+    rustc, linker = toolchain()
     versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
     for name in ("shell", *PROGRAMS):
-        subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                        "-Copt-level=s" if name == "shell" else "-Copt-level=2",
-                        "-Cno-redzone=yes", "-Coverflow-checks=yes",
-                        f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
-        subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
-                        "/base:0x100000000", "/subsystem:native", "/nodefaultlib",
-                        "/timestamp:0", f"/map:build/{name}.map", f"/out:build/{name}.exe",
-                        f"build/{name}.obj"], cwd=ROOT, check=True)
-        (OUT/f"{name}.bin").write_bytes(user_image((OUT/f"{name}.exe").read_bytes()))
+        compile_user(name, rustc, linker)
     program = bytearray()
     catalog = bytearray()
     for name, reads_file in PROGRAMS.items():

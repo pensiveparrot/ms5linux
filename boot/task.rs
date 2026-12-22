@@ -88,7 +88,10 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             0
         }
         11 => {
-            for name in crate::disk::apps() {
+            let Some(root) = &*addr_of_mut!(ROOT) else {
+                return usize::MAX;
+            };
+            for name in root.disk.apps() {
                 serial::print(name);
                 serial::print(b"\r\n");
             }
