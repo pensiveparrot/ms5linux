@@ -34,6 +34,10 @@ def exercise(conn, log, phase, token, vm):
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
         (b"previous", b"\r\ncapture\r\n"),
+        (b"layout save dvorak", b"saved in RAM only"),
+        (b"layout load", b"layout: dvorak"),
+        (b"layout us", b"layout: us"),
+        (b"rm layout.cfg", b"saved in RAM only"),
         (b"display save", b"saved in RAM only"),
         (b"display contrast", b"text: normal, contrast"),
         (b"display load", b"text: normal, color"),

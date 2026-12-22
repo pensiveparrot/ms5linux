@@ -894,7 +894,11 @@ Run `display` to see the active text size, palette, framebuffer dimensions and c
 
 The firmware resolution stays fixed. The smoke runner requests 800 by 600 and 1280 by 1024 using the VirtualBox setting `VBoxInternal2/EfiGraphicsResolution` before powering on separate VMs. These yield 62 by 24 and 102 by 45 text grids at normal size, or 31 by 12 and 51 by 22 at double size. See compact.log and large.log plus the corresponding layout, scroll and clear screenshots. Each test compares the reported geometry to the requested mode, checks PNG dimensions, scrolls past the last row and compares the two clear-screen captures byte for byte.
 
-Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk`, `layout dvorak`, `layout greek` or `layout korean`. The default is US QWERTY at boot. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
+Type `layout` to see the current PS/2 map. Select `layout us`, `layout uk`, `layout dvorak`, `layout greek` or `layout korean`. Disk boots use US QWERTY unless a valid `layout.cfg` selects another map. Press **F1** to restore US QWERTY and clear Shift and Caps Lock state if you lose track of the layout. This does not erase text already typed. Layout changes affect subsequent scan codes only. UK Shift+3 types £ and Shift+grave types ¬. AltGr remains unsupported.
+
+Use `layout save` to save the current map, or `layout save korean` to choose a boot preference while continuing to type commands in US mode. The named form accepts any of the five layouts. Run `layout load` to apply the saved choice immediately. F1 changes only the active map. Press F1 and run `layout save` to make US the boot default again.
+
+The first save takes one ordinary file slot. Inspect the record with `cat layout.cfg`. If the file contains other data, move it with `mv layout.cfg oldmap` before saving. A malformed record leaves the current layout alone and triggers a warning. Live and recovery boots start in US mode and keep saves in RAM only.
 
 For Greek text, type the ASCII command and filename first, for example `write keys `. Press **F3** to switch to Greek and clear modifiers. The letter rows follow the physical US keys below.
 

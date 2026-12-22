@@ -174,10 +174,27 @@ def exercise(conn, log, phase, token, vm):
             raise RuntimeError("display preferences missing at startup")
         if phase == "display-invalid" and b"error: invalid display.cfg" not in startup:
             raise RuntimeError("damaged display settings silently accepted")
+        if phase == "display-restart":
+            if b"layout: korean\r\n" not in startup:
+                raise RuntimeError("keyboard preferences missing at startup")
+            # Type gksrmf with the restored map, then F1 and Enter.
+            conn.sendall(b"write typed ")
+            receive(b"write typed ", b"write typed ")
+            vbox("controlvm", vm, "keyboardputscancode", "22", "a2", "25", "a5", "1f", "9f",
+                 "13", "93", "32", "b2", "21", "a1", "3b", "bb", "1c", "9c")
+            receive(b"ms5> ", b"flushed")
+        if phase == "display-invalid" and b"error: invalid layout.cfg" not in startup:
+            raise RuntimeError("damaged keyboard settings silently accepted")
         normal = b"text: normal, color"
         enlarged = b"text: large, contrast"
         cases = {
             "display-save": [
+                (b"layout load", b"error: absent"),
+                (b"layout save bogus", b"usage: layout"),
+                (b"layout sa\t ko\t", b"layout save korean\r\nflushed"),
+                (b"layout", b"layout: us"),
+                (b"layout save korean", b"layout settings unchanged"),
+                (b"previous layout.cfg", b"error: absent"),
                 (b"display load", b"error: absent"),
                 (b"display large", b"text: large, color"),
                 (b"display contrast", enlarged),
@@ -191,9 +208,20 @@ def exercise(conn, log, phase, token, vm):
             ],
             "display-restart": [
                 (b"display", enlarged),
+                (b"cat typed", "\r\n한글\r\n".encode()),
+                (b"layout", b"layout: us"),
+                (b"layout lo\t", b"layout: korean"),
+                (b"layout uk", b"layout: uk"),
                 (b"cat display.cfg", b"MS5DISPLAY1 large contrast"),
                 (b"display normal", b"text: normal, contrast"),
-                *((f"write f{i} x".encode(), b"flushed") for i in range(31)),
+                *((f"write f{i} x".encode(), b"flushed") for i in range(29)),
+                (b"df", b"slots used=32 free=0"),
+                (b"layout save", b"flushed"),
+                (b"previous layout.cfg", b"MS5LAYOUT1 korean"),
+                (b"cat layout.cfg", b"MS5LAYOUT1 uk"),
+                (b"write layout.cfg MS5LAYOUT1 greek extra", b"flushed"),
+                (b"layout load", b"error: invalid layout.cfg"),
+                (b"layout", b"layout: uk"),
                 (b"display save", b"flushed"),
                 (b"previous display.cfg", b"MS5DISPLAY1 large contrast"),
                 (b"cat display.cfg", b"MS5DISPLAY1 normal contrast"),
@@ -203,12 +231,19 @@ def exercise(conn, log, phase, token, vm):
             ],
             "display-invalid": [
                 (b"display", normal),
+                (b"layout", b"layout: us"),
+                (b"layout save", b"error: move layout.cfg before saving"),
+                (b"mv layout.cfg map", b"flushed"),
+                (b"layout save greek", b"error: full"),
                 (b"display save", b"error: move display.cfg before saving"),
                 (b"mv display.cfg keep", b"flushed"),
                 (b"display save", b"error: full"),
                 (b"cat keep", b"MS5DISPLAY1 large bogus"),
             ],
             "display-reset": [
+                (b"layout", b"layout: us"),
+                (b"layout load", b"error: absent"),
+                (b"cat map", b"MS5LAYOUT1 greek extra"),
                 (b"display", normal),
                 (b"display load", b"error: absent"),
                 (b"cat keep", b"MS5DISPLAY1 large bogus"),
@@ -262,7 +297,7 @@ def exercise(conn, log, phase, token, vm):
         type_keys("3c bc 20 a0 06 86 06 86 2e ae 1c 9c "
                   "3c bc 1e 9e 12 92 0b 8b 0b 8b 1c 9c", "한글".encode())
         command(b"layout dvorak", b"layout: dvorak")
-        command(b"layout bad", b"usage: layout us|uk|dvorak|greek|korean")
+        command(b"layout bad", b"usage: layout us|uk|dvorak|greek|korean|save [NAME]|load")
         command(b"layout", b"layout: dvorak")
         type_keys("10 90 11 91 12 92 13 93 14 94 15 95 3a ba 1f 9f 2a 1f 9f aa", b"',.pyfOo")
         type_keys("3b bb 10 90 11 91 12 92 13 93 14 94 15 95", b"qwerty")

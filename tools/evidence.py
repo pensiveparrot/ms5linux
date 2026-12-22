@@ -118,6 +118,17 @@ def package():
                 raise ValueError(f"empty or stale evidence: {name}")
 
     saved, restored, invalid, reset = (files[f"build/{phase}.log"] for phase in DISPLAY_PHASES)
+    if (b"layout save korean\r\nflushed" not in saved or b"layout settings unchanged" not in saved
+            or b"layout: korean" not in restored.split(b"ms5> ", 1)[0]
+            or "cat typed\r\n한글\r\n".encode() not in restored
+            or b"layout\r\nlayout: us\r\nms5> layout load\r\nlayout: korean" not in restored
+            or b"previous layout.cfg\r\nMS5LAYOUT1 korean" not in restored
+            or b"error: invalid layout.cfg" not in invalid.split(b"ms5> ", 1)[0]
+            or b"error: move layout.cfg before saving" not in invalid
+            or b"layout save greek\r\nerror: full" not in invalid
+            or b"layout load\r\nerror: absent" not in reset
+            or b"cat map\r\nMS5LAYOUT1 greek extra" not in reset):
+        raise ValueError("missing keyboard layout persistence or fallback evidence")
     if (b"display save\r\nflushed" not in saved or b"display settings unchanged" not in saved
             or b"text: large, contrast" not in restored.split(b"ms5> ", 1)[0]
             or b"previous display.cfg\r\nMS5DISPLAY1 large contrast" not in restored
@@ -163,6 +174,8 @@ def package():
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
                 or b"MS5FS002 ram generation=0 slots used=0 free=32" not in log
+                or b"layout save dvorak\r\nsaved in RAM only" not in log
+                or b"layout load\r\nlayout: dvorak" not in log
                 or b"display save\r\nsaved in RAM only" not in log
                 or b"display load\r\ntext: normal, color" not in log
                 or b"session bytes=32 appendable=208 previous-bytes=absent" not in log

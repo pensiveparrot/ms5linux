@@ -1,6 +1,6 @@
 //! Flat text filesystem. Two independent 17-sector snapshots.
 //! Publish only after the inactive snapshot has been written and flushed.
-use crate::{disk::Disk, serial::print};
+use crate::{disk::Disk, keyboard::Layout, serial::print};
 
 #[path = "lines.rs"]
 mod lines;
@@ -369,7 +369,12 @@ impl Root {
             (b"display", prefix, None) => shared_next(
                 prefix, b"normal large contrast color save load".split(|&c| c == b' '),
             ),
-            (b"layout", prefix, None) => shared_next(prefix, b"us uk dvorak greek korean".split(|&c| c == b' ')),
+            (b"layout", prefix, None) => shared_next(
+                prefix, b"us uk dvorak greek korean save load".split(|&c| c == b' '),
+            ),
+            (b"layout", b"save", Some(prefix)) => shared_next(
+                prefix, b"us uk dvorak greek korean".split(|&c| c == b' '),
+            ),
             (b"vm", prefix, None) => shared_next(
                 prefix,
                 b"list space show plan create update budget".split(|&c| c == b' '),
@@ -584,19 +589,49 @@ impl Root {
         }
     }
 
-    fn save_display(&mut self) {
-        let name = b"display.cfg";
-        let Some(record) = crate::console::current_record() else {
-            return print(b"error: serial only\r\n");
+    pub fn load_layout(&self, boot: bool) {
+        match self.read(b"layout.cfg") {
+            Some(record) => match Layout::decode(record) {
+                Some(layout) => layout.select(),
+                None => print(b"error: invalid layout.cfg\r\n"),
+            },
+            None if !boot => print(b"error: absent\r\n"),
+            None => {}
+        }
+    }
+
+    fn layout(&mut self, line: &[u8]) {
+        const USAGE: &[u8] = b"usage: layout us|uk|dvorak|greek|korean|save [NAME]|load\r\n";
+        let saved = match line {
+            b"layout" => return Layout::current().report(),
+            b"layout load" => return self.load_layout(false),
+            b"layout save" => Layout::current(),
+            _ => {
+                if let Some(name) = line.strip_prefix(b"layout save ") {
+                    let Some(layout) = Layout::parse(name) else { return print(USAGE) };
+                    layout
+                } else if let Some(layout) = line.strip_prefix(b"layout ").and_then(Layout::parse) {
+                    return layout.select();
+                } else {
+                    return print(USAGE);
+                }
+            }
         };
+        self.save_setting(b"layout", b"layout.cfg", saved.record(), |old| Layout::decode(old).is_some());
+    }
+
+    fn save_setting(&mut self, label: &[u8], name: &[u8], record: &[u8], valid: fn(&[u8]) -> bool) {
         let files = &self.current.files;
         let slot = files.iter().position(|file| unpack(&file.name) == name);
         if let Some(old) = self.read(name) {
             if old == record {
-                return print(b"display settings unchanged\r\n");
+                print(label);
+                return print(b" settings unchanged\r\n");
             }
-            if crate::console::preset(old).is_none() {
-                return print(b"error: move display.cfg before saving\r\n");
+            if !valid(old) {
+                print(b"error: move ");
+                print(name);
+                return print(b" before saving\r\n");
             }
         }
         let target = slot.or_else(|| files.iter().position(|file| file.name[0] == 0));
@@ -606,8 +641,14 @@ impl Root {
     pub fn command(&mut self, line: &[u8]) {
         // Only the next filesystem command can consume a preview.
         let reviewed = self.revert_review.take();
+        if line == b"layout" || line.starts_with(b"layout ") {
+            return self.layout(line);
+        }
         if line == b"display save" {
-            return self.save_display();
+            let Some(record) = crate::console::current_record() else {
+                return print(b"error: serial only\r\n");
+            };
+            return self.save_setting(b"display", b"display.cfg", record, |old| crate::console::preset(old).is_some());
         }
         if line == b"display load" {
             return self.load_display(false);

@@ -26,6 +26,8 @@ The input queue keeps partial COM1 key sequences between reads and maps supporte
 
 ### Shell command recall
 
+Keyboard preferences occupy a separate `layout.cfg` record in the same snapshot. Its complete contents must match `MS5LAYOUT1`, a single space and one supported lowercase layout name. Only the layout is persisted. Modifier state and partial input remain transient. Disk startup applies the map before enabling input interrupts. A failed layout load leaves the display preference independent and the current keyboard map unchanged.
+
 The PS/2 driver tags physical Korean letter keys so literal COM1 text and F2 input bypass composition. The shell holds one active scalar in the current line. A key replaces it with up to two three-byte scalars, moving the last consonant to the next syllable before a vowel when needed. Capacity is checked before editing. A layout switch, navigation or literal text ends composition. The queue stays at 512 entries and the shell keeps its 112-byte line limit.
 
 The local console keeps independent text scale and palette settings in the framebuffer driver. Scaling uses 12 by 20 or 24 by 40 pixel cells with the same 160 by 80 storage limit. Resizing resets the cursor and clears the grid because the console has no scrollback for reflow. Palette changes repaint the existing cell buffer without reading device memory. Both operations leave the firmware mode and the serial connection alone.

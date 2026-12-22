@@ -6,7 +6,7 @@ static mut CAPS: bool = false;
 static mut CAPS_DOWN: bool = false;
 
 #[derive(Clone, Copy)]
-enum Layout {
+pub enum Layout {
     Us,
     Uk,
     Dvorak,
@@ -106,27 +106,47 @@ impl Layout {
     }
 }
 
-// Shell dispatch and IRQ1 are serialized on the boot CPU.
-pub unsafe fn layout(command: &[u8]) {
-    LAYOUT = match command {
-        b"layout" => LAYOUT,
-        b"layout us" => Layout::Us,
-        b"layout uk" => Layout::Uk,
-        b"layout korean" => Layout::Korean,
-        b"layout greek" => Layout::Greek,
-        b"layout dvorak" => Layout::Dvorak,
-        _ => {
-            crate::serial::print(b"usage: layout us|uk|dvorak|greek|korean\r\n");
-            return;
+impl Layout {
+    pub fn parse(name: &[u8]) -> Option<Self> {
+        match name {
+            b"us" => Some(Self::Us),
+            b"uk" => Some(Self::Uk),
+            b"korean" => Some(Self::Korean),
+            b"greek" => Some(Self::Greek),
+            b"dvorak" => Some(Self::Dvorak),
+            _ => None,
         }
-    };
-    crate::serial::print(match LAYOUT {
-        Layout::Us => b"layout: us\r\n",
-        Layout::Uk => b"layout: uk\r\n",
-        Layout::Korean => b"layout: korean\r\n",
-        Layout::Greek => b"layout: greek\r\n",
-        Layout::Dvorak => b"layout: dvorak\r\n",
-    });
+    }
+
+    pub fn record(self) -> &'static [u8] {
+        match self {
+            Self::Us => b"MS5LAYOUT1 us",
+            Self::Uk => b"MS5LAYOUT1 uk",
+            Self::Korean => b"MS5LAYOUT1 korean",
+            Self::Greek => b"MS5LAYOUT1 greek",
+            Self::Dvorak => b"MS5LAYOUT1 dvorak",
+        }
+    }
+
+    pub fn decode(record: &[u8]) -> Option<Self> {
+        Self::parse(record.strip_prefix(b"MS5LAYOUT1 ")?)
+    }
+
+    // Shell dispatch and IRQ1 are serialized on the boot CPU.
+    pub fn current() -> Self {
+        unsafe { LAYOUT }
+    }
+
+    pub fn select(self) {
+        unsafe { LAYOUT = self; }
+        self.report();
+    }
+
+    pub fn report(self) {
+        crate::serial::print(b"layout: ");
+        crate::serial::print(self.record().strip_prefix(b"MS5LAYOUT1 ").unwrap_or_default());
+        crate::serial::print(b"\r\n");
+    }
 }
 
 pub fn enable_irq() -> bool {
