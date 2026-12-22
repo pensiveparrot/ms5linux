@@ -20,6 +20,8 @@ The separate address range keeps the existing guard pages and the on-disk MS5APP
 
 Shell call 23 returns 1 for the live image and 0 for persistent boots. Only live boots print the quick menu automatically. Both shells accept `menu`. A single digit followed by Enter selects a command. History stores the digit and the shell echoes the expansion before dispatching it through the same handlers as typed commands.
 
+The keyboard translates F5 to the same event as serial Ctrl-G. At an empty prompt the shell holds a selection in the five-row, two-column menu. Arrows wrap within a row or column. A digit selects its corresponding entry. Each preview uses the same command mapping as direct numeric input and fits on one large-text line. Enter submits the digit through the ordinary history and dispatch path. Cancel removes the preview without submitting a line. F2 composition retains priority over the picker.
+
 ### Shell completion
 
 Tab asks the kernel for the next byte shared by all matching names. The mounted program catalog, validated VM plans and selected file table supply the candidates. The kernel scans these bounded lists on demand and never writes into user memory. The shell reuses its character input and echo path until no extension remains. This costs one call per byte but avoids a second list of names in the shell.

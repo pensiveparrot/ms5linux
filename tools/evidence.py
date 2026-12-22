@@ -364,6 +364,7 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
+                or b"[2] calc 6 * 7" + b"\x08 \x08" * 14 + b"2\r\ncalc 6 * 7\r\n42\r\n" not in log
                 or not (0 < log.find(b"QUICK MENU") < log.find(b"ms5> vm caps")
                         < log.find(b"ms5> menu\r\n") < log.find(b"ms5> 2\r\ncalc 6 * 7\r\n42\r\n")
                         < log.find(b"ms5> 7\r\ndisplay large") < log.find(b"ms5> 0\r\ndisplay color"))

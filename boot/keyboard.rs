@@ -250,6 +250,8 @@ pub fn receive() -> Option<Key> {
                         }
                     }
                 }
+                0x3f => return Some(Key::Text('\x07')), // F5, like serial Ctrl-G
+                0x01 => return Some(Key::Text('\x1b')), // Esc outside composition
                 _ => {
                     let korean = matches!(LAYOUT, Layout::Korean);
                     if let Some(ch) = LAYOUT.key(scan, SHIFT != 0, CAPS && !korean) {

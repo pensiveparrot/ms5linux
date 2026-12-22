@@ -229,10 +229,31 @@ fn edit(
     *pos = rewind(line, size, target, false);
 }
 
+fn menu_digit(index: u8) -> u8 {
+    b'0' + index.wrapping_add(1) % 10
+}
+
+fn shortcut(typed: &[u8]) -> &[u8] {
+    match typed {
+        b"1" => b"apps",
+        b"2" => b"calc 6 * 7",
+        b"3" => b"ls",
+        b"4" => b"df",
+        b"5" => b"vm caps",
+        b"6" => b"vm media",
+        b"7" => b"display large",
+        b"8" => b"display normal",
+        b"9" => b"display contrast",
+        b"0" => b"display color",
+        _ => typed,
+    }
+}
+
 fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
-        "  Enter a number or type a command.\r\n\r\n",
+        "  Enter a number or type a command.\r\n",
+        "  F5  Browse with arrows, Esc cancels.\r\n\r\n",
         "  1  Programs       2  Calculator demo\r\n",
         "  3  List files     4  Storage usage\r\n",
         "  5  VM features    6  RAM disks\r\n",
@@ -304,6 +325,7 @@ pub extern "win64" fn shell() -> ! {
         let mut overflow = false;
         let mut invalid = false;
         let mut completing = false;
+        let mut selection: Option<u8> = None;
         let mut active = 0u16;
         loop {
             let c = if completing {
@@ -318,6 +340,47 @@ pub extern "win64" fn shell() -> ! {
             };
             if c == usize::MAX {
                 core::hint::spin_loop();
+                continue;
+            }
+            // Navigate the two-column menu only at an empty, valid prompt.
+            // The preview never enters the editable line or history.
+            if c == 7 || selection.is_some() {
+                if n != 0 || invalid || overflow || unsupported {
+                    continue;
+                }
+                let mut index = 0;
+                if let Some(current) = selection.take() {
+                    let digit = [menu_digit(current)];
+                    let width = shortcut(&digit).len().saturating_add(4);
+                    for _ in 0..width {
+                        print(b"\x08 \x08");
+                    }
+                    index = match c {
+                        2 | 6 => current ^ 1,
+                        16 => current.wrapping_add(8) % 10,
+                        14 => current.wrapping_add(2) % 10,
+                        1 => 0,
+                        5 => 9,
+                        48..=57 => (c as u8 - b'0' + 9) % 10,
+                        10 | 13 => {
+                            line[0] = digit[0];
+                            n = 1;
+                            print(&digit);
+                            break;
+                        }
+                        256 => { overflow = true; continue; }
+                        257 => { invalid = true; continue; }
+                        258 => { unsupported = true; continue; }
+                        7 | 21 | 27 => continue,
+                        _ => current,
+                    };
+                }
+                selection = Some(index);
+                let digit = [menu_digit(index)];
+                print(b"[");
+                print(&digit);
+                print(b"] ");
+                print(shortcut(&digit));
                 continue;
             }
             let old = core::mem::take(&mut active);
@@ -473,19 +536,7 @@ pub extern "win64" fn shell() -> ! {
             head = head.wrapping_add(1) & 7;
         }
         let typed = line.get(..n).unwrap_or_default();
-        let command: &[u8] = match typed {
-            b"1" => b"apps",
-            b"2" => b"calc 6 * 7",
-            b"3" => b"ls",
-            b"4" => b"df",
-            b"5" => b"vm caps",
-            b"6" => b"vm media",
-            b"7" => b"display large",
-            b"8" => b"display normal",
-            b"9" => b"display contrast",
-            b"0" => b"display color",
-            _ => typed,
-        };
+        let command = shortcut(typed);
         if command.len() > typed.len() {
             print(command);
             print(b"\r\n");
@@ -495,7 +546,7 @@ pub extern "win64" fn shell() -> ! {
             b"menu" => menu(),
             b"help" => {
                 for chunk in concat!(
-                    "menu shows number shortcuts for apps, files, VMs and display settings.\r\n",
+                    "menu lists shortcuts. F5 or Ctrl-G opens the picker. Arrows select, Enter runs.\r\n",
                     "Left/Right Home/End Delete edit the line. Ctrl-U clears it.\r\n",
                     "Tab completes names. History: Up/Down or Ctrl-P/Ctrl-N, Enter to run\r\n",
                     "clear pwd ls df du [NAME] stat NAME write NAME TEXT cat NAME rm NAME cp mv append\r\n",

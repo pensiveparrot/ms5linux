@@ -89,7 +89,10 @@ Use the Host key (normally Right Ctrl on Windows) to release input.
 
 At the ms5> prompt, type a number and press Enter. Each shortcut prints
 its command before running it. Try 7 for large text and 8 to restore it.
-Type menu to see the shortcuts again. Full commands work too.
+At an empty prompt, press F5 to browse the two columns with the arrow
+keys. Enter runs the previewed command. Esc cancels. Use Home or End
+to jump to the first or last entry. Type menu to see the list again.
+Full commands work too.
 
     menu
     1

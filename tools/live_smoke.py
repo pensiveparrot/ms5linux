@@ -39,6 +39,20 @@ def exercise(conn, log, phase, token, vm):
     receive(prompt, b"MS5FS002 ram generation=0 slots used=0 free=32")
     conn.sendall(b"previous\r")
     receive(prompt, b"error: no previous snapshot")
+    # Browse up through the first row, cross columns and wrap down to calc.
+    erase = b"\x08 \x08"
+    conn.sendall(b"\x07\x1b[A\x1b[C\x1b[B\r")
+    receive(prompt, b"[1] apps" + erase * 8 + b"[9] display contrast" + erase * 20
+            + b"[0] display color" + erase * 17 + b"[2] calc 6 * 7" + erase * 14
+            + b"2\r\ncalc 6 * 7\r\n42\r\n")
+    conn.sendall(b"\x07\x1b[F\x1b[H\x07pw\x07d\r")
+    receive(prompt, b"[0] display color" + erase * 17 + b"[1] apps" + erase * 8
+            + b"pwd\r\n/ (live RAM only)")
+    if phase == "live":
+        # Physical F5, Right, Escape, then Enter must leave an empty line.
+        vbox("controlvm", vm, "keyboardputscancode", "3f", "bf", "e0", "4d",
+             "e0", "cd", "01", "81", "1c", "9c")
+        receive(prompt, b"[2] calc 6 * 7" + erase * 14 + b"\r\nms5> ")
     inspect_ms5p(conn, receive, live=True)
     for line, expected in [
         (b"pwd", b"/ (live RAM only)"),
