@@ -75,7 +75,8 @@ def exercise(conn, log, phase, token, vm):
         inherited, token = token
         conn.sendall(b"cat profile\r")
         receive(b"ms5> ", b"\r\n" + inherited + b"\r\n")
-    if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write", "resume-write"):
+    if phase in ("machine-write", "clone-write", "installed-write", "published-write", "import-write", "resume-write",
+                 "scratch-fixed-write", "scratch-dynamic-write"):
         conn.sendall(b"write profile " + token + b"\r")
         receive(b"ms5> ", b"flushed\r\n")
     conn.sendall(b"cat profile\r")
@@ -95,6 +96,44 @@ def preset(root, name, *args):
     if checked != created or checked["boot_order"] != ["iso", "disk"]:
         raise RuntimeError("preset did not survive a new manager process")
     return checked
+
+
+def scratch_boot(kind):
+    from test_machine import interrupt_manager
+
+    def digest(path):
+        with vdi.locked(path) as stream:
+            return file_digest(stream, "sha256").hexdigest()
+
+    source = smoke.OUT/"ms5linux-x86_64.vdi"
+    original = digest(source)
+    with TemporaryDirectory(dir=smoke.OUT) as directory:
+        root = Path(directory)
+        manager = partial(run_manager, root)
+        interrupt_manager(root, "after-link", "clone-disk", "--disk", source, "--format", kind)
+        entry, = manager("staging")
+        stage = Path(entry["path"])
+        saved = digest(stage)
+        action = ("salvage-disk", entry["folder"])
+        review = manager(*action)
+        if not review["clone_source"]["scratch_link"] or review["clone_source"]["sha256"] != saved:
+            raise RuntimeError("unexpected staged source")
+        copy = manager(*action, "--confirm", review["confirmation"])
+        if copy["format"] != kind or copy["uuid"] == review["clone_source"]["uuid"]:
+            raise RuntimeError("unexpected salvaged disk")
+        manager("create", "Recovered", "--disk-id", copy["uuid"], "--ram-mib", "1024")
+        marker = uuid4().hex.encode()
+        for phase in ("write", "restart"):
+            profile = manager("check", "Recovered")["machine"]
+            path = Path(profile["disk"]["path"])
+            try:
+                smoke.boot(path, f"scratch-{kind}-{phase}", marker, exercise,
+                           ram_mib=profile["ram_mib"], cpus=profile["cpus"])
+            finally:
+                smoke.vbox("closemedium", "disk", path, check=False)
+        if digest(source) != original or digest(stage) != saved or stage.stat().st_nlink != 2:
+            raise RuntimeError("source changed during salvage")
+        print(f"PASS {kind} scratch recovery and cold restart, sources unchanged")
 
 
 def run():
@@ -232,3 +271,5 @@ def run():
 
 if __name__ == "__main__":
     run()
+    for kind in ("fixed", "dynamic"):
+        scratch_boot(kind)

@@ -20,6 +20,21 @@ def interrupt_manager(root, point, *args):
 import os, sys, machine, managed
 from contextlib import contextmanager
 point = sys.argv[1]
+if point == "mid-write":
+    publish = machine.vdi.publish
+    def interrupted_publish(path, size, mapped, read, **kwargs):
+        return publish(path, size, mapped, lambda index: os._exit(42), **kwargs)
+    machine.vdi.publish = interrupted_publish
+if point in ("before-link", "after-link", "after-unlink"):
+    link = os.link
+    def interrupted_link(source, target):
+        if point == "before-link":
+            os._exit(42)
+        link(source, target)
+        if point == "after-unlink":
+            os.unlink(source)
+        os._exit(42)
+    os.link = interrupted_link
 save = machine.save
 def interrupted_save(root, doc):
     pending = "pending_disk" in doc
@@ -271,12 +286,64 @@ class Profiles(unittest.TestCase):
         self.assertFalse(self.call("disks"))
         self.assertFalse(self.call("list"))
 
-    def orphan(self, kind="dynamic"):
-        interrupt_manager(self.root, "before-intent", "clone-disk", "--disk", self.disk, "--format", kind)
+    def orphan(self, kind="dynamic", point="before-intent"):
+        interrupt_manager(self.root, point, "clone-disk", "--disk", self.disk, "--format", kind)
         entry, = self.call("staging")
         self.assertEqual(entry["status"], "unverified")
         self.assertEqual(self.call("disks"), [])
         return Path(entry["path"]), ("salvage-disk", entry["folder"])
+
+    def test_salvage_scratch_interruption(self):
+        vdi.write_sector(self.disk, 6143, b"s"*512)
+        original = self.disk.read_bytes()
+        for kind in ("dynamic", "fixed"):
+            for point in ("mid-write", "before-link", "after-link", "after-unlink"):
+                with self.subTest(kind=kind, point=point):
+                    self.root = self.base/kind/point
+                    if point in ("mid-write", "before-link"):
+                        interrupt_manager(self.root, point, "clone-disk", "--disk", self.disk, "--format", kind)
+                        entry, = self.call("staging")
+                        self.assertEqual(entry["status"], "unavailable")
+                        scratch, = self.root.glob(".ms5-stage-*/.ms5-vdi-*/disk.tmp")
+                        before = scratch.read_bytes()
+                        with self.assertRaises(ValueError):
+                            self.call("salvage-disk", entry["folder"])
+                        self.assertEqual(scratch.read_bytes(), before)
+                        self.assertEqual(self.call("disks"), [])
+                    else:
+                        path, action = self.orphan(kind, point)
+                        before = path.read_bytes()
+                        review = self.call(*action)
+                        copy = self.call(*action, "--confirm", review["confirmation"])
+                        self.assertEqual(copy["format"], kind)
+                        self.assertEqual(vdi.read_sector(Path(copy["path"]), 6143), b"s"*512)
+                        self.assertEqual(path.read_bytes(), before)
+                        self.assertEqual(path.stat().st_nlink, 2 if point == "after-link" else 1)
+                    self.assertEqual(self.disk.read_bytes(), original)
+
+    def test_salvage_scratch_identity(self):
+        path, action = self.orphan(point="after-link")
+        scratch, = path.parent.glob(".ms5-vdi-*/disk.tmp")
+        token = self.call(*action)["confirmation"]
+        extra = scratch.parent/"extra"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.call(*action)
+        extra.unlink()
+        with vdi.locked(path), self.assertRaises(OSError):
+            self.call(*action)
+        (self.base/"third.vdi").hardlink_to(path)
+        with self.assertRaises(ValueError):
+            self.call(*action)
+        scratch.unlink()
+        scratch.write_bytes(path.read_bytes())
+        with self.assertRaises(ValueError):
+            self.call(*action)
+        scratch.unlink()
+        (self.base/"third.vdi").unlink()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call(*action, "--confirm", token)
+        self.assertEqual(self.call("disks"), [])
 
     def test_salvage_before_intent(self):
         vdi.write_sector(self.disk, 6143, b"m"*512)

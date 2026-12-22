@@ -63,6 +63,9 @@ def evidence_files():
     yield OUT/"preset.log"
     yield OUT/"removal.log"
     yield OUT/"staging.log"
+    for kind in ("fixed", "dynamic"):
+        for phase in ("write", "restart"):
+            yield OUT/f"scratch-{kind}-{phase}.log"
     for phase in ("install", "seed", "latest", "previous", "combined", "media"):
         yield OUT/f"rescue-{phase}.log"
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
@@ -251,7 +254,8 @@ def package():
         raise ValueError("missing untouched control")
 
     profiles = {}
-    for prefix in ("machine", "clone", "import", "installed", "published", "resume"):
+    for prefix in ("machine", "clone", "import", "installed", "published", "resume",
+                   "scratch-fixed", "scratch-dynamic"):
         profile = re.search(rb"write profile ([0-9a-f]{32})\r\nflushed", files[f"build/{prefix}-write.log"])
         if not profile or b"cat profile\r\n" + profile[1] + b"\r\n" not in files[f"build/{prefix}-restart.log"]:
             raise ValueError(f"missing or mismatched profile marker: {prefix}")

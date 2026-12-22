@@ -258,11 +258,13 @@ def clone_builder(stream, source, fixed, *, marker=None):
 def staged_source(root, doc, stack, folder):
     if any(record.get("recovered_folder") == folder for record in doc["managed_disks"].values()):
         raise ValueError("staging directory already registered")
-    path = managed.candidate(root, folder)
+    path, cleanup = managed.candidate(root, folder)
     stream, image, info = open_disk(stack, path)
     stats = os.fstat(stream.fileno())
-    if stats.st_nlink != 1 or not os.path.samestat(stats, managed.candidate(root, folder).lstat()):
+    if (managed.candidate(root, folder) != (path, cleanup)
+            or not os.path.samestat(stats, path.lstat())):
         raise ValueError("staged disk has aliases or changed during review")
+    info.update(cleanup)
     if info["uuid"] in doc["managed_disks"] or any(managed.references(doc, info)):
         raise ValueError("staged disk conflicts with registered media")
     stream.seek(0)

@@ -435,9 +435,9 @@ python tools/machine.py salvage-disk FOLDER --confirm TOKEN
 python tools/machine.py disks
 ~~~
 
-Discovery lists unregistered staging folders without reading VDI contents. Review accepts one regular file with the expected managed name. It locks and validates the VDI, checks for conflicting registrations and reports source identity, SHA-256, format, capacity and estimated copy size. The original creation fingerprint is unavailable. A valid VDI can still contain incomplete or unrelated guest data. Only copy a stage you recognize. Stop after review to cancel.
+Discovery lists unregistered staging folders without reading VDI contents. Review requires a regular VDI with the expected managed name. If the editor stopped during cleanup, the review also reports `scratch_folder`. The folder must be empty or contain only `disk.tmp` pointing to that same VDI. In the latter case `scratch_link` is true. Any other hard link blocks recovery. A scratch file alone is never eligible, even if the write appears complete. It locks and validates the VDI, checks for conflicting registrations and reports source identity, SHA-256, format, capacity and estimated copy size. The original creation fingerprint is unavailable. A valid VDI can still contain incomplete or unrelated guest data. Only copy a stage you recognize. Stop after review to cancel.
 
-Confirmation checks the reviewed source again, then creates a detached disk of the same format with a new UUID. Attach that UUID with `--disk-id`. The manager leaves the staged file in place, so it still appears in `staging`. Repeating confirmation can make another copy. This operation restores disk contents only. Recreate VM settings separately. Keep incomplete scratch files, redirected folders, linked files and damaged images aside for inspection.
+Confirmation checks the reviewed source again, then creates a detached disk of the same format with a new UUID. Attach that UUID with `--disk-id`. The manager leaves the staged file in place, so it still appears in `staging`. Repeating confirmation can make another copy. This operation restores disk contents only. Recreate VM settings separately. Leave both names intact during review and confirmation. Keep incomplete scratch files, redirected folders, unexpected links and damaged images aside for inspection.
 
 ## Offline disk editor
 

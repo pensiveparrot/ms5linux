@@ -29,16 +29,35 @@ def identity(info):
 
 
 def candidate(root, folder):
-    """Only a lone final VDI in an unregistered stage can be reviewed."""
+    """Require a final name, even if the publisher died during scratch cleanup."""
     directory = stage_directory(root, folder)
     files = directory.iterdir()
-    path = next(files, None)
-    if path is None or next(files, None) is not None or not path.name.startswith(PREFIX):
+    first, second = next(files, None), next(files, None)
+    if first is None or next(files, None) is not None:
+        raise ValueError("expected one completed staged VDI")
+    path, scratch = (first, second) if first.name.startswith(PREFIX) else (second, first)
+    if path is None or not path.name.startswith(PREFIX):
         raise ValueError("expected one completed staged VDI")
     owner = UUID(path.stem.removeprefix(PREFIX))
-    if path.name != f"{PREFIX}{owner}.vdi" or not stat.S_ISREG(path.lstat().st_mode):
+    stats = path.lstat()
+    if path.name != f"{PREFIX}{owner}.vdi" or not stat.S_ISREG(stats.st_mode):
         raise ValueError("expected a regular staged VDI")
-    return path
+    cleanup = {}
+    if scratch is not None:
+        if (not re.fullmatch(r"\.ms5-vdi-[a-z0-9_-]{8,64}", scratch.name)
+                or scratch.is_symlink() or scratch.is_junction() or not scratch.is_dir()):
+            raise ValueError("unexpected staging entry")
+        entries = scratch.iterdir()
+        temp = next(entries, None)
+        cleanup["scratch_folder"] = scratch.name
+        if temp is not None:
+            if (temp.name != "disk.tmp" or next(entries, None) is not None
+                    or not os.path.samestat(stats, temp.lstat())):
+                raise ValueError("unexpected scratch contents")
+            cleanup["scratch_link"] = True
+    if stats.st_nlink != (2 if cleanup.get("scratch_link") else 1):
+        raise ValueError("staged disk has unexpected aliases")
+    return path, cleanup
 
 
 def staging(root, doc):
@@ -49,8 +68,8 @@ def staging(root, doc):
         if directory.name in registered:
             continue
         try:
-            path = candidate(root, directory.name)
-            result.append(dict(folder=directory.name, status="unverified", path=str(path)))
+            path, cleanup = candidate(root, directory.name)
+            result.append(dict(folder=directory.name, status="unverified", path=str(path), **cleanup))
         except (OSError, ValueError) as error:
             result.append(dict(folder=directory.name, status="unavailable", error=str(error)))
     return result
