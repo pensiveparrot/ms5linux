@@ -108,10 +108,12 @@ Full commands work too.
     vm wizard Lab
     vm media create 131072
     vm media save 1 demo
+    vm media clone 1
     vm media patch 1 0 0 Lab
     vm media patch 1 0 0 Lab confirm
     vm media update 1 demo
     vm media update 1 demo confirm
+    vm media diff 2 1
     vm media view 1 4096
     vm registry
     vm handles
@@ -121,7 +123,9 @@ Full commands work too.
 
 In vm wizard Lab, press 2 for a dynamic disk, then C, M and D once each.
 Expect 4 CPUs, 8192 MiB RAM and 131072 MiB disk. Press Enter to save.
-In the first viewer press N to jump from sector 4096 to MS5VM001 in
+In the diff, disk 2 is the blank clone and disk 1 contains the VM plan.
+Press Down to inspect more changes and Esc to exit.
+In the sector viewer press N to jump from sector 4096 to MS5VM001 in
 sector 0. Press Right then P to jump back. Use Up/Down to change pages
 and Esc to exit. The second viewer should show zero bytes because it
 reads the earlier disk. Press Esc to return.

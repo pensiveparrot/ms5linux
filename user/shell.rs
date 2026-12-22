@@ -818,7 +818,8 @@ pub extern "win64" fn shell() -> ! {
             b"" => {}
             b"menu" => menu(),
             b"vm registry" => registry(),
-            cmd if cmd == b"vm media view" || cmd.starts_with(b"vm media view ") => {
+            cmd if cmd == b"vm media view" || cmd.starts_with(b"vm media view ")
+                || cmd == b"vm media diff" || cmd.starts_with(b"vm media diff ") => {
                 view_sector(&mut document, cmd);
             }
             b"vm wizard" => print(b"usage: vm wizard NAME\r\n"),

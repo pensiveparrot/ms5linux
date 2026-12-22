@@ -654,6 +654,22 @@ Fixed, dynamic and installer plans start with a blank volatile disk. Diskless pl
 
 **Closing a handle discards its attached disk.** Detach first to keep it in the same shell session. No VDI file or installation marker is created.
 
+### Inspect changes between RAM disks
+
+Use `vm media diff 2 1` to compare two detached disks. The left column
+shows bytes from disk 2 and the right column shows bytes from disk 1.
+For a larger second disk, add `extended` to treat the extra space on
+the left as zeros. Equal disks return `Different sectors=0` immediately.
+
+- Left and Right (or P and N) cycle through changed sectors in address order.
+- Up and Down page through changed bytes within the selected sector.
+  Home and End jump to the first and last pages of changes.
+- Offsets are hexadecimal within the sector. A dot represents a
+  nonprintable byte. Esc or Enter returns to the prompt.
+
+The viewer reads both disks without modifying either. Use `vm media compare`
+for a count or `vm media view` to see the surrounding unchanged bytes.
+
 ### View a RAM disk sector
 
 Run `vm media view 1 0` for sector zero of detached disk 1. For a stopped

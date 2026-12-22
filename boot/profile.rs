@@ -5,7 +5,7 @@ use super::{decimal, print, unpack, valid_name, Root};
 mod caps;
 use super::{handles::{MediaSource, SectorMode, SerialSource}, serial};
 
-const VIEW_USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\n";
+const VIEW_USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\nvm media diff LEFT RIGHT [extended]\r\n";
 const EDIT_USAGE: &[u8] = b"vm media patch DISK LBA OFFSET FILE [confirm]\r\nvm media verify DISK LBA OFFSET FILE\r\nvm media zero DISK LBA [confirm]\r\n";
 const MAGIC: &[u8] = b"MS5VM001 ";
 const LIMIT: &[u8] = b"Offline profile only. Native VM execution unavailable.\r\n";
@@ -531,7 +531,29 @@ impl Root {
 
     pub(crate) fn view_sector(&mut self, record: &mut [u8; 256], key: usize) -> usize {
         self.review = None;
-        let mut words = unpack(&record[..112]).split(|&b| b == b' ');
+        let line = unpack(&record[..112]);
+        if let Some(args) = line.strip_prefix(b"vm media diff ") {
+            let mut words = args.split(|&b| b == b' ');
+            let mut id = || words.next().and_then(|s| number(s, 1, u32::MAX));
+            if let (Some(left), Some(right)) = (id(), id()) {
+                let mode = words.next();
+                if matches!(mode, None | Some(b"extended")) && words.next().is_none() {
+                    match self.handles.view_diff(left, right, mode.is_some(), key, record[112], record[113]) {
+                        Ok(Some((sector, page))) => {
+                            record[112] = sector;
+                            record[113] = page;
+                            return 0;
+                        }
+                        Ok(None) => {}
+                        Err(message) => print(message),
+                    }
+                    return usize::MAX;
+                }
+            }
+            print(VIEW_USAGE);
+            return usize::MAX;
+        }
+        let mut words = line.split(|&b| b == b' ');
         let parsed = (|| {
             if words.next()? != b"vm" || words.next()? != b"media" || words.next()? != b"view" {
                 return None;
@@ -587,7 +609,7 @@ impl Root {
             return self.audit_plans();
         }
         if command == Some(b"media") {
-            const USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\nvm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
+            const USAGE: &[u8] = b"usage: vm media view [attached] ID LBA\r\nvm media diff LEFT RIGHT [extended]\r\nvm media archives [previous] | remove NAME [confirm]\r\nvm media compact NAME [confirm] | preview DISK NAME [compact]\r\nvm media save DISK NAME [compact] | restore NAME [previous]\r\nvm media update DISK NAME [confirm]\r\nFor preview, save or update, use attached ID in place of DISK.\r\nvm media [create MiB | clone DISK [MiB] | inspect DISK | compare LEFT RIGHT [extended]]\r\nvm media detach ID | attach ID DISK | discard DISK confirm\r\n";
             let Some(op) = words.next() else {
                 return self.handles.media();
             };

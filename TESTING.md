@@ -4,6 +4,8 @@ The [prototype tests](BOOT.md) cover a subset of M0 and M1. All release gates re
 
 ## Local VirtualBox playtest
 
+After cloning disk 1 and patching the original in `PLAYTEST.txt`, run `vm media diff 2 1`. Check offset `000` shows `00` on the left and `4D` on the right. Press Down to see offset `008`, then Esc. Reverse the disk IDs and check the values swap. Both live boots also test changed sectors written out of order and a larger clone with a modified final sector.
+
 Follow `PLAYTEST.txt` to patch a disk with a VM plan. Run `vm media view 1 4096` and press N. Expect sector 0, page 1 and one nonzero sector. Press Right then P to return to the same data. Check the first row for `4D 53 35 56 4D 30 30 31` and `MS5VM001`. Press End and expect page 8 with the last row at `1F8`. Press Right then Home to see zeros on the next sector. Exit with Esc. After opening the previous copy, verify `vm media view attached 1 0` shows zeros.
 
 In the packaged playtest, update `demo` as described in `PLAYTEST.txt`. Run `vm registry` and press P. Verify the previous generation has zero occupied sectors and differs by one sector. Cancel with Esc. Reopen with A and verify one occupied sector. The live smoke tests compare eight changed sectors, unchanged disks, deletion and corruption, then check data read from a previous copy.

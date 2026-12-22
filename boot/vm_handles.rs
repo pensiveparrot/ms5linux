@@ -159,24 +159,29 @@ impl Scratch {
     // Treat addresses past the source capacity as zero. Any nonzero
     // extension sector will appear only in the destination key list.
     fn padded_differences(&self, other: &Self) -> Result<u32, &'static [u8]> {
+        let mut count = 0u32;
+        self.visit_differences(other, |_| count = count.saturating_add(1))?;
+        Ok(count)
+    }
+
+    fn visit_differences(&self, other: &Self, mut visit: impl FnMut(u32)) -> Status {
         // Only nonzero sectors have keys. Count shared addresses once,
         // comparing their logical contents regardless of allocation order.
-        let mut count = 0u32;
         for &lba in self.keys.iter().flatten() {
             let mut left = [0; SECTOR];
             let mut right = [0; SECTOR];
             self.read(lba, &mut left)?;
             other.read(lba, &mut right)?;
             if left != right {
-                count = count.saturating_add(1);
+                visit(lba);
             }
         }
         for &lba in other.keys.iter().flatten() {
             if !self.keys.contains(&Some(lba)) {
-                count = count.saturating_add(1);
+                visit(lba);
             }
         }
-        Ok(count)
+        Ok(())
     }
 
     fn read(&self, lba: u32, out: &mut [u8; SECTOR]) -> Status {
@@ -693,24 +698,112 @@ impl Table {
         Ok(())
     }
 
-    pub fn compare_disks(&self, left: u32, right: u32, extended: bool) -> Status {
+    fn disk_pair(&self, left: u32, right: u32, extended: bool)
+        -> Result<(&Scratch, &Scratch), &'static [u8]>
+    {
         if left == right {
             return Err(b"error: choose two different disks\r\n");
         }
         let source = self.detached(left)?;
         let target = self.detached(right)?;
-        let count = if extended {
+        if extended {
             if target.sectors <= source.sectors {
                 return Err(b"error: expected a larger second disk\r\n");
             }
-            let count = source.padded_differences(target)?;
-            print(b"Expected zero extension MiB=");
-            decimal((target.sectors - source.sectors) / 2048);
-            print(b"\r\n");
-            count
-        } else {
-            source.differences(target)?
+        } else if source.sectors != target.sectors {
+            return Err(b"error: RAM disk capacity mismatch\r\n");
+        }
+        Ok((source, target))
+    }
+
+    pub(super) fn view_diff(&self, left: u32, right: u32, extended: bool, key: usize, sector: u8, page: u8)
+        -> Result<Option<(u8, u8)>, &'static [u8]>
+    {
+        let (source, target) = self.disk_pair(left, right, extended)?;
+        // At most two disjoint sets of sparse slots. Order by logical address.
+        let mut rows = [u32::MAX; SLOTS * 2];
+        let mut count = 0u8;
+        source.visit_differences(target, |mut lba| {
+            for slot in &mut rows {
+                if lba < *slot {
+                    core::mem::swap(slot, &mut lba);
+                }
+                if lba == u32::MAX {
+                    break;
+                }
+            }
+            count = count.saturating_add(1);
+        })?;
+        if count == 0 {
+            print(b"Different sectors=0\r\n");
+            return Ok(None);
+        }
+        let last = count.saturating_sub(1);
+        let index = match key {
+            0 => 0,
+            2 | 112 => if sector == 0 { last } else { sector.saturating_sub(1) },
+            6 | 110 => if sector >= last { 0 } else { sector.saturating_add(1) },
+            _ => sector,
         };
+        let Some(&lba) = rows.get(usize::from(index)).filter(|_| index < count) else {
+            return Err(b"error: invalid disk selection\r\n");
+        };
+        let mut a = [0; SECTOR];
+        let mut b = [0; SECTOR];
+        source.read(lba, &mut a)?;
+        target.read(lba, &mut b)?;
+        let changes = || (0usize..SECTOR).zip(a.iter().zip(&b)).filter(|(_, (x, y))| x != y);
+        let total = changes().fold(0u32, |n, _| n.saturating_add(1));
+        let end = (total.saturating_sub(1) / 8) as u8;
+        let page = match key {
+            5 => end,
+            16 => page.saturating_sub(1).min(end),
+            14 => page.saturating_add(1).min(end),
+            _ => 0,
+        };
+        crate::serial::clear();
+        print(b"  DISK DIFF   ");
+        decimal(left);
+        print(b" -> ");
+        decimal(right);
+        print(b"\r\n  LBA ");
+        decimal(lba);
+        print(b"    Sector ");
+        decimal(u32::from(index).saturating_add(1));
+        print(b"/");
+        decimal(u32::from(count));
+        print(b"\r\n  Changed bytes ");
+        decimal(total);
+        print(b"    Page ");
+        decimal(u32::from(page).saturating_add(1));
+        print(b"/");
+        decimal(u32::from(end).saturating_add(1));
+        print(b"\r\n  Offset    Left    Right\r\n");
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        for (n, (off, (&x, &y))) in (0usize..SECTOR).zip(changes()) {
+            if n / 8 == usize::from(page) {
+                print(b"  ");
+                print(&[HEX[(off >> 8) & 15], HEX[(off >> 4) & 15], HEX[off & 15]]);
+                print(b"   ");
+                for v in [x, y] {
+                    let ch = if (32..=126).contains(&v) { v } else { b'.' };
+                    print(&[32, 32, 32, 32, HEX[usize::from(v >> 4)], HEX[usize::from(v & 15)], 32, ch]);
+                }
+                print(b"\r\n");
+            }
+        }
+        print(b"  Left/Right sector   Up/Down page\r\n  Home/End first/last page   Esc exit\r\n");
+        Ok(Some((index, page)))
+    }
+
+    pub fn compare_disks(&self, left: u32, right: u32, extended: bool) -> Status {
+        let (source, target) = self.disk_pair(left, right, extended)?;
+        let count = source.padded_differences(target)?;
+        if extended {
+            print(b"Expected zero extension MiB=");
+            decimal(target.sectors.saturating_sub(source.sectors) / 2048);
+            print(b"\r\n");
+        }
         print(b"Different sectors=");
         decimal(count);
         print(b"\r\n");

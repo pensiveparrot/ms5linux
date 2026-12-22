@@ -375,6 +375,9 @@ def package():
                 or b"cat Trial\r\nMS5VM001 2 4096 install 65536\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 4 8192 dynamic 131072\r\n" not in log
                 or b"cat Trial\r\nMS5VM001 8 16384 fixed 131072\r\n" not in log
+                or b"LBA 3    Sector 1/2\r\n  Changed bytes 32    Page 1/4" not in log
+                or b"LBA 16383    Sector 2/2" not in log
+                or b"LBA 536870911    Sector 1/1" not in log
                 or b"LBA 2047    Page 8/8\r\n  Nonzero sectors: 2" not in log
                 or b"LBA 16383    Page 8/8" not in log
                 or b"LBA 536870911    Page 8/8" not in log
