@@ -2,6 +2,7 @@
 from struct import pack_into, unpack_from
 import os
 import subprocess
+import sys
 from unicodedata import normalize
 import unittest
 from pathlib import Path
@@ -589,6 +590,68 @@ class Rescue(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "journal"):
             verify_system(self.source)
         self.assertEqual(self.source.read_bytes(), before)
+
+    def test_compare_and_recover_selected_files(self):
+        import json
+        from rescue import decode, verify_system
+        from vdi import locked
+        old = [(b"note", "café 東京".encode()), (b"lost", b"deleted"), (b"keep", b"same")]
+        new = [(b"note", b"revised"), (b"keep", b"same"), (b"later", b"new")]
+        self.fixture(self.snapshot(10, new), self.snapshot(9, old))
+        before = self.source.read_bytes()
+        command = [sys.executable, OUT.parent/"tools/rescue.py", self.source]
+        diff = json.loads(subprocess.check_output([*command, "--compare"]))
+        self.assertEqual((diff["older"], diff["latest"]), (9, 10))
+        self.assertEqual(diff["older_only"], ["lost"])
+        self.assertEqual(diff["latest_only"], ["later"])
+        self.assertEqual(diff["changed"], ["note"])
+        self.assertNotIn("revised", json.dumps(diff))
+        args = [*command, "--generation", "9", "--copy-file", "note", "earlier",
+                "--copy-file", "lost", "lost"]
+        preview = json.loads(subprocess.check_output(args))
+        self.assertEqual((preview["selected"], preview["output_files"]), (10, 5))
+        self.assertFalse(self.target.exists())
+        result = json.loads(subprocess.check_output([*args, "--restore", self.target]))
+        self.assertNotEqual(result.pop("restored_uuid"), preview["source_uuid"])
+        self.assertEqual(result, preview)
+        verify_system(self.target)
+        expected = dict(new + [(b"earlier", old[0][1]), old[1]])
+        with locked(self.target) as stream:
+            stream.seek(root_offset(stream))
+            for _ in range(2):
+                self.assertEqual(decode(stream.read(SNAPSHOT)), (0, expected))
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_selective_restore_rejects_conflicts_before_publication(self):
+        from rescue import rescue
+        self.fixture(self.snapshot(0, [(b"x", b"old")]), self.snapshot(1, [(b"x", b"new")]))
+        before = self.source.read_bytes()
+        for generation, copies in [(None, [("x", "old")]), (1, [("x", "old")]), (2, [("x", "old")]),
+                                   (0, [("x", "x")]), (0, [("x", "copy"), ("x", "copy")]),
+                                   (0, [("absent", "old")]), (0, [("x", "../other")]),
+                                   (0, [("x", "x"*17)]), (0, [("x", "..")])]:
+            with self.subTest(copies=copies, generation=generation), self.assertRaises(ValueError):
+                rescue(self.source, self.target, generation, copies=copies)
+            self.assertFalse(self.target.exists())
+        self.assertEqual(self.source.read_bytes(), before)
+        self.target.write_bytes(b"existing")
+        with self.assertRaises(FileExistsError):
+            rescue(self.source, self.target, 0, copies=[("x", "old")])
+        self.assertEqual(self.target.read_bytes(), b"existing")
+
+    def test_selective_restore_requires_room_and_two_generations(self):
+        from rescue import rescue
+        older = self.snapshot(0, [(b"x", b"old")])
+        for second in (older, bytes(SNAPSHOT)):
+            self.fixture(older, second)
+            with self.assertRaisesRegex(ValueError, "two distinct"):
+                rescue(self.source, compare=True)
+            with self.assertRaisesRegex(ValueError, "older"):
+                rescue(self.source, self.target, 0, copies=[("x", "old")])
+        self.fixture(older, self.snapshot(1, [(str(i).encode(), b"value") for i in range(32)]))
+        with self.assertRaisesRegex(ValueError, "slots"):
+            rescue(self.source, self.target, 0, copies=[("x", "old")])
+        self.assertFalse(self.target.exists())
 
     def test_restore_previous_without_replacing_source(self):
         from rescue import rescue

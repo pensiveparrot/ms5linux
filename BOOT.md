@@ -161,6 +161,20 @@ The tool locks the source read-only and requires at least one exact GPT header a
 
 The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and five bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. Extensions, unused sectors and other partition contents do not transfer. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and in-place repair remain open.
 
+### Recover selected older files
+
+When two distinct valid generations survive, compare them before restoring. This example assumes generation 1 contains an earlier version of `profile`. Substitute the older generation number and filename from your comparison.
+
+~~~powershell
+python tools/rescue.py build/test-target.vdi --compare
+python tools/rescue.py build/test-target.vdi --generation 1 --copy-file profile earlier
+python tools/rescue.py build/test-target.vdi --generation 1 --copy-file profile earlier --restore build/combined.vdi
+~~~
+
+The comparison prints filenames grouped as `older_only`, `latest_only` and `changed`. It omits contents and unchanged names. The second command previews the selection. The last command writes a fresh disk containing all files from the latest valid snapshot plus the older copy named `earlier`. Boot that disk and check both `cat profile` and `cat earlier`.
+
+Repeat `--copy-file NAME DEST` to recover multiple files. An older-only file can use its original name. Each destination needs an unused valid name and a free slot in the newest snapshot. If any selection fails, no disk is published. Keep the source offline between preview and restore. Each run rereads the disk. Without `--copy-file`, `--generation` still restores the whole selected snapshot.
+
 ## Offline machine profiles
 
 The development host can prepare stopped machines without a hypervisor. The manager cannot start guests. It uses the same Python standard library and first-party VDI codec as the image builder. It stores a versioned registry in ~/.ms5linux/machines. Pass --root DIRECTORY before the action for a separate private registry. Use a trusted local filesystem that supports hard links.
@@ -474,7 +488,7 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `a9a5d8a25fe358f9a4e8b258e57e7f87b5dcce670d4a18bdb8936185a492c82f`. The live ISO SHA-256 also matched across builds at `5aaed9fe29586b311d34d669a0668067a5fbc65174c9f2023f3ee30ffb9f7063`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, four offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `6d30f12e22023d0b5dbbabb7addeb09e979a180efbde7597961cc4b226dd2239`. The recovery ISO SHA-256 is `46dcd4fef0abd4da4a514e6fb19eaf34800744f639ae6347d9421706f4b514e2`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+Two successive builds produced VDI SHA-256 `a9a5d8a25fe358f9a4e8b258e57e7f87b5dcce670d4a18bdb8936185a492c82f`. The live ISO SHA-256 also matched across builds at `5aaed9fe29586b311d34d669a0668067a5fbc65174c9f2023f3ee30ffb9f7063`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, five offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `6d30f12e22023d0b5dbbabb7addeb09e979a180efbde7597961cc4b226dd2239`. The recovery ISO SHA-256 is `46dcd4fef0abd4da4a514e6fb19eaf34800744f639ae6347d9421706f4b514e2`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.

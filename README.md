@@ -14,6 +14,8 @@ A design for an independently written, Linux-compatible desktop operating system
 
 **Offline disk editor.** [Create, inspect, validate and clone standalone VDIs](BOOT.md#offline-disk-editor) on the development host using Python. Fixed and dynamic disks work without a running hypervisor. [Create or clone a managed disk](BOOT.md#standalone-managed-disks) without a VM and attach it later by UUID. [Read, write and recover individual sectors](BOOT.md#journaled-sector-writes) on a stopped test disk. The guest manager and desktop remain planned.
 
+**[Selective file recovery](BOOT.md#recover-selected-older-files).** Compare saved generations with `python tools/rescue.py DISK.vdi --compare`. Use `--copy-file` to recover older versions alongside the latest files on a new VDI.
+
 **[Offline system verification](BOOT.md#offline-system-verification).** Run `python tools/rescue.py DISK.vdi --verify-system` to compare the boot records, EFI partition and built-in programs with the local build after guest file changes.
 
 **Guest VM plans.** Use the preinstalled `vm` shell command to preview, save and update machine plans on a persistent guest disk. Use `vm space` to total virtual capacity and estimated initial and maximum VDI file sizes. Run `vm plan` with an existing name to compare settings before `vm update`. After shutdown, [review and import the plan](BOOT.md#guest-vm-plans) on the development host to create a new VDI and stopped profile. Running it still requires an external hypervisor.

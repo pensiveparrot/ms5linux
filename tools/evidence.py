@@ -63,7 +63,7 @@ def evidence_files():
     yield OUT/"preset.log"
     yield OUT/"removal.log"
     yield OUT/"staging.log"
-    for phase in ("install", "seed", "latest", "previous", "media"):
+    for phase in ("install", "seed", "latest", "previous", "combined", "media"):
         yield OUT/f"rescue-{phase}.log"
     for phase in ("primary", "latest", "previous", "single", "cancel", "ambiguous", "gpt", "invalid", "media"):
         yield OUT/f"recovery-{phase}.log"
@@ -210,6 +210,10 @@ def package():
         if b"cat profile\r\n" + token + b"\r\n" not in log or b"calc 6 * 7\r\n42\r\n" not in log:
             raise ValueError(f"wrong recovered guest: {phase}")
 
+    combined = files["build/rescue-combined.log"]
+    if (b"cat profile\r\n" + versions[1] + b"\r\n" not in combined
+            or b"cat earlier\r\n" + versions[0] + b"\r\n" not in combined):
+        raise ValueError("missing selective recovery evidence")
     recovery = sha256(files["build/ms5linux-recovery-x86_64.iso"]).hexdigest()
     removal = files["build/removal.log"].splitlines()
     if (len(removal) != 3 or not re.fullmatch(rb"Reopened and removed clone [0-9a-f-]{36}", removal[0])

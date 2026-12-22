@@ -13,6 +13,10 @@ from vdi import ZERO, locked, parse, publish
 APP_SECTORS = 17
 
 
+def valid_name(name):
+    return name not in (b".", b"..") and re.fullmatch(rb"[A-Za-z0-9_.-]{1,16}", name)
+
+
 def decode(raw):
     """Mirror boot/fs.rs including zero padding and the guest's UTF-8 policy."""
     if (len(raw) != SNAPSHOT or raw[:8] != b"MS5FS002" or any(raw[12:508])
@@ -24,8 +28,7 @@ def decode(raw):
         text = raw[offset+16:offset+256].rstrip(b"\0")
         if not name and not text:
             continue
-        if (not re.fullmatch(rb"[A-Za-z0-9_.-]+", name) or name in (b".", b"..")
-                or name in files or not text):
+        if not valid_name(name) or name in files or not text:
             return None
         try:
             if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in text.decode("utf-8")):
@@ -101,7 +104,7 @@ def system_inventory(stream):
                 system_matches=True, regions=regions)
 
 
-def inspect_snapshots(stream, image, generation=None, *, allow_previous=False):
+def read_snapshots(stream, image, *, allow_previous=False):
     """Validate the already locked image without reopening it by path."""
     blocks = len(image.slots)
     disk = layout(blocks)
@@ -135,23 +138,59 @@ def inspect_snapshots(stream, image, generation=None, *, allow_previous=False):
         raise ValueError("neither MS5FS002 snapshot is valid")
     if all(snapshots) and len(valid) == 1 and copies[0] != copies[1]:
         raise ValueError("conflicting snapshots with the same generation")
-    selected = max(valid) if generation is None else generation
-    if selected not in valid:
-        raise ValueError("requested generation unavailable")
-    files = valid[selected]
     report = dict(source_uuid=str(image.disk_id), capacity_mib=blocks,
                   primary_gpt=primary, backup_gpt=backup,
-                  snapshots=[dict(generation=s[0], files=len(s[1])) if s else None
-                             for s in snapshots], selected=selected)
+                  snapshots=[dict(generation=s[0], files=len(s[1])) if s else None for s in snapshots])
     if previous:
         report["previous_catalog"] = True
-    return report, disk, files
+    return report, disk, valid
 
 
-def rescue(source, target=None, generation=None):
+def inspect_snapshots(stream, image, generation=None, *, allow_previous=False):
+    report, disk, valid = read_snapshots(stream, image, allow_previous=allow_previous)
+    selection, files = select_files(valid, generation, ())
+    return dict(report, **selection), disk, files
+
+
+def select_files(valid, generation, copies):
+    latest = max(valid)
+    if not copies:
+        selected = latest if generation is None else generation
+        if selected not in valid:
+            raise ValueError("requested generation unavailable")
+        return dict(selected=selected), valid[selected]
+    if generation not in valid or generation == latest:
+        raise ValueError("select an available older generation with --generation")
+    files = valid[latest].copy()
+    if len(files) + len(copies) > 32:
+        raise ValueError("not enough file slots in the latest snapshot")
+    for name, dest in copies:
+        key, alias = name.encode("ascii"), dest.encode("ascii")
+        if key not in valid[generation]:
+            raise ValueError(f"file absent from older generation: {name}")
+        if not valid_name(alias) or alias in files:
+            raise ValueError(f"invalid or occupied destination: {dest}")
+        files[alias] = valid[generation][key]
+    return dict(selected=latest, copied_from=generation, copies=copies, output_files=len(files)), files
+
+
+def rescue(source, target=None, generation=None, *, compare=False, copies=()):
+    if compare and (target is not None or generation is not None or copies):
+        raise ValueError("--compare is a separate read-only operation")
     with locked(source) as stream:
         image = parse(stream)
-        report, disk, files = inspect_snapshots(stream, image, generation, allow_previous=True)
+        report, disk, valid = read_snapshots(stream, image, allow_previous=True)
+        if compare:
+            if len(valid) != 2:
+                raise ValueError("comparison requires two distinct valid generations")
+            older, latest = sorted(valid)
+            a, b = valid[older], valid[latest]
+            return dict(report, older=older, latest=latest,
+                        older_only=sorted(k.decode() for k in a.keys() - b.keys()),
+                        latest_only=sorted(k.decode() for k in b.keys() - a.keys()),
+                        changed=sorted(k.decode() for k in a.keys() & b.keys() if a[k] != b[k]))
+        selection, files = select_files(valid, generation, copies)
+        report.update(selection)
         if target is not None:
             # Start a new history, including when the old counter is exhausted.
             disk.put(ESP+LENGTH, snapshot_v2(files.items())*2)
@@ -165,14 +204,18 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path, help="powered-off source VDI")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--restore", type=Path, help="unused output path (default: inspect only)")
+    actions.add_argument("--compare", action="store_true", help="list differences between saved generations")
     actions.add_argument("--verify-system", action="store_true",
                          help="compare GPT, boot partition and built-in programs to the local build")
     parser.add_argument("--generation", type=int, help="select a valid generation (default: newest)")
+    parser.add_argument("--copy-file", nargs=2, action="append", default=[], metavar=("NAME", "DEST"),
+                        help="copy an older file into the newest snapshot under an unused name")
     args = parser.parse_args()
     try:
-        if args.verify_system and args.generation is not None:
-            parser.error("--generation selects guest files and cannot be used with --verify-system")
-        result = verify_system(args.source) if args.verify_system else rescue(args.source, args.restore, args.generation)
+        if args.verify_system and (args.generation is not None or args.copy_file):
+            parser.error("file selection cannot be used with --verify-system")
+        result = verify_system(args.source) if args.verify_system else rescue(
+            args.source, args.restore, args.generation, compare=args.compare, copies=args.copy_file)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

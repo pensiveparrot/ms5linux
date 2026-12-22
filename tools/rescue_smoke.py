@@ -7,7 +7,7 @@ from uuid import uuid4
 from build import ESP, LENGTH, OUT, ROOT_SECTORS
 from install_smoke import digest, exercise as install
 from machine_smoke import preset, run_manager as manager
-from rescue import rescue
+from rescue import rescue, verify_system
 from smoke import boot, vbox, wait_poweroff
 from vdi import clone, write_sector
 
@@ -33,6 +33,9 @@ def exercise(conn, log, phase, tokens, vm):
     else:
         conn.sendall(b"cat profile\r")
         prompt(b"\r\n"+tokens[0]+b"\r\n")
+        if phase == "rescue-combined":
+            conn.sendall(b"cat earlier\r")
+            prompt(b"\r\n"+tokens[1]+b"\r\n")
         conn.sendall(b"calc 6 * 7\r")
         prompt(b"\r\n42\r\n")
     conn.sendall(b"halt\r")
@@ -220,6 +223,19 @@ def run(ram_mib=4096):
                 boot(target, "rescue-"+phase, [token], exercise, ram_mib=ram_mib)
             finally:
                 vbox("closemedium", "disk", target, check=False)
+        changes = rescue(source, compare=True)
+        if changes["changed"] != ["profile"] or changes["older"] != 1 or changes["latest"] != 2:
+            raise RuntimeError("incorrect snapshot comparison")
+        target = Path(directory)/"combined.vdi"
+        rescue(source, target, changes["older"], copies=[("profile", "earlier")])
+        verify_system(target)
+        try:
+            boot(target, "rescue-combined", [tokens[1], tokens[0]], exercise, ram_mib=ram_mib)
+        finally:
+            vbox("closemedium", "disk", target, check=False)
+        if digest(source) != before:
+            raise RuntimeError("selective recovery changed source")
+        print("PASS both file versions on the same recovered guest")
         (OUT/"rescue-media.log").write_text(f"Unchanged source VDI SHA256 {before}\n", encoding="ascii")
         print("PASS recovered both generations from backup GPT without changing source")
         check_recovery(source, Path(directory)/"latest.vdi", tokens, ram_mib)
