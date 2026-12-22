@@ -98,6 +98,8 @@ Keep [message quotas](MS5P.md#shared-custody-quotas) on the owner row. Read both
 
 After consent checks, capture peer message occupancy and fragment inventory in one transaction. Count retained messages across all destinations, excluding records that would expire at the peer's current tick. Use the same local reservation rule as admission. Keep full origin identifiers and matching retained keys inside the selector. A new ID needs both a remote slot and origin capacity. Existing transfers can continue even after quotas shrink. Release the peer snapshot before reserving a sender attempt and recheck admission at the receiver.
 
+Capture per-origin refill delays at the same peer tick as quota usage and partial fragments. Ignore fully refilled rows. If the origin table is full, an untracked sender waits until the earliest row refills completely. Tracked senders use their own remaining credit. Apply these checks to otherwise eligible missing fragments and new messages. Report the minimum delay only when no eligible transfer can proceed. Keep the receiver's admission transaction authoritative.
+
 Store one [relay payload ceiling](MS5P.md#relay-payload-limit) per simulated node. Read the next hop's ceiling with its partial inventory after checking consent. Use the largest payload across the sender's complete message when selecting a path. A relay repeats the check against the incoming fragment and the largest stored part in its own admission transaction. Preserve prior custody on policy changes and recheck the ceiling before forwarding. The ceiling is independent of the outgoing bandwidth bucket, which counts encoded bytes.
 
 ## MS5P delivery reporting

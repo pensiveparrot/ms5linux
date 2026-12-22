@@ -89,6 +89,7 @@ class Decision:
     status: str
     route: Route | None = None
     packet: Message | None = None
+    retry_after_ns: int | None = None
 
 
 @dataclass
@@ -98,6 +99,15 @@ class _Inventory:
     retained: set
     full_origins: set
     remote_slots: int
+    delays: dict[str, int]
+    new_origin_delay: int
+
+    def admission_delay(self, key):
+        # Receiving a missing fragment spends a token even for an existing
+        # partial message. A duplicate probe for a completed message does not.
+        if key in self.retained and key not in self.partials:
+            return 0
+        return self.delays.get(key[0], self.new_origin_delay)
 
     def quota_refusal(self, key):
         # Continuations and lost-notice probes use their original slot.
@@ -138,7 +148,7 @@ def _contact_snapshot(contact, destination, *, read_only=False):
             present = partials[key][2] if key in partials else 0
             partials[key] = count, priority, present | (1 << index)
         limit = contact._relay_limit() if contact.node != destination else None
-        return _Inventory(partials, limit, retained, full, slots)
+        return _Inventory(partials, limit, retained, full, slots, *contact._admission_delays(now))
 
 
 def _missing_due(db, row, present, now, available):
@@ -181,6 +191,7 @@ def _select(store, destination, eligible, policy, now, peer):
     """Choose a due frame in the current snapshot without reserving it."""
     db = store.db
     reason = "no_due_frame"
+    retry_after = None
     available = store._available(now)
     relay_limit = store._relay_limit()
     for row in store._scheduled(destination, 1024, now):
@@ -225,8 +236,15 @@ def _select(store, destination, eligible, policy, now, peer):
             elif len(route.path) > hops:
                 reason = "hop_limit"
             else:
-                return "ready", route, row
-    return reason, None, None
+                delay = peer.admission_delay((origin, row["mid"])) if peer is not None else 0
+                if not delay:
+                    return "ready", route, row, None
+                if retry_after is None or delay < retry_after:
+                    retry_after = delay
+                break  # All eligible paths here use the same explicit contact.
+    if retry_after is not None:
+        return "peer_rate_limited", None, None, retry_after
+    return reason, None, None, None
 
 
 def _route_report(store, destination, routes, policy, now):
@@ -267,8 +285,10 @@ def preview(store: Store, destination, routes: tuple[Route, ...], policy=Policy(
             return report
         if not eligible:
             return report
-        status, route, row = _select(store, destination, eligible, policy, now, peer)
+        status, route, row, delay = _select(store, destination, eligible, policy, now, peer)
         report["status"] = status
+        if delay is not None:
+            report["retry_after_ns"] = delay
         if route is not None:
             frame = decode(row["data"], route.limit)
             projected = dict(path=list(route.path), medium=route.medium,
@@ -311,9 +331,9 @@ def dispatch(store: Store, destination, routes: tuple[Route, ...], policy=Policy
         if not eligible:
             return Decision(reason)
 
-        status, route, row = _select(store, destination, eligible, policy, now, peer)
+        status, route, row, delay = _select(store, destination, eligible, policy, now, peer)
         if route is None:
-            return Decision(status)
+            return Decision(status, retry_after_ns=delay)
         packet = store._reserve(row, decode(row["data"], route.limit), now)
         if route.cost:
             db.execute("UPDATE owner SET spent=spent+?", (route.cost,))

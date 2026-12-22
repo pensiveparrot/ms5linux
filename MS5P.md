@@ -241,6 +241,10 @@ With an explicit contact, preview and dispatch also check the peer's [shared cus
 
 A matching partial message already occupies a slot. A completed message can still return a lost notice when the peer is full. Preview treats expired slots as reclaimable without modifying the peer. The snapshot reserves no storage. A competing admission or policy change can still cause refusal after dispatch. Without an explicit contact, routing has no peer quota information.
 
+With `contact=`, preview and dispatch also check [per-origin admission rates](#per-origin-admission-rates) before reserving a transfer. A missing fragment needs a token even when the peer already has part of the message. A probe for a completed message can recover a lost notice without another token. The selector tries other eligible origins first.
+
+If rate limits block all otherwise eligible work, both operations return `peer_rate_limited`. Read `report["retry_after_ns"]` from preview or `decision.retry_after_ns` from dispatch for the shortest estimated wait in nanoseconds. This delay includes waiting for an origin table slot when necessary. No retry, bandwidth or route credit is spent. The receiver checks admission again when the fragment arrives. Other transfers can consume credit in the meantime.
+
 On `ready`, `projected.index` is the zero-based fragment selected for the next attempt. `peer_partial_parts` counts indices in the peer's matching, unexpired partial set and `total_parts` gives the message's fragment count. For example, if B holds fragments 0 and 2 of 3, the projection selects 1 when it is due. Zero partial parts can also mean the peer has already completed the message. Dispatch may retry a fragment to recover a lost receipt.
 
 The preview reads each store separately and rechecks the sender after the peer snapshot. Neither database changes. The result reserves no funds and gives no delivery guarantee. A later dispatch checks both stores again.

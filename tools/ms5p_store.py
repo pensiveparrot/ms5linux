@@ -19,6 +19,11 @@ REPLAY_LIMIT = 4096
 MAX_ROUTE_COST = 2**63 - 1
 
 
+def fragment_delay(full_at, now):
+    # The next admission adds one interval of debt to the origin's bucket.
+    return max(0, full_at - now - (BURST - 1) * FRAGMENT_INTERVAL)
+
+
 class RateLimited(ValueError):
     def __init__(self, retry_after_ns):
         self.retry_after_ns = retry_after_ns
@@ -400,6 +405,19 @@ class Store:
             db.execute("UPDATE messages SET state=? WHERE origin=? AND mid=?", (state, *key))
             return self._notice(self._find(*key))
 
+    def _admission_delays(self, now):
+        """Read remaining waits for active origins and for an untracked origin."""
+        active = self.db.execute("SELECT origin,full_at FROM admission WHERE full_at>?", (now,))
+        delays = {}
+        earliest = None
+        for origin, full_at in active:
+            delays[origin] = fragment_delay(full_at, now)
+            if earliest is None or full_at < earliest:
+                earliest = full_at
+        # A tracked origin can still use its own credit when the table is full.
+        new_origin = earliest - now if len(delays) >= MAX_ORIGINS else 0
+        return delays, new_origin
+
     def _charge_fragment(self, origin, now):
         # One interval of debt per new fragment. Forgetting a message cannot refund it.
         db = self.db
@@ -407,11 +425,11 @@ class Store:
         row = db.execute("SELECT full_at FROM admission WHERE origin=?", (origin,)).fetchone()
         if row is None and db.execute("SELECT count(*) FROM admission").fetchone()[0] >= MAX_ORIGINS:
             raise RateLimited(db.execute("SELECT min(full_at) FROM admission").fetchone()[0] - now)
-        full_at = (row[0] if row else now) + FRAGMENT_INTERVAL
-        delay = full_at - now - BURST * FRAGMENT_INTERVAL
+        full_at = row[0] if row else now
+        delay = fragment_delay(full_at, now)
         if delay > 0:
             raise RateLimited(delay)
-        db.execute("INSERT OR REPLACE INTO admission VALUES (?,?)", (origin, full_at))
+        db.execute("INSERT OR REPLACE INTO admission VALUES (?,?)", (origin, full_at + FRAGMENT_INTERVAL))
 
     def _admit(self, origin):
         self.db.execute("DELETE FROM messages WHERE state='expired'")

@@ -7,10 +7,11 @@ import json
 import sqlite3
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from ms5p import Frame
 from ms5p_routes import MAX_ROUTES, Policy, Route, dispatch, preview
-from ms5p_store import Message, SECOND, Store
+from ms5p_store import FRAGMENT_INTERVAL, Message, SECOND, Store
 
 MID = bytes(range(16))
 DATA = Message("A", "D", Frame(4, MID, 3, 1, 0, 1, 60, b"\xba\x0d\xf0\x0d"))
@@ -324,6 +325,77 @@ class Contacts(unittest.TestCase):
         for part in parts:
             self.a.accept(part)
         return parts
+
+    @patch("ms5p_store.BURST", 1)
+    def test_peer_rate_limit_resume_is_read_only_until_exact_refill(self):
+        parts = self.fragments(2)
+        d = self.node("D")
+        d.accept(parts[0])
+        d.close()
+        d = self.node("D")
+        paid = replace(DIRECT, cost=3)
+        policy = Policy(max_cost=3)
+        self.a.set_bandwidth(100)
+        before = self.a.bandwidth()
+        self.now = FRAGMENT_INTERVAL - 1
+        d.db.execute("PRAGMA query_only=ON")
+        report = preview(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(report["status"], "peer_rate_limited")
+        self.assertEqual(report["retry_after_ns"], 1)
+        self.assertIsNone(report["projected"])
+        d.db.execute("PRAGMA query_only=OFF")
+        denied = dispatch(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual((denied.status, denied.retry_after_ns), ("peer_rate_limited", 1))
+        self.assertEqual(self.a.route_budget()["spent"], 0)
+        self.assertEqual(self.a.bandwidth(), before)
+        self.assertEqual(self.a.db.execute("SELECT sum(attempts) FROM frames").fetchone()[0], 0)
+        self.now += 1
+        report = preview(self.a, "D", (paid,), policy, contact=d)
+        self.assertNotIn("retry_after_ns", report)
+        self.assertEqual(report["projected"]["index"], 1)
+        decision = dispatch(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(d.accept(decision.packet).kind, "receipt")
+        self.assertEqual(self.a.route_budget()["spent"], 3)
+        # Fragment zero is still due. The recipient needs no token to repeat its notice.
+        retry = dispatch(self.a, "D", (paid,), policy, contact=d)
+        self.assertEqual(retry.packet.frame.index, 0)
+        self.assertEqual(d.accept(retry.packet).kind, "receipt")
+        self.assertEqual(len(d.inbox()), 1)
+
+    @patch("ms5p_store.BURST", 1)
+    def test_peer_rate_limit_selects_earliest_origin_and_skips_blocked_work(self):
+        b = self.node("B", relay=True)
+        sender = self.node("A", relay=True)
+        other = replace(DATA, origin="E", frame=replace(DATA.frame, priority=2))
+        sender.accept(other)
+        b.accept(replace(other, destination="F", frame=replace(other.frame, message_id=MID[::-1])))
+        self.now = 17
+        self.assertEqual(preview(sender, "D", (VIA,), RELAYS, contact=b)["status"], "ready")
+        b.accept(replace(DATA, destination="F", frame=replace(DATA.frame, message_id=MID[::-1])))
+        report = preview(sender, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(report["retry_after_ns"], FRAGMENT_INTERVAL - 17)
+        denied = dispatch(sender, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(denied.retry_after_ns, report["retry_after_ns"])
+        self.now = FRAGMENT_INTERVAL
+        decision = dispatch(sender, "D", (VIA,), RELAYS, contact=b)
+        self.assertEqual(decision.packet.origin, "E")
+        self.assertEqual(b.accept(decision.packet).kind, "custody")
+
+    @patch("ms5p_store.MAX_ORIGINS", 1)
+    def test_peer_rate_limit_origin_table_exempts_existing_bucket(self):
+        d = self.node("D")
+        sender = self.node("A", relay=True)
+        d.accept(replace(DATA, origin="E", frame=replace(DATA.frame, message_id=MID[::-1])))
+        denied = dispatch(sender, "D", (DIRECT,), contact=d)
+        self.assertEqual((denied.status, denied.retry_after_ns), ("peer_rate_limited", FRAGMENT_INTERVAL))
+        sender.accept(replace(DATA, origin="E"))
+        packet = dispatch(sender, "D", (DIRECT,), contact=d).packet
+        self.assertEqual(packet.origin, "E")
+        self.assertEqual(d.accept(packet).kind, "receipt")
+        self.now = 2 * FRAGMENT_INTERVAL
+        packet = dispatch(sender, "D", (DIRECT,), contact=d).packet
+        self.assertEqual(packet.origin, "A")
+        self.assertEqual(d.accept(packet).kind, "receipt")
 
     def test_peer_quota_refusal_preserves_retry_bandwidth_and_budget(self):
         d = self.node("D", capacity=1, per_origin=1)
