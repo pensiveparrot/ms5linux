@@ -77,7 +77,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 - [ ] Build guest firmware, virtual devices, restricted workers, console and lifecycle controls. Boot the M2 ISO and install to a fresh dynamic disk.
 - [x] Track new host-manager disks independently of profiles. Reattach a detached disk by UUID, boot an unregistered recovery clone in a new profile and test confirmed Windows removal with unchanged source and ISO.
-- [ ] Qualify reference checks across external managers, interrupted removal and guest-side disk deletion.
+- [x] Reconcile interrupted host disk publication and confirmed removal under the registry lock. Test forced process exit on fixed and dynamic VDIs, replacement files, abandoned confirmations and registry write errors.
+- [ ] Qualify reference checks across external managers, physical power loss, abandoned staging files and guest-side disk deletion.
 - [ ] Pass the host execution, recovery and removal suites in [TESTING.md](TESTING.md). Repeat with fixed storage.
 - [ ] Implement and qualify Linux, Windows and macOS application paths separately. Record per-version gaps and overhead.
 

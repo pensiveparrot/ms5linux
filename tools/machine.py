@@ -112,35 +112,43 @@ def registry(root):
                     raise ValueError("expected read-only ISO")
         except (TypeError, KeyError, AttributeError) as error:
             raise ValueError("invalid machine registry") from error
+        if managed.reconcile(doc):
+            save(root, doc)
         yield doc
 
 
-def save(root, doc, new_disk=None, builder=None):
+def save(root, doc):
     with TemporaryDirectory(dir=root) as folder:
-        if new_disk is not None:
-            image_path = Path(folder)/"new.vdi"
-            target = Path(new_disk["path"])
-            if builder is None:
-                image = vdi.create(image_path, new_disk["capacity_bytes"] // vdi.BLOCK,
-                                   fixed=new_disk["format"] == "fixed")
-            else:
-                image = builder(image_path, new_disk)
-            new_disk["uuid"] = str(image.disk_id)
-            doc["managed_disks"][new_disk["uuid"]] = dict(
-                new_disk, file_id=managed.identity(image_path.stat()))
         stage = Path(folder)/"machines.json"
         with stage.open("x", encoding="utf8") as stream:
             json.dump(doc, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        if new_disk is not None:
+        os.replace(stage, root/"machines.json")
+
+
+def publish_disk(root, doc, disk, builder):
+    """Publish only after recording the staged identity, before registering the VM."""
+    target = Path(disk["path"])
+    with TemporaryDirectory(dir=root) as folder:
+        image_path = Path(folder)/"new.vdi"
+        if builder is None:
+            image = vdi.create(image_path, disk["capacity_bytes"] // vdi.BLOCK,
+                               fixed=disk["format"] == "fixed")
+        else:
+            image = builder(image_path, disk)
+        key = str(image.disk_id)
+        if key in doc["managed_disks"] or any(managed.references(doc, dict(path=str(target), uuid=key))):
+            raise ValueError("new disk conflicts with existing media")
+        disk["uuid"] = key
+        doc["managed_disks"][key] = dict(disk, file_id=managed.identity(image_path.stat()))
+        save(root, dict(doc, pending_disk=dict(action="create", uuid=key)))
+        # Windows rename refuses an existing destination. On POSIX link
+        # exclusively so a concurrent creator can never be overwritten.
+        if os.name == "nt":
+            os.rename(image_path, target)
+        else:
             os.link(image_path, target)
-        try:
-            os.replace(stage, root/"machines.json")
-        except OSError:
-            if new_disk is not None and target.exists() and target.samefile(image_path):
-                target.unlink()
-            raise
 
 
 def disk_info(stack, path, expected=None, *, inventory=None):
@@ -232,13 +240,7 @@ def run(args):
         if action == "disks":
             return managed.inventory(doc)
         if action == "delete-disk":
-            result = managed.remove(doc, args.uuid, args.confirm)
-            if result["deleted"]:
-                try:
-                    save(root, doc)
-                except OSError as error:
-                    raise OSError("disk deleted but inventory update failed") from error
-            return result
+            return managed.remove(doc, args.uuid, args.confirm, lambda state: save(root, state))
         creating = action == "create"
         if creating:
             name = args.name.strip()
@@ -315,8 +317,15 @@ def run(args):
             if source_report is not None:
                 review["clone_source"] = source_report
             return review
+        if new_disk:
+            publish_disk(root, doc, item["disk"], builder)
         machines[item["id"]] = item
-        save(root, doc, item["disk"] if new_disk else None, builder)
+        try:
+            save(root, doc)
+        except OSError as error:
+            if new_disk:
+                raise OSError("disk published without a profile, reopen disks to recover it") from error
+            raise
         return item
 
 

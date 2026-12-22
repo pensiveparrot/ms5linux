@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import vdi
 
@@ -47,6 +47,33 @@ def references(doc, record):
             if media and (media.get("uuid") == record["uuid"]
                           or Path(media["path"]) == Path(record["path"])):
                 yield item["name"]
+
+
+def reconcile(doc):
+    """Resolve a recorded interruption under the registry lock, without touching disk data."""
+    if "pending_disk" not in doc:
+        return False
+    pending = doc["pending_disk"]
+    if (not isinstance(pending, dict) or set(pending) != {"action", "uuid"}
+            or pending["action"] not in ("create", "remove") or not isinstance(pending["uuid"], str)):
+        raise ValueError("invalid pending disk operation")
+    key = pending["uuid"]
+    record = lookup(doc, key)
+    if any(references(doc, record)):
+        raise ValueError("pending disk is referenced, inspect registry")
+    try:
+        current = Path(record["path"]).lstat()
+    except FileNotFoundError:
+        # Publication never happened, or confirmed removal already finished.
+        del doc["managed_disks"][key]
+    else:
+        # Do not claim a different file that raced a no-overwrite publication.
+        # For removal preserve the original record so a replacement remains
+        # visible as unavailable. Never replay a delete on restart.
+        if pending["action"] == "create" and identity(current) != record["file_id"]:
+            del doc["managed_disks"][key]
+    del doc["pending_disk"]
+    return True
 
 
 def inventory(doc):
@@ -114,7 +141,7 @@ def exclusive_delete_handle(path):
         yield stream, dispose
 
 
-def remove(doc, key, confirmation):
+def remove(doc, key, confirmation, persist):
     record = lookup(doc, key)
     if any(references(doc, record)):
         raise ValueError("disk still referenced by a machine")
@@ -128,12 +155,21 @@ def remove(doc, key, confirmation):
         stream.seek(0)
         review = dict(path=str(path), **info)
         digest = file_digest(stream, "sha256").hexdigest()
-        binding = json.dumps([review, record["file_id"], stats.st_mtime_ns, digest], sort_keys=True)
+        binding = json.dumps([review, record["file_id"], stats.st_mtime_ns, digest,
+                              record.get("confirmation_epoch")], sort_keys=True)
         token = sha256(binding.encode()).hexdigest()
         if confirmation is None:
             return dict(deleted=False, disk=review, confirmation=token)
         if confirmation != token:
             raise ValueError("confirmation mismatch or disk changed, review again")
+        # Consume this preview before disposition. A surviving file requires
+        # fresh confirmation, even when the process dies before close.
+        record["confirmation_epoch"] = uuid4().hex
+        persist(dict(doc, pending_disk=dict(action="remove", uuid=key)))
         dispose()
     del doc["managed_disks"][key]
+    try:
+        persist(doc)
+    except OSError as error:
+        raise OSError("disk deleted, reopen the registry to reconcile its inventory") from error
     return dict(deleted=True, disk=review)

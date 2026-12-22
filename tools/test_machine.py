@@ -31,6 +31,152 @@ class Profiles(unittest.TestCase):
     def call(self, *args):
         return machine.run(self.cli.parse_args(["--root", str(self.root), *map(str, args)]))
 
+    def interrupt(self, point, *args):
+        # Terminate a real process without unwinding temporary directories,
+        # locks or the Windows delete handle. No test switches in the CLI.
+        script = """
+import os, sys, machine, managed
+from contextlib import contextmanager
+point = sys.argv[1]
+save = machine.save
+def interrupted_save(root, doc):
+    pending = "pending_disk" in doc
+    if not pending and point == "before-final":
+        os._exit(42)
+    save(root, doc)
+    if point == ("intent" if pending else "committed"):
+        os._exit(42)
+machine.save = interrupted_save
+original = managed.exclusive_delete_handle
+@contextmanager
+def interrupted_close(path):
+    with original(path) as (stream, dispose):
+        def remove():
+            dispose()
+            os._exit(42)
+        yield stream, remove
+if point == "marked":
+    managed.exclusive_delete_handle = interrupted_close
+machine.run(machine.parser().parse_args(sys.argv[2:]))
+"""
+        result = subprocess.run([sys.executable, "-c", script, point, "--root", self.root, *args],
+                                cwd=Path(__file__).parent, timeout=30)
+        self.assertEqual(result.returncode, 42)
+
+    def test_interrupt_creation(self):
+        for kind in ("--size-mib", "--fixed-mib"):
+            for point in ("intent", "before-final", "committed"):
+                with self.subTest(kind=kind, point=point):
+                    self.root = self.base/(kind+point)
+                    self.interrupt(point, "create", "Guest", kind, "2", "--cpus", "1", "--ram-mib", "512")
+                    disks = self.call("disks")
+                    self.assertEqual(disks, self.call("disks"))
+                    self.assertEqual(len(self.call("list")), int(point == "committed"))
+                    if point == "intent":
+                        self.assertEqual(disks, [])
+                        continue
+                    self.assertEqual(len(disks), 1)
+                    self.assertEqual(disks[0]["status"], "available")
+                    self.assertEqual(disks[0]["attached_to"], ["Guest"] if point == "committed" else [])
+                    if point == "before-final":
+                        self.call("create", "Recovered", "--disk-id", disks[0]["uuid"])
+                        self.assertEqual(self.call("check", "Recovered")["machine"]["disk"]["uuid"],
+                                         disks[0]["uuid"])
+
+    def test_publication_collision_does_not_claim_another_disk(self):
+        self.interrupt("intent", "create", "New", "--size-mib", "1", "--cpus", "1", "--ram-mib", "512")
+        registry = self.root/"machines.json"
+        state = json.loads(registry.read_text())
+        key = state["pending_disk"]["uuid"]
+        path = Path(state["managed_disks"][key]["path"])
+        path.write_bytes(self.disk.read_bytes())
+        self.assertEqual(self.call("disks"), [])
+        self.assertEqual(path.read_bytes(), self.disk.read_bytes())
+        self.assertNotIn("pending_disk", json.loads(registry.read_text()))
+
+    def test_recovery_refuses_bad_intent_and_live_references(self):
+        disk = self.call("create", "Guest", "--size-mib", 1)["disk"]
+        path = Path(disk["path"])
+        before = path.read_bytes()
+        registry = self.root/"machines.json"
+        state = json.loads(registry.read_text())
+        for pending in (None, {}, {"action": "unknown", "uuid": disk["uuid"]},
+                        {"action": "remove", "uuid": disk["uuid"]}):
+            state["pending_disk"] = pending
+            registry.write_text(json.dumps(state))
+            with self.assertRaises(ValueError):
+                self.call("list")
+            self.assertEqual(json.loads(registry.read_text()), state)
+            self.assertEqual(path.read_bytes(), before)
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle disposal")
+    def test_recovery_keeps_replacement_after_disposition(self):
+        disk = self.call("create", "Guest", "--size-mib", 1)["disk"]
+        self.call("unregister", "Guest")
+        action = ("delete-disk", disk["uuid"])
+        token = self.call(*action)["confirmation"]
+        self.interrupt("before-final", *action, "--confirm", token)
+        path = Path(disk["path"])
+        self.assertFalse(path.exists())
+        path.write_bytes(self.disk.read_bytes())
+        self.assertEqual(self.call("disks")[0]["status"], "unavailable")
+        with self.assertRaises(ValueError):
+            self.call(*action, "--confirm", token)
+        self.assertEqual(path.read_bytes(), self.disk.read_bytes())
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle disposal")
+    def test_interrupt_removal(self):
+        iso = self.iso.read_bytes()
+        for kind in ("--size-mib", "--fixed-mib"):
+            for point in ("intent", "marked", "before-final", "committed"):
+                with self.subTest(kind=kind, point=point):
+                    self.root = self.base/(kind+point)
+                    kept = self.call("create", "Keep", "--size-mib", 1)
+                    control = Path(kept["disk"]["path"])
+                    original = control.read_bytes()
+                    disk = self.call("create", "Guest", kind, 2, "--iso", self.iso)["disk"]
+                    self.call("unregister", "Guest")
+                    path = Path(disk["path"])
+                    before = path.read_bytes()
+                    action = ("delete-disk", disk["uuid"])
+                    confirm = (*action, "--confirm", self.call(*action)["confirmation"])
+                    self.interrupt(point, *confirm)
+                    disks = self.call("disks")
+                    self.assertEqual(disks, self.call("disks"))
+                    self.assertEqual(self.call("list"), [kept])
+                    self.assertEqual(control.read_bytes(), original)
+                    self.assertEqual(self.iso.read_bytes(), iso)
+                    if point == "intent":
+                        self.assertEqual(len(disks), 2)
+                        with self.assertRaisesRegex(ValueError, "confirmation"):
+                            self.call(*confirm)
+                        self.assertEqual(path.read_bytes(), before)
+                    else:
+                        self.assertFalse(path.exists())
+                        self.assertEqual([d["uuid"] for d in disks], [kept["disk"]["uuid"]])
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle disposal")
+    def test_registry_write_failure_before_and_after_removal(self):
+        disk = self.call("create", "Guest", "--size-mib", 1)["disk"]
+        self.call("unregister", "Guest")
+        path = Path(disk["path"])
+        action = ("delete-disk", disk["uuid"])
+        confirm = (*action, "--confirm", self.call(*action)["confirmation"])
+        with patch("machine.os.replace", side_effect=OSError("intent failure")), self.assertRaises(OSError):
+            self.call(*confirm)
+        self.assertTrue(path.exists())
+        replace = os.replace
+
+        def fail_final(stage, target):
+            if not path.exists():
+                raise OSError("final failure")
+            replace(stage, target)
+
+        with patch("machine.os.replace", side_effect=fail_final), self.assertRaisesRegex(OSError, "reopen"):
+            self.call(*confirm)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.call("disks"), [])
+
     def test_m2_and_reopen(self):
         created = self.call("create", "Installer", "--iso", self.iso)
         self.assertEqual((created["cpus"], created["ram_mib"]), (2, 4096))
