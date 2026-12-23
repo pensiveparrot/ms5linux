@@ -153,6 +153,20 @@ def guide(t):
     t.picture("storage", (240, 75, 760, 555))
 
 
+def backgrounds(t):
+    """The rest of step 8."""
+    t.key("super+d")
+    t.forget_toast()
+    t.picture("hotaru")
+    for name in ("akari", "tsubaki"):
+        t.click((620, 560), buttons=2)
+        t.click("Next background")
+        t.forget_toast()
+        t.pointer(620, 560)
+        t.picture(name)
+    t.key("super+d")
+
+
 def more(t):
     """Windows that the short guide only mentions."""
     t.shell("write /lab MS5VM001 4 8192 dynamic 65536", b"~ ms5> ")
@@ -209,6 +223,7 @@ def run(guest=GUEST, pictures=None):
         tour.pictures = pictures
         try:
             guide(tour)
+            backgrounds(tour)
             more(tour)
             crash(tour)
         finally:

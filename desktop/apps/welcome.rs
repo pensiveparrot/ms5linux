@@ -3,6 +3,7 @@ use crate::{
     gfx::{rect, rgb, Rect},
     icons::Icon,
     path::Path,
+    portrait::{hotaru, Pen},
     shared::{App, Request, Shared},
     typeface::Align,
     ui::{Kind, Ui},
@@ -17,12 +18,18 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
         if look.contrast {
             ui.g.fill(head, c.base);
         } else {
-            ui.g.gradient(head, rgb(0x5a0f1c), rgb(0x1a0a10));
+            ui.g.gradient(head, rgb(0x5c0b1b), rgb(0x14070b));
+            // Hotaru looks in from the right.
+            let saved = ui.g.clip;
+            ui.g.clip = saved.and(head);
+            let scale = look.u(42) as f32 / 100.0;
+            hotaru(&mut Pen::new(ui.g, (head.right() - look.u(76)) as f32, (head.y + look.u(82)) as f32, scale));
+            ui.g.clip = saved;
         }
         ui.g.fill(rect(head.x, head.bottom() - 1, head.w, 1), c.accent);
         crate::icons::emblem(ui.g, (head.x as f32 + look.u(74) as f32, head.y as f32 + head.h as f32 / 2.0), look.u(52) as f32);
     }
-    let room = rect(head.x + look.u(146), head.y + look.u(24), head.w - look.u(160), head.h - look.u(30));
+    let room = rect(head.x + look.u(146), head.y + look.u(24), head.w - look.u(if look.contrast { 160 } else { 292 }), head.h - look.u(30));
     ui.styled(&look.big, rect(room.x, room.y, room.w, look.u(44)), "Welcome", c.text, Align::Left);
     let text = if shared.info.live != 0 {
         "You are running ms5linux live. Nothing touches a disk, and files disappear at shutdown."

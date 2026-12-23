@@ -113,6 +113,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Run a graphical desktop as one ring-3 task with a private back buffer, guarded stack and separate code and data permissions. Return to the text console after a fault, free every page and reopen on request. Exercise with `probe-desktop` in `tools/desktop_smoke.py`.
 - [x] Compose damaged rectangles with glass title bars, shadows, taskbar, launch menu with search, live previews, Alt+Tab, edge snapping, resizing and show desktop. Test pointer and keyboard paths in `tools/test_desktop.py`.
 - [x] Draw an original dragon emblem, four procedural wallpapers, application icons and an antialiased font at 100, 125, 150 and 200 percent. Check color contrast and reach every Settings control with Tab.
+- [x] Draw three original anime characters as backgrounds, let them take turns every hour and show real previews in Settings. Use one black and crimson palette for windows, icons and the text console.
 - [x] Edit notes with selection, clipboard, undo and unsaved-change prompts. Browse, search, copy, rename, delete and restore files. Cover full volumes, name conflicts and 240-byte limits.
 - [x] Browse folders with multiple selection, drag and drop, clipboard, context menus, search in names and contents, trash, undo and a choice for every name clash.
 - [x] Edit text files of up to 4 MB with find and replace. Keep line endings and byte order marks, refuse binary files and detect changes by other programs before saving.
@@ -128,7 +129,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Write the manual in [README.md](README.md) with pictures from VirtualBox. Follow the packaged guide word for word with `tools/tour.py`, which also takes those pictures.
 - [ ] Complete OS-03. Add offline login and lock, screen reader output, magnifier, reduced motion, sticky keys and sound. Try the workflows with people who use assistive technology.
 - [ ] Run each application in its own task, so a crash closes only one window.
-- [ ] Add licensed wallpapers with recorded sources, user imports, several windows per application, drag and drop between applications and more scripts.
+- [ ] Add user pictures as backgrounds, several windows per application, drag and drop between applications and more scripts.
 - [x] Share a host-side fixed and dynamic VDI codec across builds and offline editing. Test zero reads, corrupt maps, alias locking, independent clones, publication failures and VirtualBox boots.
 - [x] Journal offline 512-byte writes, allocate dynamic blocks and recover interrupted host editor writes on fixed and dynamic VDIs. Verify replay, alias exclusion and VirtualBox marker persistence.
 - [x] Create and clone managed VDIs without a VM. Preview host allocation, convert between fixed and dynamic storage, omit allocated zero blocks and verify independent cold boots after attaching by UUID.

@@ -2,7 +2,7 @@
 
 ![The ms5linux desktop with its welcome window](docs/images/desktop.png)
 
-ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts, icons and wallpapers all come from this repository. The running system contains no external library.
+ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts, icons and the characters on the desktop all come from this repository. The running system contains no external library.
 
 The goal is a daily driver with a black and red desktop, its own productivity tools, support for Linux, Windows and macOS programs, and messages between nearby computers when the Internet is down. Today it is an experimental system for virtual machines. This page is the manual for what works now. [The specification](SPEC.md) describes where it is going.
 
@@ -12,7 +12,7 @@ The goal is a daily driver with a black and red desktop, its own productivity to
 
 - [What works today](#what-works-today)
 - [Start in five minutes](#start-in-five-minutes)
-- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
+- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [backgrounds](#backgrounds), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
 - [Shell manual](#shell-manual): [first steps](#first-steps), [folders](#folders-and-files), [text](#text-and-pipelines), [trash and checks](#trash-find-and-checks), [programs](#programs), [settings files](#settings-files), [text console](#text-console)
 - [Keyboard reference](#keyboard-reference)
 - [Disks, backups and recovery](#disks-backups-and-recovery)
@@ -74,6 +74,26 @@ Keep the folder together. Windows may keep the Windows key and Alt+Tab for itsel
 ![Two windows side by side](docs/images/snapped.png)
 
 ![Switching windows with live previews](docs/images/switcher.png)
+
+### Backgrounds
+
+Three characters live on the desktop. **Hotaru** is the dragon's friend and greets you at the first start.
+
+![Hotaru and the dragon](docs/images/hotaru.png)
+
+**Akari** waits by the shrine gate under the lanterns.
+
+![Akari with lanterns and a shrine gate](docs/images/akari.png)
+
+**Tsubaki** stands in the bamboo with a red umbrella.
+
+![Tsubaki with a red umbrella](docs/images/tsubaki.png)
+
+- Right-click the empty desktop and choose **Next background** to try them one after another.
+- Open **Settings** to choose one from small previews and keep it. **Every hour** lets the three take turns.
+- Dragon moon, Cloud sea, Embers and Plain black are quieter.
+
+These are original drawings. The system paints them from curves at the size of your screen, so they are sharp everywhere and need no image files.
 
 ### Files
 
@@ -154,7 +174,7 @@ Create, edit and delete plans for virtual machines: name, processors, memory, an
 
 ![Appearance settings](docs/images/settings.png)
 
-- **Appearance** has the wallpapers, an interface size from 100 to 200 percent, high contrast, desktop icons and seconds in the clock.
+- **Appearance** has an interface size from 100 to 200 percent, the [backgrounds](#backgrounds) with previews, high contrast, desktop icons and seconds in the clock.
 - **Pointer** has speed and swapped buttons. **Keyboard** has US, UK, Dvorak, Greek and Korean layouts.
 - **Storage** shows the space under `/home`. **Check every file** compares all contents with their checksums.
 - On an installed disk, **Start with the desktop** opens the desktop at every boot.

@@ -4,16 +4,16 @@ Every item is open. This plan describes proposed work and the evidence needed to
 
 ## R01 · Upstream Nix and original code
 
-**Decision pending before the guest package manager is finalized.** The project asks for both upstream Nix and a guest built entirely from first-party code. Rebuilding upstream source locally or linking it statically still includes outside code.
+**Decided on 23 December 2026: no external libraries, except for package management.** The guest may ship upstream Nix. Everything else stays first-party. No package manager exists in the guest yet, so today's images contain no outside code at all.
 
-Keep the initial build useful under either decision. Pin upstream Nix on the build host, use it to construct the image and export a manifest of every installed path. Keep the desktop software center independent of the backend. Test installation, removal and rollback through the same user workflows.
-
-- **Strict guest, proposed default.** Write the evaluator, store, daemon and client independently. Label the guest package manager Nix-compatible and list its supported operations. This preserves the original-code boundary but leaves the requirement to ship upstream Nix unmet.
-- **Upstream guest, requires approval.** Port a pinned Nix release. List every transitive runtime dependency, version, source and reason for inclusion. Keep this image separately labeled. This satisfies the upstream requirement only when the actual guest program works and requires an exception to the source rule.
+- Port a pinned Nix release. List every transitive runtime dependency, version, source and reason for inclusion.
+- Confine that code to the package manager. It runs as an ordinary user program. No other component links, loads or calls it.
+- Keep the base image complete without it. The strict build, its tests and recovery must pass with the package manager absent.
+- Keep the desktop software center independent of the backend, so an independent implementation can replace it. Test installation, removal and rollback through the same user workflows.
 
 **M0 evidence.** Inventory host tools separately from guest files. Trace generated code, archive members, compiler helpers, dynamic imports and boot components to source. Demonstrate that an intentionally added unapproved library blocks the strict build, including when statically linked.
 
-**M2 evidence.** Save the decision and its exception, if any. Compare a pinned reference and guest using identical fixtures for lazy evaluation, missing inputs, derivations, store paths, archive round trips, offline imports, interrupted profile switches and garbage collection. Record unsupported expressions. Compare platform-dependent results against explicitly documented expectations. Never count a skipped operation as compatible.
+**M2 evidence.** Compare a pinned reference and guest using identical fixtures for lazy evaluation, missing inputs, derivations, store paths, archive round trips, offline imports, interrupted profile switches and garbage collection. Record unsupported expressions. Compare platform-dependent results against explicitly documented expectations. Never count a skipped operation as compatible.
 
 ## R02 · Qualify the experimental boot image
 
@@ -41,7 +41,7 @@ Qualify one specific combination at a time. Track CPU, device IDs, firmware, dri
 - **Hardware.** Start with virtual devices, then one documented physical desktop and laptop. Exercise cold boot, external displays, audio switching, network recovery, sleep and battery operation. Show missing drivers before installation. Offer a live trial when the hardware is unknown.
 - **Foreign programs.** Start with a small independently written fixture for each executable format. Progress to a real application and a saved document. Record whether failure occurred in loading, syscall handling, runtime libraries, graphics, translation or a required external service. Reproduce that operation in a focused regression test. Keep vendor-dependent features blocked until available through authorized interfaces.
 - **Built-in applications.** Begin with a shared text and file workflow. Create a multilingual document in the editor, find it in Explorer, move it to a NAS, reopen it in the office suite and print it. Extend the same test with a disconnected share and conflicting edits. Preserve both revisions. Repeat for each [application workflow](SPEC.md#preinstalled-application-acceptance-workflows).
-- **Artwork.** Use an original local dragon background during development. Ship the requested anime wallpaper collection only after every asset has a recorded source, author, redistribution terms, attribution and digest. Test the default desktop offline.
+- **Artwork.** The dragon and the three anime characters are original first-party drawings, so nothing outside needs a license. Outside artwork added later must have a recorded source, author, redistribution terms, attribution and digest.
 
 **M3 through M6 evidence.** Publish per-workflow results, comparison files, timing data and known gaps. A software rendering fallback can qualify for basic display while accelerated graphics remains open. An alternative native app can help a user finish a task but cannot establish foreign binary compatibility.
 

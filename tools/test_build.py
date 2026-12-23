@@ -193,9 +193,11 @@ class Shutdown(unittest.TestCase):
         ]) as query:
             wait_poweroff("guest")
             self.assertEqual(query.call_count, 3)
-        with patch("smoke.vbox", side_effect=[result([], 1, stderr="The object is not ready")]):
-            with self.assertRaises(subprocess.CalledProcessError):
-                wait_poweroff("guest")
+        # A query that keeps failing is reported with its reason.
+        with patch("smoke.vbox", return_value=result([], 1, stderr="The object is not ready")):
+            with patch("smoke.time.monotonic", side_effect=[0, 1, 31]), patch("smoke.time.sleep"):
+                with self.assertRaisesRegex(RuntimeError, "The object is not ready"):
+                    wait_poweroff("guest")
 
 
 class Reproduction(unittest.TestCase):

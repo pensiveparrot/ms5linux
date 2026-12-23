@@ -38,7 +38,7 @@ pub const APPS: [About; APP_COUNT] = [
     About { app: App::Terminal, name: "Terminal", hint: "The full ms5linux command shell", icon: Icon::Terminal, size: (742, 556), least: (380, 200) },
     About { app: App::Machines, name: "Virtual Machines", hint: "Plan machines and check resources", icon: Icon::Machines, size: (780, 480), least: (620, 400) },
     About { app: App::Calculator, name: "Calculator", hint: "Exact decimals and programmer mode", icon: Icon::Calculator, size: (340, 470), least: (320, 430) },
-    About { app: App::Settings, name: "Settings", hint: "Wallpaper, text size, pointer, keyboard", icon: Icon::Settings, size: (700, 480), least: (560, 380) },
+    About { app: App::Settings, name: "Settings", hint: "Wallpaper, text size, pointer, keyboard", icon: Icon::Settings, size: (760, 560), least: (560, 380) },
     About { app: App::Monitor, name: "System Monitor", hint: "Processor, memory and devices", icon: Icon::Monitor, size: (620, 460), least: (500, 380) },
     About { app: App::Welcome, name: "Welcome", hint: "Tour and keyboard shortcuts", icon: Icon::Dragon, size: (640, 470), least: (560, 430) },
 ];
@@ -87,6 +87,8 @@ pub enum Request {
     Toast(Text, Tone),
     /// Rebuild fonts, colors and the wallpaper after a settings change.
     Restyle,
+    /// Show the next wallpaper.
+    Background,
     Repaint,
     Layout(usize),
     Power,
@@ -112,7 +114,7 @@ pub const SETTINGS_FILE: &str = "desktop.cfg";
 const SETTINGS_TAG: &str = "MS5DESKTOP1";
 
 impl Settings {
-    pub const DEFAULT: Self = Self { wallpaper: 0, percent: 100, contrast: false, speed: 5, swap: false, seconds: false, icons: true, start: false };
+    pub const DEFAULT: Self = Self { wallpaper: 5, percent: 100, contrast: false, speed: 5, swap: false, seconds: false, icons: true, start: false };
 
     pub fn encode(&self) -> Text {
         let mut out = Text::EMPTY;
@@ -247,6 +249,9 @@ pub struct Shared {
     pub cpu_load: [u8; HISTORY],
     pub memory_load: [u8; HISTORY],
     pub busy: u32,
+    /// Small copies of the wallpapers, painted when Settings first opens.
+    pub thumbs: &'static mut [u32],
+    pub painted: bool,
     requests: [Request; 8],
     waiting: usize,
 }
@@ -263,6 +268,8 @@ impl Shared {
             cpu_load: [0; HISTORY],
             memory_load: [0; HISTORY],
             busy: 0,
+            thumbs: &mut [],
+            painted: false,
             requests: [const { Request::None }; 8],
             waiting: 0,
         }
@@ -273,6 +280,10 @@ impl Shared {
     pub fn fit(&self, percent: i32) -> i32 {
         let most = (self.info.width as i32 * 100 / 640).min(self.info.height as i32 * 100 / 400);
         SCALES.iter().rev().copied().find(|&s| s <= percent && s <= most).unwrap_or(100)
+    }
+
+    pub fn hour(&self) -> u32 {
+        (self.info.clock >> 16 & 255) as u32
     }
 
     pub fn ask(&mut self, request: Request) {

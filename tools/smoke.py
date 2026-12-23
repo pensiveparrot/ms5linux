@@ -64,18 +64,15 @@ def wait_screen(vm, reference, capture):
 
 
 def wait_poweroff(vm):
-    deadline = time.monotonic()+15
-    while time.monotonic() < deadline:
+    deadline = time.monotonic()+30
+    while True:
+        # The query itself can fail while VirtualBox releases the VM.
         state = vbox("showvminfo", vm, "--machinereadable", check=False)
-        # VBox briefly loses the console lock as the VM powers down.
-        if state.returncode and ("VBOX_E_INVALID_OBJECT_STATE" in state.stderr
-                                 or ("The object is not ready" in state.stderr
-                                     and "session state: Unlocked" in state.stderr)):
-            continue
-        state.check_returncode()
-        if 'VMState="poweroff"' in state.stdout.splitlines():
+        if state.returncode == 0 and 'VMState="poweroff"' in state.stdout.splitlines():
             return
-    raise RuntimeError("guest did not power down")
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"guest did not power down: {state.stderr.strip()[-300:]}")
+        time.sleep(0.1)
 
 
 def inspect_ms5p(conn, receive, *, live=False):

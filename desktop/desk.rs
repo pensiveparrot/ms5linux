@@ -12,7 +12,7 @@ use crate::{
     sys::{self, PREVIEW},
     typeface::Align,
     ui::{Input, Kind, Look, Memory, Ui},
-    wallpaper,
+    wallpaper::{self, DEFAULT, HOURLY, ORDER, PICTURES, THUMB},
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -102,6 +102,7 @@ pub struct Documents {
     history: &'static mut [u8],
     scratch: &'static mut [u8],
     clip: &'static mut [u8],
+    thumbs: &'static mut [u32],
 }
 
 const MIB: usize = 1 << 20;
@@ -125,16 +126,18 @@ impl Documents {
             history: take(4 * MIB),
             scratch: take(6 * MIB),
             clip: take(4 * MIB),
+            thumbs: numbers(take(4 * (THUMB.0 * THUMB.1) as usize * PICTURES)),
         }
     }
 }
 
 const DAMAGE: usize = 12;
 const PINNED: [App; 6] = [App::Files, App::Notes, App::Terminal, App::Machines, App::Calculator, App::Settings];
-const CONTEXT: [(&str, Icon, Request); 6] = [
+const CONTEXT: [(&str, Icon, Request); 7] = [
     ("New note", Icon::Plus, Request::Compose(None)),
     ("Browse files", Icon::Folder, Request::Open(App::Files)),
     ("Open terminal", Icon::Prompt, Request::Open(App::Terminal)),
+    ("Next background", Icon::Restore, Request::Background),
     ("Desktop settings", Icon::Pencil, Request::Open(App::Settings)),
     ("System monitor", Icon::Info, Request::Open(App::Monitor)),
     ("Full-screen console", Icon::Back, Request::Console),
@@ -175,6 +178,8 @@ pub struct Desk {
     preview_size: [(i32, i32); APP_COUNT],
     ticks: u64,
     sampled: (u64, u64, u64),
+    /// Hour of the wallpaper on display.
+    hour: u32,
     /// Saved changes that the file lists on screen show.
     listed: (u32, u64),
 }
@@ -218,18 +223,20 @@ impl Desk {
             preview_size: [(0, 0); APP_COUNT],
             ticks: 0,
             sampled: (0, 0, 0),
+            hour: 0,
             listed: (0, 0),
         }
     }
 
     pub fn start(&mut self, layers: &mut Layers, ink: &'static mut [u8], documents: Documents) {
-        let Documents { listing, order, choices, choice_order, paths, preview, text, lines, history, scratch, clip } = documents;
+        let Documents { listing, order, choices, choice_order, paths, preview, text, lines, history, scratch, clip, thumbs } = documents;
         let (files, notes) = (&mut self.apps.files, &mut self.apps.notes);
         (files.list.bytes, files.list.order, files.preview) = (listing, order, preview);
         [files.batch.bytes, files.clip.bytes, files.undo.bytes] = paths;
         (notes.chooser.list.bytes, notes.chooser.list.order, notes.scratch) = (choices, choice_order, scratch);
         notes.doc.equip(text, lines, history);
         self.clip.bytes = clip;
+        self.shared.thumbs = thumbs;
         self.shared.info = sys::info();
         self.size = (self.shared.info.width as i32, self.shared.info.height as i32);
         self.pointer = (self.size.0 / 2, self.size.1 / 2);
@@ -261,6 +268,16 @@ impl Desk {
         self.sampled = (self.shared.info.cycles, self.shared.info.idle_cycles, self.ticks);
     }
 
+    /// Small pictures for the settings window. They never change.
+    fn paint_thumbs(&mut self) {
+        if !core::mem::replace(&mut self.shared.painted, true) {
+            let size = (THUMB.0 * THUMB.1) as usize;
+            for (i, px) in self.shared.thumbs.chunks_exact_mut(size).enumerate() {
+                wallpaper::paint(&mut Canvas::new(px, THUMB.0, THUMB.1), i);
+            }
+        }
+    }
+
     fn restyle(&mut self, layers: &mut Layers) {
         let settings = self.shared.settings;
         let (before, percent) = (self.look.percent.max(1), self.shared.fit(settings.percent));
@@ -270,8 +287,14 @@ impl Desk {
             layers.wallpaper.fill(rgb(0));
             layers.frosted.fill(rgb(0));
         } else {
-            wallpaper::paint(&mut Canvas::new(layers.wallpaper, w, h), settings.wallpaper);
+            self.hour = self.shared.hour();
+            let picture = wallpaper::picture(settings.wallpaper, self.hour);
+            wallpaper::paint(&mut Canvas::new(layers.wallpaper, w, h), picture);
             wallpaper::frost(layers.frosted, layers.wallpaper, layers.work, w, h);
+        }
+        self.damage_all();
+        if percent == before {
+            return; // only the picture changed
         }
         // Windows grow and shrink around their middle and stay on the screen.
         // A window that was not moved since returns to its old place later.
@@ -295,7 +318,6 @@ impl Desk {
             }
             window.styled = window.saved;
         }
-        self.damage_all();
     }
 
     // --- Geometry --------------------------------------------------------
@@ -535,6 +557,9 @@ impl Desk {
                 self.count += 1;
             }
             self.apps.opened(app);
+            if app == App::Settings {
+                self.paint_thumbs();
+            }
             if app == App::Terminal {
                 self.fit_terminal();
             }
@@ -780,6 +805,14 @@ impl Desk {
                     self.damage(self.toast_area().grow(26));
                 }
                 Request::Restyle => self.restyle(layers),
+                Request::Background => {
+                    let settings = &mut self.shared.settings;
+                    let at = ORDER.iter().position(|&n| n == settings.wallpaper).unwrap_or(0);
+                    settings.wallpaper = ORDER.get(at + 1).copied().unwrap_or(DEFAULT);
+                    let name = wallpaper::NAMES.get(settings.wallpaper).copied().unwrap_or("");
+                    self.shared.toast(Tone::Good, &["Background: ", name, ". Settings can keep it."]);
+                    self.restyle(layers);
+                }
                 Request::Repaint => self.damage_all(),
                 Request::Layout(index) => {
                     sys::layout(index);
@@ -1398,6 +1431,9 @@ impl Desk {
                 self.damage_settings();
             }
             let shown = if self.shared.settings.seconds { info.clock } else { info.clock & !255 };
+            if self.shared.settings.wallpaper == HOURLY && self.shared.hour() != self.hour && !self.look.contrast {
+                self.shared.ask(Request::Restyle);
+            }
             if shown != self.clock_shown {
                 self.clock_shown = shown;
                 self.damage(self.clock_area());
@@ -1432,6 +1468,7 @@ impl Desk {
 
     /// Repaint every damaged rectangle and show it.
     pub fn flush(&mut self, layers: &mut Layers) {
+        self.serve(layers); // the clock can ask for a new wallpaper
         self.prepare_previews(layers);
         let count = core::mem::take(&mut self.damaged);
         for i in 0..count {
@@ -1567,14 +1604,9 @@ impl Desk {
         let radius = if window.fit == Fit::Free { look.u(9) } else { 0 };
         if !title.and(saved).is_empty() {
             g.glass_top(title, radius, frosted, if front { c.glass } else { c.glass_idle });
-            if !look.contrast {
-                g.clip = saved.and(rect(area.x + radius, area.y, area.w - 2 * radius, 2));
-                g.fill(rect(area.x, area.y + 1, area.w, 1), rgba(0xffffff, 34));
-                g.clip = saved;
-            }
         }
         // Side and bottom frame, one pixel, brighter on the front window.
-        let edge = if front { rgb(0xb52a3e) } else { c.line };
+        let edge = if front { rgb(0xa81a30) } else { c.line };
         let edge = if look.contrast { c.line } else { edge };
         g.clip = saved.and(title);
         g.outline(rect(area.x, area.y, area.w, area.h + radius), radius, edge);
@@ -1582,6 +1614,12 @@ impl Desk {
         g.fill(rect(area.x, title.bottom(), 1, area.h - title_h), edge);
         g.fill(rect(area.right() - 1, title.bottom(), 1, area.h - title_h), edge);
         g.fill(rect(area.x, area.bottom() - 1, area.w, 1), edge);
+        if front && !look.contrast {
+            // A bright thread along the top fades to the right.
+            let thread = rect(area.x + radius, area.y, area.w - 2 * radius, look.u(2));
+            let wide = thread.w.max(1) as f32;
+            g.shade(thread, |x, _| (rgb(0xff3a52), 1.0 - (x - thread.x) as f32 / wide));
+        }
         if !title.and(saved).is_empty() {
             let about = app.about();
             let size = look.u(20);
@@ -1622,8 +1660,8 @@ impl Desk {
         let bar = self.bar();
         let look = &self.look;
         let c = look.c;
-        g.glass(bar, frosted, self.size.0, if look.contrast { rgb(0) } else { rgba(0x0b0608, 196) });
-        g.fill(rect(bar.x, bar.y, bar.w, 1), if look.contrast { c.line } else { rgba(0xff5a6a, 90) });
+        g.glass(bar, frosted, self.size.0, if look.contrast { rgb(0) } else { rgba(0x070405, 214) });
+        g.fill(rect(bar.x, bar.y, bar.w, 1), if look.contrast { c.line } else { rgba(0xe51f39, 150) });
         let start = self.start_area();
         let lit = self.hover == Spot::Start || self.overlay == Overlay::Menu;
         let (x, y) = start.center();
@@ -1640,8 +1678,8 @@ impl Desk {
             let hot = self.hover == Spot::Task(app);
             let inner = rect(area.x + 2, area.y + look.u(4), area.w - 4, area.h - look.u(8));
             if front == Some(app) {
-                g.round(inner, look.u(6), rgba(0xff6a7a, 76), rgba(0xb01a30, 60));
-                g.outline(inner, look.u(6), rgba(0xff8a96, 110));
+                g.round(inner, look.u(6), rgba(0x3a0a14, 120), rgba(0xb3142c, 130));
+                g.outline(inner, look.u(6), rgba(0xe51f39, 150));
             } else if hot {
                 g.plate(inner, look.u(6), rgba(0xffffff, 30));
                 g.outline(inner, look.u(6), rgba(0xffffff, 40));
@@ -1700,7 +1738,7 @@ impl Desk {
         let area = self.preview_area(app);
         g.shadow(area, 14, 140, 0);
         g.plate(area, look.u(8), look.c.side);
-        g.outline(area, look.u(8), if look.contrast { look.c.line } else { rgb(0x8f2536) });
+        g.outline(area, look.u(8), if look.contrast { look.c.line } else { rgb(0x8a1428) });
         let mut inner = area.shrink(look.u(8));
         let label = inner.cut_top(look.u(16));
         look.bold.label(g, &look.ink, label, app.about().name, look.c.text, if self.window(app).open { Align::Left } else { Align::Center });
@@ -1760,9 +1798,9 @@ impl Desk {
         if look.contrast {
             g.plate(area, radius, look.c.base);
         } else {
-            g.glass_round(area, radius, frosted, rgba(0x12090d, 226));
+            g.glass_round(area, radius, frosted, rgba(0x0b0709, 232));
         }
-        g.outline(area, radius, if look.contrast { look.c.line } else { rgb(0x8f2536) });
+        g.outline(area, radius, if look.contrast { look.c.line } else { rgb(0x8a1428) });
         if let Overlay::Switcher(choice) = self.overlay {
             self.paint_switcher(g, previews, choice);
         } else {

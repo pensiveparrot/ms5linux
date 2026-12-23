@@ -107,19 +107,22 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
     let tile = |g: &mut Canvas, top: u32, bottom: u32| {
         let radius = (11.0 * k) as i32;
         g.round(area.shrink((k * 1.5) as i32), radius, top, bottom);
-        g.outline(area.shrink((k * 1.5) as i32), radius, rgba(0xffffff, 38));
+        g.outline(area.shrink((k * 1.5) as i32), radius, rgba(0xff5068, 104));
     };
     let r = |n: f32| (n * k + 0.5) as i32;
     const PAPER: u32 = rgb(0xfff4e4);
+    const LACQUER: u32 = rgb(0x37242b);
     match icon {
         Icon::Dragon => emblem(g, at(24.0, 24.0), 23.0 * k),
         Icon::Files => {
-            tile(g, rgb(0x7a1728), rgb(0x2c0a12));
-            g.polygon(&[&[at(9.0, 15.0), at(11.0, 12.5), at(20.0, 12.5), at(23.5, 16.5), at(38.0, 16.5), at(38.0, 34.0), at(9.0, 34.0)]], |_, _| rgb(0xb9741c));
-            g.round(part(8.0, 20.0, 32.0, 17.0), r(3.0), rgb(0xffd98a), rgb(0xe89a2c));
+            tile(g, LACQUER, rgb(0x0b0608));
+            g.polygon(&[&[at(9.0, 15.0), at(11.0, 12.5), at(20.0, 12.5), at(23.5, 16.5), at(38.0, 16.5), at(38.0, 34.0), at(9.0, 34.0)]], |_, _| rgb(0x7d1022));
+            g.fill(part(12.0, 18.0, 24.0, 6.0), PAPER);
+            g.round(part(8.0, 20.5, 32.0, 16.5), r(3.0), rgb(0xf5435a), rgb(0xa81428));
+            g.disc(at(24.0, 28.7).0, at(24.0, 28.7).1, 2.6 * k, rgb(0xffd27a));
         }
         Icon::Notes => {
-            tile(g, rgb(0x5b4149), rgb(0x20151a));
+            tile(g, LACQUER, rgb(0x0b0608));
             g.plate(part(12.0, 9.0, 22.0, 30.0), r(3.0), PAPER);
             for i in 0..4 {
                 let wide = if i == 3 { 9.0 } else { 15.0 };
@@ -129,7 +132,7 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
             g.line(at(27.0, 33.0), at(25.2, 36.4), 2.6 * k, rgb(0x2a1014));
         }
         Icon::Terminal => {
-            tile(g, rgb(0x33262c), rgb(0x0b0709));
+            tile(g, LACQUER, rgb(0x0b0608));
             stroke(g, "0,0 7,6.5 0,13", at(13.0, 15.0).0, at(13.0, 15.0).1, k, 4.0 * k, rgb(0xff4459));
             g.line(at(24.0, 32.0), at(35.0, 32.0), 3.6 * k, PAPER);
         }
@@ -143,7 +146,7 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
             }
         }
         Icon::Machines => {
-            tile(g, rgb(0x4e2a36), rgb(0x16090e));
+            tile(g, LACQUER, rgb(0x0b0608));
             g.plate(part(17.0, 10.0, 22.0, 16.0), r(2.4), rgb(0x8a6b74));
             g.plate(part(9.0, 16.0, 24.0, 17.0), r(2.6), rgb(0xffe9e4));
             g.plate(part(11.0, 18.0, 20.0, 13.0), r(1.4), rgb(0x2a0c13));
@@ -152,7 +155,7 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
             g.plate(part(14.5, 35.6, 13.0, 2.4), r(1.2), rgb(0xffe9e4));
         }
         Icon::Settings => {
-            tile(g, rgb(0x5a454d), rgb(0x1c1317));
+            tile(g, LACQUER, rgb(0x0b0608));
             for (i, (knob, color)) in [(30.0, 0xe32c40), (18.0, 0xffc861), (27.0, 0xfff4e4)].into_iter().enumerate() {
                 let y = 14.5 + 9.5 * i as f32;
                 g.line(at(11.0, y), at(37.0, y), 2.6 * k, rgb(0x9c868e));
@@ -161,12 +164,15 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
             }
         }
         Icon::Monitor => {
-            tile(g, rgb(0x1f3a30), rgb(0x07110d));
-            stroke(g, "0,9 6,9 9,2 14,18 18,6 20.5,9 27,9", at(10.5, 14.5).0, at(10.5, 14.5).1, k, 2.8 * k, rgb(0x7fe0a0));
+            tile(g, LACQUER, rgb(0x0b0608));
+            for (width, color) in [(6.4, rgba(0xe51f39, 90)), (2.8, rgb(0xff5a6e))] {
+                stroke(g, "0,9 6,9 9,2 14,18 18,6 20.5,9 27,9", at(10.5, 14.5).0, at(10.5, 14.5).1, k, width * k, color);
+            }
         }
         Icon::Folder => {
-            g.polygon(&[&[at(5.0, 12.0), at(7.0, 9.0), at(18.0, 9.0), at(22.0, 14.0), at(43.0, 14.0), at(43.0, 38.0), at(5.0, 38.0)]], |_, _| rgb(0xb9741c));
-            g.round(part(4.0, 18.0, 40.0, 22.0), r(3.0), rgb(0xffd98a), rgb(0xe89a2c));
+            g.polygon(&[&[at(5.0, 12.0), at(7.0, 9.0), at(18.0, 9.0), at(22.0, 14.0), at(43.0, 14.0), at(43.0, 38.0), at(5.0, 38.0)]], |_, _| rgb(0x8c1226));
+            g.fill(part(9.0, 15.6, 30.0, 6.0), PAPER);
+            g.round(part(4.0, 18.6, 40.0, 21.4), r(3.0), rgb(0xf5435a), rgb(0xa81428));
         }
         Icon::Document | Icon::Plan | Icon::DiskImage | Icon::Config | Icon::Blank => {
             let page = [at(10.0, 5.0), at(29.0, 5.0), at(38.0, 14.0), at(38.0, 43.0), at(10.0, 43.0)];

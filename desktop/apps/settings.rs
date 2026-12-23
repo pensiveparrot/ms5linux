@@ -3,7 +3,7 @@
 use crate::{
     abi,
     edit::Text,
-    gfx::{rect, rgb, Rect},
+    gfx::{rect, Rect},
     icons::Icon,
     path::Path,
     shared::{problem, Request, Shared, Tone, SCALES, SETTINGS_FILE},
@@ -24,7 +24,7 @@ const SECTIONS: [(&str, Icon); 5] = [
     ("Appearance", Icon::Pencil), ("Pointer", Icon::Pointer), ("Keyboard", Icon::Keyboard), ("Storage", Icon::Save), ("About", Icon::Info),
 ];
 /// Height of each section before interface scaling.
-const TALL: [i32; 5] = [428, 200, 288, 372, 300];
+const TALL: [i32; 5] = [532, 200, 288, 372, 300];
 
 impl Page {
     pub const fn new() -> Self {
@@ -81,31 +81,7 @@ impl Page {
         main.cut_top(look.u(4));
         match self.section {
             0 => {
-                ui.note(main.cut_top(look.u(22)), if before.contrast { "High contrast uses a plain background" } else { "Wallpaper" });
-                let row = main.cut_top(look.u(92));
-                let gap = look.u(8);
-                let count = wallpaper::NAMES.len() as i32;
-                for (i, name) in wallpaper::NAMES.iter().enumerate() {
-                    let w = (row.w - gap * (count - 1)) / count;
-                    let tile = rect(row.x + i as i32 * (w + gap), row.y, w, row.h);
-                    let reply = ui.touchable(tile, true);
-                    if ui.painting() {
-                        let on = before.wallpaper == i;
-                        ui.card(tile, if reply.hot { c.hover } else { c.raised });
-                        let picture = rect(tile.x + 4, tile.y + 4, tile.w - 8, tile.h - look.u(28));
-                        swatch(ui, picture, i);
-                        if on {
-                            ui.g.outline(tile, look.u(8), c.accent);
-                            ui.g.outline(tile.shrink(1), look.u(7), c.accent);
-                        }
-                        ui.styled(&look.small, rect(tile.x, tile.bottom() - look.u(24), tile.w, look.u(22)), name, if on { c.text } else { c.muted }, Align::Center);
-                    }
-                    ui.ring(tile, reply);
-                    if reply.clicked {
-                        shared.settings.wallpaper = i;
-                    }
-                }
-                main.cut_top(look.u(14));
+                // The size comes first, so that it stays in reach at any size.
                 let line = main.cut_top(look.u(42));
                 ui.pair(rect(line.x, line.y, look.u(170), line.h), "Interface size", "Text, icons and controls");
                 let now = shared.fit(before.percent);
@@ -116,6 +92,31 @@ impl Page {
                 let next = ui.segments(rect(line.right() - wide, line.y + look.u(5), wide, look.u(32)), labels.get(..count).unwrap_or_default(), at);
                 if next != at {
                     shared.settings.percent = SCALES.get(next).copied().unwrap_or(100);
+                }
+                main.cut_top(look.u(8));
+                ui.note(main.cut_top(look.u(22)), if before.contrast { "High contrast uses a plain background" } else { "Wallpaper" });
+                let gap = look.u(8);
+                let grid = main.cut_top(2 * look.u(100) + gap);
+                for (place, &i) in wallpaper::ORDER.iter().enumerate() {
+                    let name = wallpaper::NAMES.get(i).copied().unwrap_or("");
+                    let (w, h) = ((grid.w - gap * 3) / 4, (grid.h - gap) / 2);
+                    let tile = rect(grid.x + place as i32 % 4 * (w + gap), grid.y + place as i32 / 4 * (h + gap), w, h);
+                    let reply = ui.touchable(tile, true);
+                    if ui.painting() {
+                        let on = before.wallpaper == i;
+                        ui.card(tile, if reply.hot { c.hover } else { c.raised });
+                        let picture = rect(tile.x + 4, tile.y + 4, tile.w - 8, tile.h - look.u(28));
+                        swatch(ui, shared, picture, i);
+                        if on {
+                            ui.g.outline(tile, look.u(8), c.accent);
+                            ui.g.outline(tile.shrink(1), look.u(7), c.accent);
+                        }
+                        ui.styled(&look.small, rect(tile.x, tile.bottom() - look.u(24), tile.w, look.u(22)), name, if on { c.text } else { c.muted }, Align::Center);
+                    }
+                    ui.ring(tile, reply);
+                    if reply.clicked {
+                        shared.settings.wallpaper = i;
+                    }
                 }
                 main.cut_top(look.u(8));
                 shared.settings.contrast = ui.toggle(main.cut_top(look.u(44)), "High contrast", "White and yellow on black", before.contrast);
@@ -279,27 +280,22 @@ impl Page {
     }
 }
 
-/// Small stand-in for each wallpaper.
-fn swatch(ui: &mut Ui, area: Rect, index: usize) {
-    let (top, bottom) = [(0x14070b, 0x5a101c), (0x0d0608, 0x8a1a2a), (0x12080c, 0x401019), (0x050304, 0x0b0608)].get(index).copied().unwrap_or((0, 0));
-    ui.g.gradient(area, rgb(top), rgb(bottom));
-    let (x, y) = (area.x as f32 + area.w as f32 * 0.62, area.y as f32 + area.h as f32 * 0.5);
-    let r = area.h as f32 * 0.34;
-    let clip = ui.g.clip;
-    ui.g.clip = clip.and(area);
-    match index {
-        0 => crate::icons::emblem(ui.g, (x, y), r),
-        1 => {
-            for i in 1..12 {
-                let (px, py) = ((i * 37 % 97) as f32 / 97.0, (i * i * 29 % 89) as f32 / 89.0);
-                ui.g.disc(area.x as f32 + px * area.w as f32, area.y as f32 + py * area.h as f32, 1.2 + (i % 3) as f32 * 0.5, rgb(0xffb060));
-            }
+/// Small copy of a wallpaper. The hourly choice shows a slice of each picture.
+fn swatch(ui: &mut Ui, shared: &Shared, area: Rect, index: usize) {
+    let (w, h) = wallpaper::THUMB;
+    let size = (w * h) as usize;
+    let mut show = |spot: Rect, index: usize, from: Rect| {
+        if let Some(px) = shared.thumbs.get(index * size..(index + 1) * size) {
+            ui.g.thumbnail(spot, px, w, from);
         }
-        2 => {
-            let place = crate::dragon::Place { x: area.x as f32 + area.w as f32 * 0.25, y: area.bottom() as f32 - area.h as f32 * 0.22, scale: area.h as f32 / 120.0 };
-            crate::dragon::cloud(ui.g, place, rgb(0xa32030), rgb(0x2c0d15));
+    };
+    if index == wallpaper::HOURLY {
+        for (i, &picture) in wallpaper::TURNS.iter().enumerate() {
+            let (left, right) = (area.w * i as i32 / 3, area.w * (i as i32 + 1) / 3);
+            // The characters stand right of the middle.
+            show(rect(area.x + left, area.y, right - left, area.h), picture, rect(w * 56 / 100, 0, w / 3, h));
         }
-        _ => {}
+    } else {
+        show(area, index, rect(0, 0, w, h));
     }
-    ui.g.clip = clip;
 }

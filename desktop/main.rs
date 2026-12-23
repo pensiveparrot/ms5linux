@@ -25,6 +25,7 @@ mod listing;
 #[path = "../boot/memory.rs"]
 mod memory;
 mod path;
+mod portrait;
 mod rt;
 mod shared;
 mod sys;

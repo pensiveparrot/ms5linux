@@ -2,10 +2,27 @@
 use crate::{
     dragon::{cloud, dragon, embers, Place},
     gfx::{between, rgb, Canvas},
+    portrait::{akari, bamboo, gate, hotaru, lanterns, petals, tsubaki, umbrella, Pen},
     rt::{floor, mix, sin, smooth, sqrt, unit},
 };
 
-pub const NAMES: [&str; 4] = ["Dragon moon", "Embers", "Cloud sea", "Plain black"];
+/// The numbers are part of saved settings, so new pictures go to the end.
+pub const NAMES: [&str; 8] = ["Dragon moon", "Embers", "Cloud sea", "Plain black", "Akari", "Hotaru", "Tsubaki", "Every hour"];
+/// How the settings window lists them.
+pub const ORDER: [usize; 8] = [5, 4, 6, HOURLY, 0, 2, 1, 3];
+pub const PICTURES: usize = 7;
+pub const HOURLY: usize = 7;
+pub const DEFAULT: usize = 5;
+/// Size of the small pictures in the settings window.
+pub const THUMB: (i32, i32) = (240, 150);
+
+/// Characters that take turns.
+pub const TURNS: [usize; 3] = [5, 4, 6];
+
+/// The picture that a choice stands for at this hour.
+pub fn picture(choice: usize, hour: u32) -> usize {
+    if choice == HOURLY { TURNS.get(hour as usize % 3).copied().unwrap_or(0) } else { choice }
+}
 
 fn hash(x: i32, y: i32) -> f32 {
     let mut n = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
@@ -40,7 +57,7 @@ pub fn paint(g: &mut Canvas, choice: usize) {
         2 => (w * 0.5, h * 0.9),
         _ => (w * 0.5, h * 0.4),
     };
-    let strength = [1.0, 1.25, 0.8, 0.12].get(choice).copied().unwrap_or(1.0);
+    let strength = [1.0, 1.25, 0.8, 0.1, 0.85, 0.9, 0.9].get(choice).copied().unwrap_or(1.0);
     let moon = 292.0 * scale;
     let step = 210.0 * scale;
     for y in 0..g.h {
@@ -51,7 +68,7 @@ pub fn paint(g: &mut Canvas, choice: usize) {
             let fog = drift(x as f32 / step + 3.0, y as f32 / step * 1.7);
             let near = unit(1.0 - d / (780.0 * scale));
             let light = (near * near * (0.45 + 0.9 * fog) + 0.10 * fog) * strength;
-            let mut color = (8.0 + 118.0 * light, 5.0 + 20.0 * light, 9.0 + 32.0 * light);
+            let mut color = (6.0 + 142.0 * light, 4.0 + 12.0 * light, 7.0 + 24.0 * light);
             if choice == 0 {
                 // A dim moon with a soft rim behind the dragon.
                 let inside = unit((moon - d) / 1.6 + 0.5);
@@ -94,6 +111,38 @@ pub fn paint(g: &mut Canvas, choice: usize) {
                 }
             }
             embers(g, place, 60);
+        }
+        4 => {
+            let (x, y) = place.at((470.0, 470.0));
+            gate(&mut Pen::new(g, x, y, scale), rgb(0x0c0406), rgb(0x7a1424));
+            for (x, y, grow) in [(210.0, 742.0, 1.0), (560.0, 764.0, 1.2)] {
+                cloud(g, at(x, y, grow), rgb(0x7a1424), rgb(0x10060a));
+            }
+            embers(g, place, 90);
+            lanterns(&mut Pen::new(g, place.x, place.y, scale), (-40.0, -30.0), (1330.0, -40.0), 74.0, &[20.0, 26.0, 34.0, 44.0, 40.0, 32.0, 26.0]);
+            let (x, y) = place.at((960.0, 352.0));
+            akari(&mut Pen::new(g, x, y, scale * 1.22));
+        }
+        5 => {
+            dragon(g, place);
+            for (x, y, grow) in [(330.0, 752.0, 1.0), (640.0, 768.0, 1.15)] {
+                cloud(g, at(x, y, grow), rgb(0x8d1a28), rgb(0x14070b));
+            }
+            embers(g, place, 120);
+            let (x, y) = place.at((948.0, 400.0));
+            hotaru(&mut Pen::new(g, x, y, scale * 1.08));
+        }
+        6 => {
+            let mut pen = Pen::new(g, place.x, place.y, scale);
+            for (x, width, lean, color, rim) in [
+                (90.0, 15.0, 60.0, 0x14060a, 0x3a0c15), (330.0, 13.0, -40.0, 0x14060a, 0x3a0c15), (210.0, 24.0, 30.0, 0x0b0406, 0x7a1424), (450.0, 21.0, 54.0, 0x0b0406, 0x7a1424),
+            ] {
+                bamboo(&mut pen, x, width, lean, rgb(color), rgb(rim));
+            }
+            umbrella(&mut pen, (966.0, 316.0), 300.0);
+            petals(&mut pen, 60);
+            let (x, y) = place.at((930.0, 372.0));
+            tsubaki(&mut Pen::new(g, x, y, scale * 1.14));
         }
         _ => {}
     }

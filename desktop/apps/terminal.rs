@@ -82,7 +82,7 @@ impl Terminal {
             return;
         }
         let plain = self.state.contrast != 0 || look.contrast;
-        let paper = if plain { rgb(0) } else { rgb(0x0b0709) };
+        let paper = if plain { rgb(0) } else { rgb(0x080506) };
         ui.g.fill(area, paper);
         let (w, h) = cell(look, self.state.scale);
         let face = if self.state.scale == 2 { &look.mono_large } else { &look.mono };

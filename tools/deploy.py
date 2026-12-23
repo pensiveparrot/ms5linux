@@ -16,7 +16,7 @@ FOLDER = "with-disk"
 RAM_MIB = 2048
 DISPLAY = "1280x800"
 # A new installation starts with the text console until this setting is on.
-SETTINGS = b"MS5DESKTOP1 wallpaper=0 scale=100 contrast=0 speed=5 swap=0 seconds=0 icons=1 start=1"
+SETTINGS = b"MS5DESKTOP1 wallpaper=5 scale=100 contrast=0 speed=5 swap=0 seconds=0 icons=1 start=1"
 
 
 def inputs(build):
@@ -159,8 +159,10 @@ Ten-minute tour
     Type help for all commands.
  7. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
     0.1+0.2= and expect 0.3.
- 8. Open Settings. Try 150%, High contrast and another wallpaper. Open
-    Storage and click Check every file.
+ 8. Open Settings. Try 150%, High contrast and another wallpaper: Hotaru,
+    Akari and Tsubaki, or a new one Every hour. Open Storage and click
+    Check every file. Right-click the empty desktop and choose Next
+    background to change it from there.
  9. Type something into a new note and wait ten seconds without saving. Run
     probe-desktop in Terminal. The desktop crashes on purpose and the text
     console returns. Type desktop. Notepad offers your unsaved text.

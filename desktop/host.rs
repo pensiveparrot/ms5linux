@@ -23,6 +23,7 @@ mod keys;
 mod korean;
 mod listing;
 mod path;
+mod portrait;
 mod rt;
 mod shared;
 mod typeface;
@@ -445,6 +446,11 @@ fn main() {
                 kernel.info.ticks += ticks;
                 kernel.info.cycles += ticks * 1000;
                 kernel.info.idle_cycles += ticks * 700;
+            }
+            "clock" => {
+                let (hour, minute) = rest.split_once(' ').unwrap();
+                let clock = &mut kernel().info.clock;
+                *clock = *clock & !0xffff00 | minute.parse::<u64>().unwrap() << 8 | hour.parse::<u64>().unwrap() << 16;
             }
             "print" => kernel().print(&rest.replace("\\n", "\r\n")),
             "files" => kernel().lines = { let k = kernel(); sys::table(&k) },
