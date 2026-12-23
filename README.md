@@ -196,7 +196,7 @@ ms5linux runs complete command-line programs of other systems as they are: ELF f
 | Program | Made for | Result |
 | --- | --- | --- |
 | `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
-| `tools/programs_smoke.py` checker | Linux | 52 of 52 checks of files, folders, memory, time and rights pass |
+| `tools/programs_smoke.py` checker | Linux | 54 of 54 checks of files, folders, memory, time and rights pass |
 | [BusyBox](https://busybox.net) 1.35.0, official musl build | Linux | 32 of 38 commands tried work, among them `ls`, `awk`, `sed`, `grep`, `sort`, `find`, `tar`, `gzip`, `sha256sum`, `date` and a shell with loops. `df`, `ps` and `free` want `/proc`. `zcat`, `timeout` and pipes inside its shell want child processes |
 | [jq](https://jqlang.github.io/jq/) 1.7.1, official build | Linux | Reads, filters and sorts JSON |
 | [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official musl build | Linux | Searches files |

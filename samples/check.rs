@@ -184,6 +184,19 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
         asm!("mov {}, fs:[0]", out(reg) seen);
         set == 0 && seen == data
     });
+    // The kernel keeps its notes about this program somewhere in low memory.
+    // Pages of our own at every free address there, full of ones, must not
+    // change what it reads when it comes back to us after the sleep below.
+    let mut covered = 0usize;
+    let mut at = 4usize << 20;
+    while at < 256 << 20 {
+        if sys!(9, at, 2 << 20, 3, 0x10_0022, -1isize, 0) == at as isize {
+            core::ptr::write_bytes(at as *mut u8, 0xff, 2 << 20);
+            covered += 2;
+        }
+        at += 2 << 20;
+    }
+    check(b"own pages in low memory", covered >= 200);
     let mut clock = [0u64; 2];
     check(b"realtime", sys!(228, 0, clock.as_mut_ptr()) == 0 && clock[0] > 1_700_000_000);
     sys!(228, 1, clock.as_mut_ptr());
@@ -193,6 +206,11 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     sys!(228, 1, clock.as_mut_ptr());
     let waited = clock[0] * 1000 + clock[1] / 1_000_000 - before;
     check(b"waited", (110..2000).contains(&waited));
+    check(b"thread data after the sleep", {
+        let seen: usize;
+        asm!("mov {}, fs:[0]", out(reg) seen);
+        seen == data
+    });
     check(b"sysinfo", sys!(99, back.as_mut_ptr()) == 0 && word(back, 32) > 1 << 28 && word(back, 40) < word(back, 32));
     check(b"uname", sys!(63, back.as_mut_ptr()) == 0 && back.starts_with(b"Linux\0"));
     let mut wanted = [1u64 | 4 << 32];

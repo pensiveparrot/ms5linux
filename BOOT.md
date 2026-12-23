@@ -1688,7 +1688,7 @@ boot/frames.rs tracks the remaining conventional frames with a 128 KiB bitmap. E
 
 During startup the kernel admits one fewer frame than a probe worker needs and tries to build its address space. A worker needs seven frames plus one per shell code page. Boot requires that construction fail and restore the original count before admitting the rest of memory. The serial line `MS5 frames=dynamic partial-oom=ok` confirms that check. This exercises partial allocation failure under a temporary limit. It does not qualify memory pressure across a full system.
 
-The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
+The handoff loads CR3 and switches RSP to the aligned stack top before calling kernel::start using the Win64 ABI with 32 bytes of shadow space. boot/traps.rs installs the GDT, TSS and IDT with a shared 16 KiB emergency stack. Kernel page faults resume only at the three expected probe sites. Each boot checks a supervisor write to code, a read of the guard page and an instruction fetch from data. Check the serial log for both trap-14 success lines before storage initialization. An unexpected kernel fault stops execution and names its place, as in `FAIL trap-13 general-protection at image+000000000005f3f2`. The number counts from the start of the kernel image, so `build/boot.map` names the function. A page fault adds the address that was asked for. Nested faults and faults during the initial table switch have no reliable recovery. The kernel starts one built-in shell after mounting storage.
 
 ### Local console
 
@@ -1937,7 +1937,7 @@ Everything else returns "function not implemented". If the program then fails, t
 
 A program may use all memory except 16 MB that the system keeps, 192 separate areas, 16 open files and 280 bytes of arguments. Its stack is 8 MB. One such program runs at a time.
 
-`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, and `samples/check.rs` with its 52 checks. Files placed in `build/third-party` join the test disk.
+`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, and `samples/check.rs` with its 54 checks. One of them covers 250 MiB of low memory with pages of the program, filled with ones, and sleeps. The kernel keeps its notes about a program in that region and must still read its own. Files placed in `build/third-party` join the test disk.
 
 ### Home volume (MS5FS003)
 

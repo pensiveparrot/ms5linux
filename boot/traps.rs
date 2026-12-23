@@ -123,6 +123,8 @@ ms5_page:
     mov ecx, 14
 ms5_fatal:
     cld
+    # What the processor saved tells where the kernel was.
+    mov rdx, rsp
     and rsp, -16
     sub rsp, 32
     call {fatal}
@@ -164,15 +166,41 @@ extern "win64" {
     fn ms5_probe() -> u32;
 }
 
-extern "win64" fn fatal(vector: u32) -> ! {
+extern "win64" fn fatal(vector: u32, saved: *const usize) -> ! {
     print(match vector {
-        6 => b"FAIL trap-06 invalid-opcode\r\n",
-        8 => b"FAIL trap-08 double-fault\r\n",
-        13 => b"FAIL trap-13 general-protection\r\n",
-        14 => b"FAIL trap-14 page-fault\r\n",
-        _ => b"FAIL unexpected-trap\r\n",
+        6 => b"FAIL trap-06 invalid-opcode",
+        8 => b"FAIL trap-08 double-fault",
+        13 => b"FAIL trap-13 general-protection",
+        14 => b"FAIL trap-14 page-fault",
+        _ => b"FAIL unexpected-trap",
     });
+    // The instruction as the map of the kernel counts, from the start of the
+    // image. Three traps put a word about the error in front of it. A page
+    // fault also has an address.
+    let instruction = unsafe { saved.add(matches!(vector, 8 | 13 | 14) as usize).read() };
+    print(b" at image+");
+    hex(instruction.wrapping_sub(core::ptr::addr_of!(__ImageBase) as usize));
+    if vector == 14 {
+        let address: usize;
+        unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
+        print(b" for ");
+        hex(address);
+    }
+    print(b"\r\n");
     crate::halt()
+}
+
+extern "C" {
+    /// The linker's name for the first byte of the kernel as it was loaded.
+    static __ImageBase: u8;
+}
+
+fn hex(value: usize) {
+    let mut text = [b'0'; 16];
+    for (digit, place) in (0..16u32).zip(text.iter_mut().rev()) {
+        *place = b"0123456789abcdef"[value.wrapping_shr(digit.wrapping_mul(4)) & 15];
+    }
+    print(&text);
 }
 
 pub unsafe fn install() {

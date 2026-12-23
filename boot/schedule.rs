@@ -500,6 +500,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
     enter();
     turn(frame, fault);
     if let Some(program) = foreign() {
+        // Still on the kernel's tables: turn() left them, or never changed them.
         let (fs, gs) = program.state().bases;
         set_bases(fs, gs);
         asm!("mov cr3, {}", in(reg) program.root(), options(nostack));
@@ -659,7 +660,10 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
             crate::input::refresh();
         }
     }
-    asm!("mov cr3, {}",in(reg) root,options(nostack));
+    // A program of another system may have pages of its own at the addresses
+    // where the kernel keeps its notes about it. Only the kernel's tables show
+    // those, so the tables of such a program come last, in switch().
+    asm!("mov cr3, {}", in(reg) if foreign().is_some() { SHELL_ROOT } else { root }, options(nostack));
     activate_tls(tls_offset);
 }
 
