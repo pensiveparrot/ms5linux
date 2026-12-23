@@ -118,7 +118,8 @@ def deploy(build, destination):
         # A new identity, so several playtests can be registered together.
         saved = publish(stage/FOLDER/DISK, disk.sectors // 2048, disk.indices(), disk.read)
         (stage/FOLDER/(installed + ".vbox")).write_text(profile(installed, DISK, saved.disk_id), encoding="utf8")
-        (stage/"SHA256SUMS").write_text(f"{digest}  {IMAGE}\n", encoding="ascii")
+        # Not write_text: sha256sum cannot read Windows line endings.
+        (stage/"SHA256SUMS").write_bytes(f"{digest}  {IMAGE}\n".encode())
         (stage/"PLAYTEST.txt").write_text(GUIDE.format(
             name=name, installed=installed, folder=FOLDER, disk=DISK, image=IMAGE, ram=RAM_MIB,
             display=DISPLAY.replace("x", " by ")), encoding="ascii")

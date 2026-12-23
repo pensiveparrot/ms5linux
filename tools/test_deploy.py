@@ -53,7 +53,7 @@ class LivePackage(unittest.TestCase):
         folder = deploy(self.build, self.destination)
         digest = sha256(self.files[IMAGE]).hexdigest()
         self.assertEqual((folder/IMAGE).read_bytes(), self.files[IMAGE])
-        self.assertEqual((folder/"SHA256SUMS").read_text(), f"{digest}  {IMAGE}\n")
+        self.assertEqual((folder/"SHA256SUMS").read_bytes(), f"{digest}  {IMAGE}\n".encode())
         config = folder/(folder.name + ".vbox")
         live, media = self.machine(config, "DVD", "1")
         medium, = live.findall(".//{*}DVDImages/{*}Image")
