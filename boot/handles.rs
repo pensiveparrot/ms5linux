@@ -5,7 +5,8 @@ use crate::{
     frames::Run,
     home, input,
     path::Path,
-    serial::print,
+    serial::{log, print},
+    term::{Command, Parser},
     vfs::HOME,
     volume::{Error, Node, Volume},
 };
@@ -68,19 +69,22 @@ pub struct Terminal {
     typed: usize,
     taken: usize,
     complete: bool,
-    /// Inside a control sequence that is not shown.
-    escape: u8,
+    /// Reads the output once more for the serial line, which gets the text
+    /// without the sequences of a terminal.
+    plain: Parser,
     /// Flags for input, output, the line and the rest, as Linux stores them.
     pub mode: [u8; 36],
 }
 /// Lines, echo and the usual control keys.
 const USUAL: [u8; 36] = [0, 5, 0, 0, 5, 0, 0, 0, 0xbf, 0, 0, 0, 0x3b, 0x8a, 0, 0, 0, 3, 28, 8, 21, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-pub static mut TERMINAL: Terminal = Terminal { line: [0; 1024], typed: 0, taken: 0, complete: false, escape: 0, mode: USUAL };
+pub static mut TERMINAL: Terminal = Terminal { line: [0; 1024], typed: 0, taken: 0, complete: false, plain: Parser::NEW, mode: USUAL };
 
 /// Another command begins.
 pub unsafe fn begin() {
     let terminal = &mut *addr_of_mut!(TERMINAL);
-    (terminal.typed, terminal.taken, terminal.complete, terminal.escape, terminal.mode) = (0, 0, false, 0, USUAL);
+    (terminal.typed, terminal.taken, terminal.complete, terminal.plain, terminal.mode) = (0, 0, false, Parser::NEW, USUAL);
+    // Whatever the last command did to the terminal ends here.
+    crate::console::calm();
     end();
 }
 
@@ -799,31 +803,41 @@ impl State {
 
     // --- Terminal --------------------------------------------------------
 
-    /// Print bytes of the program. Colors and cursor movement are left out.
+    /// Print bytes of the program. The display takes them with the colors and
+    /// the movements that the program asks of a terminal. The serial line gets
+    /// the text alone.
     unsafe fn show(&mut self, from: usize, size: usize) -> Option<()> {
         let terminal = &mut *addr_of_mut!(TERMINAL);
         let returns = terminal.mode[4] & 5 == 5;
         self.pieces(from, size, READ, |page, _, part| {
-            let mut rest = core::slice::from_raw_parts(page, part);
-            while let Some((&byte, later)) = rest.split_first() {
-                if terminal.escape == 0 && !matches!(byte, 27 | b'\n' | 7) {
-                    // Everything up to the next special byte goes out at once.
-                    let plain = rest.iter().take_while(|byte| !matches!(byte, 27 | b'\n' | 7));
-                    let (text, after) = rest.split_at_checked(crate::vfs::tally(plain))?;
-                    print(text);
-                    rest = after;
-                    continue;
+            let bytes = core::slice::from_raw_parts(page, part);
+            crate::console::program(bytes, returns);
+            // Text between sequences goes out in pieces, not byte by byte.
+            let mut text = [0u8; 128];
+            let mut used = 0usize;
+            for &byte in bytes {
+                // Bytes above 127 pass as they are, whatever letters they make.
+                terminal.plain.feed(char::from(byte), &mut |command| {
+                    let Command::Text(ch) = command else { return };
+                    let control = [ch as u8];
+                    for byte in match ch {
+                        '\x07' => b"".as_slice(),
+                        '\n' if returns => b"\r\n",
+                        '\0'..='\x1f' => control.as_slice(),
+                        // A sign that the program drew with a letter stays that letter.
+                        _ => core::slice::from_ref(&byte),
+                    } {
+                        if let Some(slot) = text.get_mut(used) {
+                            *slot = *byte;
+                            used = used.wrapping_add(1);
+                        }
+                    }
+                });
+                if used.wrapping_add(2) > text.len() {
+                    log(text.get(..core::mem::take(&mut used)).unwrap_or_default());
                 }
-                match (terminal.escape, byte) {
-                    (0, 27) => terminal.escape = 1,
-                    (0, b'\n') => print(if returns { b"\r\n" } else { b"\n" }),
-                    (0, _) => {}
-                    (1, b'[') => terminal.escape = 2,
-                    (1, _) | (_, 0x40..=0x7e) => terminal.escape = 0,
-                    _ => {}
-                }
-                rest = later;
             }
+            log(text.get(..used).unwrap_or_default());
             Some(())
         })
     }
@@ -842,7 +856,9 @@ impl State {
             };
             let bytes = (event as u32).to_le_bytes();
             let length = bytes.iter().position(|&b| b == 0).unwrap_or(4);
-            let letter = bytes.get(..length).filter(|_| matches!(event, 32..=126 | 128..) && event != 260 && (event < 256 || length > 1));
+            // Marks and keys that are no letters have numbers from 256 to 1023.
+            let letter = bytes.get(..length).filter(|_| matches!(event, 32..=126 | 128..=255 | 1024..));
+            let other = if event & !0xff == input::OTHER as usize { crate::term::key(event as u8, crate::console::arrows()) } else { b"" };
             if matches!(event, 3 | 28) && terminal.interrupts() {
                 print(if event == 3 { b"^C\r\n" } else { b"^\\\r\n" });
                 (terminal.typed, terminal.taken) = (0, 0);
@@ -853,13 +869,8 @@ impl State {
                 let code = event as u8;
                 terminal.push(match event {
                     _ if letter.is_some() => letter.unwrap_or_default(),
-                    // Cursor keys share their codes with Ctrl and a letter.
-                    16 => b"\x1b[A",
-                    14 => b"\x1b[B",
-                    6 => b"\x1b[C",
-                    2 => b"\x1b[D",
-                    1 => b"\x1b[H",
-                    5 => b"\x1b[F",
+                    // Cursor keys and their neighbors, as a terminal sends them.
+                    _ if !other.is_empty() => other,
                     13 if terminal.mode[1] & 1 != 0 => b"\n",
                     0..=31 | 127 => core::slice::from_ref(&code),
                     _ => b"",

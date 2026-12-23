@@ -149,6 +149,16 @@ def guide(t):
     t.until(b"Arguments: [one] [two]\r\n")
     time.sleep(.3)
     t.picture("programs")
+    # Programs color their text, draw frames and send the cursor somewhere.
+    t.type("clear\n")
+    t.until(b"ms5> ")
+    t.type("Programs/hello-linux colors\n")
+    t.until(b"the cursor")
+    # The pointer leaves the card before the picture.
+    x, y, w, h = t.twin.front()
+    t.pointer(x + w//2, y + h - 60, 0)
+    time.sleep(.3)
+    t.picture("colors")
     # 8. The calculator.
     t.key("ctrl+esc")
     t.picture("menu", (0, 230, 620, 570))

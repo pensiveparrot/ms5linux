@@ -114,7 +114,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         0 => loop {
             crate::schedule::shell_ready();
             if let Some(event) = crate::input::next() {
-                return event;
+                // Keys that the shell has no use for are left out.
+                match crate::input::plain(event) {
+                    Some(event) => return event,
+                    None => continue,
+                }
             }
             if crate::schedule::running() {
                 return usize::MAX;
@@ -136,7 +140,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             if more { usize::MAX } else { result }
         }
         35 => {
-            // Folder in front of the shell's prompt.
+            // Folder in front of the shell's prompt. Whatever the last
+            // command did to the terminal ends before it.
+            crate::console::calm();
             if let Some(root) = &*addr_of_mut!(ROOT) {
                 root.prompt();
             }

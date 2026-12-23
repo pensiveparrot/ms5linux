@@ -11,7 +11,7 @@ use crate::{
 
 const DEVICES: [&[u8]; 9] = [b"null", b"zero", b"random", b"urandom", b"tty", b"console", b"stdin", b"stdout", b"stderr"];
 const SYSTEM: [&[u8]; 9] = [b"meminfo", b"uptime", b"loadavg", b"version", b"cpuinfo", b"stat", b"mounts", b"filesystems", b"self"];
-const PROGRAM: [&[u8]; 6] = [b"stat", b"status", b"cmdline", b"comm", b"maps", b"mounts"];
+const PROGRAM: [&[u8]; 7] = [b"stat", b"statm", b"status", b"cmdline", b"comm", b"maps", b"mounts"];
 
 /// Text that grows until its buffer is full.
 pub struct Text {
@@ -135,6 +135,10 @@ pub unsafe fn text(path: &Path) -> Option<Text> {
                     out.number(other.pages.wrapping_mul(4096)).push(b" ").number(other.pages);
                     out.push(b" 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
                 }
+                b"statm" => {
+                    // Pages in all, in memory, shared, of code, of libraries, of data and changed.
+                    out.number(other.pages).push(b" ").number(other.pages).push(b" 0 0 0 ").number(other.pages).push(b" 0\n");
+                }
                 b"status" => {
                     out.push(b"Name:\t").push(title).push(b"\nState:\tS (sleeping)\nTgid:\t").number(wanted).push(b"\nPid:\t").number(wanted);
                     out.push(b"\nPPid:\t").number(other.parent).push(b"\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t").number(other.pages.wrapping_mul(4));
@@ -182,7 +186,9 @@ pub unsafe fn text(path: &Path) -> Option<Text> {
             for label in [&b"cpu  "[..], b"cpu0 "] {
                 out.push(label).number(hundredths.saturating_sub(idle)).push(b" 0 0 ").number(idle).push(b" 0 0 0 0 0 0\n");
             }
-            out.push(b"processes 1\nprocs_running 1\nprocs_blocked 0\n");
+            // The second in which the system started, as programs count them.
+            let started = (crate::clock::real().0 as usize).saturating_sub(hundredths / 100);
+            out.push(b"intr 0\nctxt 0\nbtime ").number(started).push(b"\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
         }
         b"mounts" => {
             out.push(b"home / ms5fs rw 0 0\nhome /home ms5fs rw 0 0\nproc /proc proc rw 0 0\n");

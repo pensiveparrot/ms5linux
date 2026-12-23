@@ -325,7 +325,7 @@ pub unsafe fn dispatch(root: &mut Root, op: usize, arg: usize) -> usize {
         abi::CONSOLE => {
             let seat = &mut *addr_of_mut!(SEAT);
             seat.seen = crate::console::changes();
-            crate::console::copy(&mut exchange.console, &mut exchange.cells);
+            crate::console::copy(&mut exchange.console, &mut exchange.cells, &mut exchange.looks);
             abi::OK
         }
         abi::RESIZE => {

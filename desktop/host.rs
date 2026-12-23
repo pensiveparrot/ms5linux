@@ -27,6 +27,11 @@ mod picture;
 mod rt;
 mod shared;
 mod sky;
+#[path = "../boot/sheet.rs"]
+mod sheet;
+#[path = "../boot/term.rs"]
+mod term;
+mod tty;
 mod typeface;
 mod ui;
 #[path = "../boot/text.rs"]
@@ -71,7 +76,7 @@ mod sys {
     use crate::{
         abi::{self, File, Info, Request, FILE_COUNT},
         gfx::Rect,
-        grid::{refit, Shape, CELLS},
+        sheet::Sheet,
         path::Path,
         shared::{name_of, text_bytes, valid_name},
         vfs::{System, Tree},
@@ -129,8 +134,10 @@ mod sys {
         pub previous: [File; FILE_COUNT],
         pub generation: u32,
         pub older: bool,
+        /// Text size, contrast and the count of changes. The rest comes from the sheet.
         pub console: abi::Console,
-        pub cells: [u16; abi::CELL_STRIDE * abi::CELL_ROWS],
+        /// The same terminal as in the kernel.
+        pub sheet: Sheet,
         pub keys: Vec<u32>,
         pub shown: Vec<Rect>,
         pub lines: Vec<String>,
@@ -146,8 +153,8 @@ mod sys {
         previous: [NO_FILE; FILE_COUNT],
         generation: 0,
         older: false,
-        console: abi::Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 1, reserved: 0 },
-        cells: [32; abi::CELL_STRIDE * abi::CELL_ROWS],
+        console: abi::Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 1, flags: 0 },
+        sheet: Sheet::NEW,
         keys: Vec::new(),
         shown: Vec::new(),
         lines: Vec::new(),
@@ -162,28 +169,23 @@ mod sys {
     }
 
     impl Kernel {
+        /// Text of the system itself, as the shell prints it.
         pub fn print(&mut self, text: &str) {
-            for ch in text.chars() {
-                if ch == '\r' {
-                    self.console.x = 0;
-                } else if ch == '\n' {
-                    self.console.y += 1;
-                } else {
-                    if self.console.x == self.console.cols {
-                        self.console.x = 0;
-                        self.console.y += 1;
-                    }
-                    let at = self.console.y as usize * abi::CELL_STRIDE + self.console.x as usize;
-                    self.cells[at] = crate::font::glyph_id(ch);
-                    self.console.x += 1;
-                }
-                if self.console.y == self.console.rows {
-                    self.cells.copy_within(abi::CELL_STRIDE.., 0);
-                    self.console.y -= 1;
-                    let last = self.console.y as usize * abi::CELL_STRIDE;
-                    self.cells[last..last + abi::CELL_STRIDE].fill(32);
-                }
-            }
+            self.sheet.write(text.as_bytes(), true, true, &mut |_| ());
+            self.console.changes += 1;
+        }
+
+        /// Output of a program. What the terminal answers counts as typed.
+        pub fn program(&mut self, text: &str) {
+            let mut answer = Vec::new();
+            self.sheet.write(text.as_bytes(), false, true, &mut |bytes| answer.extend_from_slice(bytes));
+            self.keys.extend(answer.into_iter().map(u32::from));
+            self.console.changes += 1;
+        }
+
+        /// The shell shows its prompt again and tidies up after a program.
+        pub fn calm(&mut self) {
+            self.sheet.calm();
             self.console.changes += 1;
         }
 
@@ -250,18 +252,25 @@ mod sys {
             labels.push((area, text.into()));
         }
     }
-    pub fn console() -> (abi::Console, &'static [u16]) {
+    pub fn console() -> (abi::Console, &'static [u16], &'static [u16]) {
         let kernel = kernel();
-        (kernel.console, Box::leak(Box::new(kernel.cells)))
+        let sheet = &kernel.sheet;
+        let state = abi::Console {
+            cols: sheet.cols as u32,
+            rows: sheet.rows as u32,
+            x: sheet.x.min(sheet.cols - 1) as u32,
+            y: sheet.y as u32,
+            flags: if sheet.hide { abi::CURSOR_HIDDEN } else { 0 } | if sheet.second { abi::WHOLE_SCREEN } else { 0 },
+            ..kernel.console
+        };
+        let cells: Vec<u16> = sheet.cells.iter().map(|cell| cell.glyph).collect();
+        let looks: Vec<u16> = sheet.cells.iter().map(|cell| u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8).collect();
+        (state, cells.leak(), looks.leak())
     }
     pub fn resize_console(cols: i32, rows: i32) {
         let kernel = &mut *kernel();
-        let state = &mut kernel.console;
-        let old = Shape { cols: state.cols as usize, rows: state.rows as usize, x: state.x as usize, y: state.y as usize };
-        let mut spare = [0; CELLS];
-        let new = refit(&mut kernel.cells, &mut spare, 32, |&c| c == 32, old, cols as usize, rows as usize);
-        (state.cols, state.rows, state.x, state.y) = (new.cols as u32, new.rows as u32, new.x as u32, new.y as u32);
-        state.changes += 1;
+        kernel.sheet.reshape(cols as usize, rows as usize);
+        kernel.console.changes += 1;
     }
     pub fn send_key(code: u32) {
         let mut kernel = kernel();
@@ -368,6 +377,7 @@ fn main() {
     (kernel().info.width, kernel().info.height) = (w, h);
     kernel().info.live = size.get(2).copied().unwrap_or(1);
     kernel().info.ticks = 100;
+    kernel().sheet.start(80, 24);
     kernel().print("MS5 test console\r\nms5> ");
     let count = (w * h) as usize;
     let mut layers = desk::Layers {
@@ -491,12 +501,22 @@ fn main() {
                 let area = desk.front_area();
                 println!("front {} {} {} {}", area.x, area.y, area.w, area.h);
             }
-            "print" => kernel().print(&rest.replace("\\n", "\r\n")),
+            // Text of the shell, and output of a program with the sequences
+            // of a terminal. An escape is written as \e.
+            "print" => kernel().print(&rest.replace("\\n", "\r\n").replace("\\e", "\x1b")),
+            "program" => kernel().program(&rest.replace("\\n", "\n").replace("\\e", "\x1b")),
+            "calm" => kernel().calm(),
+            "look" => {
+                // Ink and paper of one cell: column and row.
+                let (x, y) = rest.split_once(' ').unwrap();
+                let cell = kernel().sheet.row(y.parse().unwrap())[x.parse::<usize>().unwrap()];
+                println!("look {} {}", cell.look.ink, cell.look.paper);
+            }
             "files" => kernel().lines = { let k = kernel(); sys::table(&k) },
             "grid" => {
                 let kernel = kernel();
-                for row in kernel.cells.chunks(abi::CELL_STRIDE).take(kernel.console.rows as usize) {
-                    let text: String = row.iter().map(|&c| char::from_u32(c as u32).unwrap()).collect();
+                for y in 0..kernel.sheet.rows {
+                    let text: String = kernel.sheet.row(y).iter().map(|cell| char::from_u32(cell.glyph.max(32) as u32).unwrap()).collect();
                     println!("row {}", text.trim_end());
                 }
             }

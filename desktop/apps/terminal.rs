@@ -1,21 +1,24 @@
-//! Window onto the kernel console. The shell runs unchanged as another task.
-//! This side only draws its character grid and forwards keys.
+//! Window onto the kernel console. The shell and the programs that it starts
+//! run unchanged as other tasks. This side only draws their sheet of cells,
+//! with the colors that programs chose, and forwards keys.
 use crate::{
-    abi::{Console, CELL_STRIDE},
+    abi::{self, Console, CELL_STRIDE},
     gfx::{blend, rect, rgb, Rect},
     keys::{Key, Press},
     rt::limit,
     shared::Shared,
-    sys,
+    sys, tty,
     ui::{first_line, Input, Look, Ui},
 };
 
 pub struct Terminal {
     state: Console,
     cells: &'static [u16],
+    /// Ink and paper of every cell.
+    looks: &'static [u16],
 }
 
-const NONE: Console = Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 0, reserved: 0 };
+const NONE: Console = Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 0, flags: 0 };
 
 fn cell(look: &Look, scale: u32) -> (i32, i32) {
     let face = if scale == 2 { &look.mono_large } else { &look.mono };
@@ -24,13 +27,13 @@ fn cell(look: &Look, scale: u32) -> (i32, i32) {
 
 impl Terminal {
     pub const fn new() -> Self {
-        Self { state: NONE, cells: &[] }
+        Self { state: NONE, cells: &[], looks: &[] }
     }
 
     /// Fetch the grid. Returns true if the shell changed the text size.
     pub fn pull(&mut self) -> bool {
         let before = self.state.scale;
-        (self.state, self.cells) = sys::console();
+        (self.state, self.cells, self.looks) = sys::console();
         before != self.state.scale
     }
 
@@ -62,7 +65,7 @@ impl Terminal {
             return;
         }
         let code = match press.key {
-            Key::PageUp | Key::PageDown | Key::Menu => 0,
+            Key::Menu => 0,
             _ => press.code,
         };
         if code != 0 && !press.mods.alt {
@@ -90,6 +93,9 @@ impl Terminal {
         let (w, h) = cell(look, self.state.scale);
         let face = if self.state.scale == 2 { &look.mono_large } else { &look.mono };
         let (left, top) = (area.x + look.u(10), area.y + look.u(8));
+        // A program that draws the whole screen colors it itself.
+        let whole = self.state.flags & abi::WHOLE_SCREEN != 0;
+        let sixteen = |number: u16, other: u32| tty::SIXTEEN.get((number as usize).wrapping_sub(1)).map_or(other, |&color| rgb(color));
         for y in 0..self.state.rows as i32 {
             let line_y = top + y * h;
             if line_y > ui.g.clip.bottom() || line_y + h < ui.g.clip.y {
@@ -97,7 +103,8 @@ impl Terminal {
             }
             let from = y as usize * CELL_STRIDE;
             let row = self.cells.get(from..from + self.state.cols as usize).unwrap_or_default();
-            let starts = |text: &[u8]| row.len() >= text.len() && row.iter().zip(text).all(|(&a, &b)| a == b as u16);
+            let looks = self.looks.get(from..from + self.state.cols as usize).unwrap_or_default();
+            let starts = |text: &[u8]| !whole && row.len() >= text.len() && row.iter().zip(text).all(|(&a, &b)| a == b as u16);
             // Tint prompts, notices and failures by their fixed prefixes. The
             // current folder may stand in front of a prompt.
             let prompt = if starts(b"~") || starts(b"/") {
@@ -120,19 +127,62 @@ impl Terminal {
                 (ink, 0)
             };
             for (x, &id) in row.iter().enumerate() {
-                if id != b' ' as u16 && id != 0 {
-                    let color = if x < folder {
-                        if plain { ink } else { c.gold }
-                    } else if x < cells {
-                        tint
+                let bits = looks.get(x).copied().unwrap_or(0);
+                let (number, back) = (bits & abi::LOOK_COLOR, bits >> 8);
+                let empty = id == b' ' as u16 || id == 0;
+                if empty && back == 0 && bits & abi::LOOK_UNDERLINED == 0 {
+                    continue;
+                }
+                let at = left + x as i32 * w;
+                let tinted = if x < folder {
+                    if plain { ink } else { c.gold }
+                } else if x < cells {
+                    tint
+                } else {
+                    ink
+                };
+                let (fore, ground) = if plain {
+                    // White on black, black on white where a program colored
+                    // the cell, and the crimson for what is red.
+                    if back != 0 {
+                        (rgb(0), rgb(0xffffff))
+                    } else if matches!(number, 2 | 10) {
+                        (mark, paper)
                     } else {
-                        ink
-                    };
-                    face.glyph(ui.g, &look.ink, left + x as i32 * w, line_y, id, color);
+                        (if number == 0 { tinted } else { ink }, paper)
+                    }
+                } else {
+                    (
+                        match number {
+                            0 => tinted,
+                            abi::LOOK_SWAPPED => paper,
+                            number => sixteen(number, ink),
+                        },
+                        match back {
+                            0 => paper,
+                            abi::LOOK_SWAPPED => ink,
+                            number => sixteen(number, paper),
+                        },
+                    )
+                };
+                if back != 0 {
+                    ui.g.fill(rect(at, line_y, w, h), ground);
+                }
+                if !empty {
+                    face.glyph(ui.g, &look.ink, at, line_y, id, fore);
+                    if bits & abi::LOOK_BOLD != 0 && !(tty::FIRST..=tty::LAST).contains(&id) {
+                        // Bold letters are the same letters, one point wider.
+                        face.glyph(ui.g, &look.ink, at + 1, line_y, id, fore);
+                    }
+                }
+                if bits & abi::LOOK_UNDERLINED != 0 {
+                    ui.g.fill(rect(at, line_y + h - look.u(2), w, look.u(1).max(1)), fore);
                 }
             }
         }
-        let caret = rect(left + self.state.x as i32 * w, top + self.state.y as i32 * h + h - look.u(4), w - 1, look.u(3).max(2));
-        ui.g.fill(caret, if ui.front { mark } else { c.muted });
+        if self.state.flags & abi::CURSOR_HIDDEN == 0 {
+            let caret = rect(left + self.state.x as i32 * w, top + self.state.y as i32 * h + h - look.u(4), w - 1, look.u(3).max(2));
+            ui.g.fill(caret, if ui.front { mark } else { c.muted });
+        }
     }
 }

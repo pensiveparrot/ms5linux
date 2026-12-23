@@ -312,6 +312,12 @@ pub unsafe fn send(target: isize, number: usize, only: bool) -> bool {
     found
 }
 
+/// The terminal has another size. Programs that draw the whole screen ask
+/// for this signal and draw again. All others never notice.
+pub unsafe fn resized() {
+    send(0, 28, false);
+}
+
 /// Ctrl+C asks the programs to stop. Ctrl+\ stops them whatever they do.
 pub unsafe fn interrupt(key: usize) {
     send(0, if key == 28 { 9 } else { crate::signal::INTERRUPT }, false);
@@ -562,6 +568,7 @@ unsafe fn ready(task: usize) -> bool {
         _ => match (*addr_of_mut!(CHILDREN)).get_mut(task.wrapping_sub(1)).and_then(|c| c.space.as_mut()) {
             Some(Memory::Foreign(program)) => {
                 program.due() != 0
+                    || (program.pending | program.signals) & program.awaited != 0
                     || program.wake != 0 && crate::task::ticks() >= program.wake
                     || match program.wait {
                         Wait::Nothing => true,
@@ -582,8 +589,46 @@ unsafe fn ready(task: usize) -> bool {
     }
 }
 
+/// Clocks of programs whose time has come send their signals. Once a tick
+/// this looks at the few that exist.
+unsafe fn alarms() {
+    static mut LOOKED: u64 = 0;
+    let now = crate::task::ticks();
+    if core::mem::replace(&mut *addr_of_mut!(LOOKED), now) == now {
+        return;
+    }
+    // Program, thread and signal of those that are due. What does not fit
+    // stays due until the next tick.
+    let mut due = [(0usize, 0usize, 0usize); 32];
+    let mut count = 0usize;
+    for program in threads() {
+        for index in 0..crate::foreign::TIMERS {
+            let Some(timer) = program.timers.get(index).copied() else { continue };
+            let Some(place) = due.get_mut(count) else { break };
+            if timer.due == 0 || now < timer.due {
+                continue;
+            }
+            if let Some(slot) = program.timers.get_mut(index) {
+                slot.due = if timer.every == 0 { 0 } else { now.saturating_add(timer.every) };
+            }
+            if !timer.silent {
+                *place = (program.group, timer.thread, usize::from(timer.signal));
+                count = count.wrapping_add(1);
+            }
+        }
+    }
+    for &(group, thread, number) in due.iter().take(count) {
+        // The thread that the program named, or the first one for all of them.
+        if let Some(program) = threads().find(|program| program.group == group && (thread == 0 || program.id == thread)) {
+            program.timed |= 1u64.wrapping_shl((number as u32).wrapping_sub(1));
+            program.notify(number, thread != 0);
+        }
+    }
+}
+
 // Alternate the desktop with the others. The rest keep their slot order.
 unsafe fn pick(previous: usize) -> Option<usize> {
+    alarms();
     if previous != DESKTOP && ready(DESKTOP) {
         return Some(DESKTOP);
     }

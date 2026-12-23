@@ -88,7 +88,33 @@ pub struct State {
     pub freed: [usize; 48],
     pub image: usize,
     pub slots: [usize; 64],
+    /// Clocks that send a signal when their time has come.
+    pub timers: [Timer; TIMERS],
+    /// Signals that such a clock sent and nobody took yet.
+    pub timed: u64,
 }
+
+/// A clock of a program. It counts in ticks of the system.
+#[derive(Clone, Copy)]
+pub struct Timer {
+    pub used: bool,
+    /// Nobody is told. The program only asks how much time is left.
+    pub silent: bool,
+    pub signal: u8,
+    /// The thread to tell, or zero for any thread of the program.
+    pub thread: usize,
+    /// What the program wants to get with the signal.
+    pub value: usize,
+    /// Tick of the next signal, or zero while the clock rests.
+    pub due: u64,
+    /// Ticks between signals, or zero for a single one.
+    pub every: u64,
+    /// The clock that the program named: the time of day, or time that only runs on.
+    pub clock: usize,
+}
+/// The first one is the alarm clock that every program has.
+pub const TIMERS: usize = 9;
+pub const NO_TIMER: Timer = Timer { used: false, silent: false, signal: 0, thread: 0, value: 0, due: 0, every: 0, clock: 0 };
 
 /// What a thread sleeps for. A signal or the tick in `wake` ends every wait.
 #[derive(Clone, Copy, PartialEq)]
@@ -146,6 +172,8 @@ pub struct Program {
     pub before: Option<u64>,
     /// Start and size of a stack for signal handlers.
     pub spare: (usize, usize),
+    /// Signals that the thread sleeps for without a handler.
+    pub awaited: u64,
 }
 
 impl Deref for Program {
@@ -226,7 +254,7 @@ impl Program {
         (*state).threads = (*state).threads.wrapping_add(1);
         Self {
             state, id: 0, entry: 0, stack: 0, bases: (0, 0), wait: Wait::Nothing, wake: 0, woken: false, repeating: false,
-            clear: 0, mask: 0, pending: 0, before: None, spare: (0, 0),
+            clear: 0, mask: 0, pending: 0, before: None, spare: (0, 0), awaited: 0,
         }
     }
 
@@ -246,6 +274,8 @@ impl Program {
         addr_of_mut!((*new.state).own).write(own);
         (new.id, new.bases, new.mask, new.spare) = (number_next(false), self.bases, self.mask, self.spare);
         (new.root, new.threads, new.signals, new.group, new.parent) = (root, 1, 0, new.id, self.group);
+        // The clocks of a program stay with it.
+        (new.timers, new.timed) = ([NO_TIMER; TIMERS], 0);
         new.share();
         Some(new)
     }
@@ -446,6 +476,17 @@ impl State {
         Some(())
     }
 
+    /// The processor remembers where pages are. After a page left or lost a
+    /// right, it has to look again. Otherwise the program could go on using a
+    /// page that it gave back, and that someone else may own by then.
+    unsafe fn forget(&self) {
+        let current: usize;
+        asm!("mov {}, cr3", out(reg) current, options(nostack, nomem, preserves_flags));
+        if current & !(PAGE - 1) == self.root {
+            asm!("mov cr3, {}", in(reg) current, options(nostack, preserves_flags));
+        }
+    }
+
     /// Drop the contents of a range. It reads as zeros again.
     pub unsafe fn clear(&mut self, start: usize, end: usize) {
         let mut dropped = 0usize;
@@ -455,6 +496,9 @@ impl State {
             dropped = dropped.wrapping_add(1);
         });
         self.pages = self.pages.wrapping_sub(dropped);
+        if dropped != 0 {
+            self.forget();
+        }
     }
 
     /// Move the contents of a range to new addresses without copying them.
@@ -472,6 +516,7 @@ impl State {
                 Err(gap) => at = (at | gap.wrapping_sub(1)).wrapping_add(1),
             }
         }
+        self.forget();
         Some(())
     }
 
@@ -486,6 +531,7 @@ impl State {
             area.rights = rights;
         }
         self.sweep(start, end, |entry| *entry = *entry & WHERE | flags(rights));
+        self.forget();
         Some(())
     }
 

@@ -192,9 +192,11 @@ Ten-minute tour
         Programs/hello-macos
         cat guests.txt
         Programs/hello-linux one two | grep one
-    A double-click in Files starts them too. Ctrl+C stops a program. Or run
-    Programs/hello-linux loop, press Ctrl+Shift+Esc, select hello-linux in
-    Task Manager and click End task.
+        Programs/hello-linux colors
+    The last line draws a card with the sixteen colors, bold and underlined
+    text and a frame. A double-click in Files starts programs too. Ctrl+C
+    stops a program. Or run Programs/hello-linux loop, press Ctrl+Shift+Esc,
+    select hello-linux in Task Manager and click End task.
  8. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
     0.1+0.2= and expect 0.3.
  9. Open Settings. Try 150%, High contrast and another wallpaper: Tsukiyo,
@@ -230,8 +232,11 @@ What to expect
 - Notepad and shell pipelines handle up to 4 MB of text. Files can be larger.
 - Terminal keeps only the lines you see. Make the window larger for more.
 - There are no accounts, permissions, encryption or backups of old versions.
-- Programs of other systems have to be complete (static) and made for the
-  command line. Others say what they are missing. There are no threads yet.
+- Programs of other systems have to be made for the command line. Linux
+  programs may use threads, child processes and, with a distribution in
+  /home/Linux, shared libraries. Others say what they are missing.
+- Programs that take the whole Terminal, such as Vim and less, work with
+  the keyboard. There is no mouse, scrolling back or Ctrl+Z in them yet.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.
 - The live build keeps files in memory, up to a quarter of the RAM.

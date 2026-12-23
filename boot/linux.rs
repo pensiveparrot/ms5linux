@@ -4,7 +4,7 @@
 //! signals. There is no network. A program that needs something else gets the
 //! usual error, and the shell names the first such call if the program fails.
 use crate::{
-    foreign::{number, Outcome, Program, State, Wait, EXECUTE, HANDLES, LOWEST, PAGE, READ, WRITE},
+    foreign::{number, Outcome, Program, State, Timer, Wait, EXECUTE, HANDLES, LOWEST, NO_TIMER, PAGE, READ, TIMERS, WRITE},
     frames::Run,
     handles::{self, inside, look, Item, Open, Problem, Wish, CHANGES},
     home,
@@ -45,6 +45,10 @@ fn time(clock: usize) -> (u64, u64) {
 }
 
 pub unsafe fn call(state: &mut Program, call: usize, a: [usize; 6]) -> Outcome {
+    if call != 128 {
+        // Only the call that sleeps for signals has some to sleep for.
+        state.awaited = 0;
+    }
     match serve(state, call, a) {
         Ok(outcome) => outcome,
         Err(problem) => {
@@ -482,6 +486,118 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
             }
             0
         }
+        128 => {
+            // Sleep until one of these signals waits, and take it without a handler.
+            let wanted = state.word(a[0]).ok_or(Problem::Address)? as u64 & !(1 << 8 | 1 << 18);
+            let waiting = (state.pending | state.signals) & wanted;
+            if waiting == 0 {
+                if period(state, a[2], 1)?.is_some_and(|ticks| late(state, ticks)) {
+                    state.awaited = 0;
+                    return Err(Problem::Again);
+                }
+                state.awaited = wanted;
+                return Ok(Again(Wait::Time));
+            }
+            let bit = waiting & waiting.wrapping_neg();
+            let number = bit.trailing_zeros().wrapping_add(1) as usize;
+            if state.pending & bit != 0 {
+                state.pending &= !bit;
+            } else {
+                state.signals &= !bit;
+            }
+            let timed = state.timed & bit != 0;
+            state.timed &= !bit;
+            state.awaited = 0;
+            if a[1] != 0 {
+                // Which signal and why. A clock adds its number and what the program gave it.
+                let mut facts = [0usize; 16];
+                if let Some(first) = facts.first_mut() {
+                    *first = number;
+                }
+                let clock = (0..TIMERS).find(|&index| state.timers.get(index).is_some_and(|timer| timer.used && usize::from(timer.signal) == number));
+                if let (true, Some(index), Some([_, why, which, value, ..])) = (timed, clock, facts.first_chunk_mut::<4>()) {
+                    (*why, *which, *value) = (signal::TIMED, index, state.timers.get(index).map_or(0, |timer| timer.value));
+                }
+                give(state, a[1], &facts)?;
+            }
+            number
+        }
+        // --- Clocks that send signals ----------------------------------------
+        37 => {
+            // Seconds until the alarm. Zero puts it to rest. Returns what was left.
+            let now = crate::task::ticks();
+            let timer = state.timers.first_mut().ok_or(Problem::Invalid)?;
+            // Whole seconds, the nearest number, and never zero while the alarm is set.
+            let before = if timer.due == 0 { 0 } else { (timer.due.saturating_sub(now).saturating_mul(TICK).saturating_add(SECOND / 2) / SECOND).max(1) };
+            let due = if a[0] == 0 { 0 } else { now.saturating_add((a[0] as u32 as u64).saturating_mul(SECOND).div_ceil(TICK)) };
+            *timer = Timer { used: true, signal: signal::ALARM as u8, due, ..NO_TIMER };
+            before as usize
+        }
+        36 | 38 => {
+            // The clock of real time. Those that count the work of the program do not exist.
+            if a[0] != 0 {
+                return Err(Problem::Invalid);
+            }
+            let timer = state.timers.first().copied().unwrap_or(NO_TIMER);
+            let old = if call == 36 { a[1] } else { a[2] };
+            if old != 0 {
+                left(state, timer, old, 1000)?;
+            }
+            if call == 38 && a[1] != 0 {
+                if let Some(timer) = state.timers.first_mut() {
+                    *timer = Timer { used: true, signal: signal::ALARM as u8, ..NO_TIMER };
+                }
+                set(state, 0, a[1], 1000, false)?;
+            }
+            0
+        }
+        222 => {
+            let place = (1..TIMERS).find(|&index| state.timers.get(index).is_some_and(|timer| !timer.used)).ok_or(Problem::Again)?;
+            let mut timer = Timer { used: true, signal: signal::ALARM as u8, value: place, clock: a[0], ..NO_TIMER };
+            if a[1] != 0 {
+                // What to give with the signal, then the signal and how to tell.
+                let (value, kinds) = state.word(a[1]).zip(state.word(a[1].wrapping_add(8))).ok_or(Problem::Address)?;
+                let number = kinds as u32 as usize;
+                timer.value = value;
+                match kinds >> 32 {
+                    0 => {}
+                    1 => timer.silent = true,
+                    4 => timer.thread = small(state, a[1].wrapping_add(16))? as usize,
+                    _ => return Err(Problem::Invalid),
+                }
+                if !timer.silent {
+                    if !(1..=64).contains(&number) {
+                        return Err(Problem::Invalid);
+                    }
+                    timer.signal = number as u8;
+                }
+            }
+            give_small(state, a[2], place)?;
+            if let Some(slot) = state.timers.get_mut(place) {
+                *slot = timer;
+            }
+            0
+        }
+        223..=226 => {
+            let timer = state.timers.get(a[0]).copied().filter(|timer| timer.used && a[0] != 0).ok_or(Problem::Invalid)?;
+            match call {
+                223 => {
+                    if a[3] != 0 {
+                        left(state, timer, a[3], 1)?;
+                    }
+                    set(state, a[0], a[2], 1, a[1] & 1 != 0)?;
+                }
+                224 => left(state, timer, a[1], 1)?,
+                226 => {
+                    if let Some(slot) = state.timers.get_mut(a[0]) {
+                        *slot = NO_TIMER;
+                    }
+                }
+                // Signals that came too late to count are not counted.
+                _ => {}
+            }
+            0
+        }
         202 => return lock(state, a),
         24 => {
             schedule::YIELD = true;
@@ -697,8 +813,9 @@ unsafe fn control(state: &mut State, a: [usize; 6]) -> Result<usize, Problem> {
         0x5401 if screen => state.write(a[2], &terminal.mode).ok_or(Problem::Address)?,
         0x5402..=0x5404 if screen => state.read(a[2], &mut terminal.mode).ok_or(Problem::Address)?,
         0x5413 if screen => {
-            let (columns, rows) = crate::console::size().unwrap_or((80, 25));
-            give(state, a[2], &[rows | columns << 16])?;
+            // Rows and columns of letters, then the points that they cover.
+            let [columns, rows, width, height] = crate::console::extent();
+            give(state, a[2], &[rows | columns << 16 | width << 32 | height << 48])?;
         }
         0x541b => {
             let ready = state.ready(a[0])? & 1;
@@ -798,6 +915,32 @@ unsafe fn period(state: &mut State, at: usize, unit: u64) -> Result<Option<u64>,
 unsafe fn until(state: &mut State, at: usize, clock: usize) -> Result<u64, Problem> {
     let (now, then) = (time(clock), period(state, at, 1)?.ok_or(Problem::Address)?);
     Ok(then.saturating_sub(now.0.saturating_mul(SECOND).saturating_add(now.1) / TICK))
+}
+
+/// Write what is left of a clock: the time between its signals and the time
+/// to the next one, each as seconds and a rest in some unit.
+unsafe fn left(state: &mut State, timer: Timer, to: usize, unit: u64) -> Result<(), Problem> {
+    let now = crate::task::ticks();
+    let span = |ticks: u64| {
+        let whole = ticks.saturating_mul(TICK);
+        [(whole / SECOND) as usize, (whole % SECOND / unit.max(1)) as usize]
+    };
+    let ([a, b], [c, d]) = (span(timer.every), span(if timer.due == 0 { 0 } else { timer.due.saturating_sub(now).max(1) }));
+    give(state, to, &[a, b, c, d]).map(|_| ())
+}
+
+/// Set a clock from the same two times. Zero as the second one puts it to
+/// rest. That one may also be a moment on the clock that the program named.
+unsafe fn set(state: &mut State, index: usize, from: usize, unit: u64, moment: bool) -> Result<(), Problem> {
+    let first = from.wrapping_add(16);
+    let every = period(state, from, unit)?.ok_or(Problem::Address)?;
+    let resting = state.word(first).zip(state.word(first.wrapping_add(8))).ok_or(Problem::Address)? == (0, 0);
+    let clock = state.timers.get(index).map_or(0, |timer| timer.clock);
+    let wait = if moment { until(state, first, clock)? } else { period(state, first, unit)?.ok_or(Problem::Address)? };
+    let now = crate::task::ticks();
+    let timer = state.timers.get_mut(index).ok_or(Problem::Invalid)?;
+    (timer.every, timer.due) = (every, if resting { 0 } else { now.saturating_add(wait).max(1) });
+    Ok(())
 }
 
 /// Start the clock of a call, or tell whether its time is over.

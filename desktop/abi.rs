@@ -11,7 +11,7 @@ pub const STACK_TOP: usize = REGION + 0x2000_0000;
 pub const STACK_PAGES: usize = 64;
 pub const ARENA: usize = REGION + 0x3000_0000;
 /// The back buffer follows the exchange block, one u32 per pixel, no padding.
-pub const PIXELS: usize = ARENA + 0x10000;
+pub const PIXELS: usize = ARENA + 0x20000;
 
 /// Storage after the pixel layers: glyphs and pictures, then file contents.
 pub const DRAWING: usize = 8 << 20;
@@ -22,7 +22,7 @@ pub const WAIT: usize = 64; // (ticks | WATCH_CONSOLE) -> WAKE_* bits, zero afte
 pub const EVENT: usize = 65; // () -> packed event, zero when the queue is empty
 pub const PRESENT: usize = 66; // (x | y<<16 | w<<32 | h<<48) copies a rectangle
 pub const INFO: usize = 67; // () fills Exchange::info
-pub const CONSOLE: usize = 68; // () fills the console state and cells
+pub const CONSOLE: usize = 68; // () fills the console state, cells and looks
 pub const RESIZE: usize = 69; // (columns | rows<<16)
 pub const KEY: usize = 70; // (code) queues one shell input event
 pub const FILES: usize = 71; // () fills both file tables
@@ -170,8 +170,21 @@ pub struct Console {
     pub scale: u32,
     pub contrast: u32,
     pub changes: u32,
-    pub reserved: u32,
+    pub flags: u32,
 }
+
+/// Bits of Console::flags. A program hides the cursor, or it draws the whole
+/// screen itself and no row is tinted by how it begins.
+pub const CURSOR_HIDDEN: u32 = 1;
+pub const WHOLE_SCREEN: u32 = 2;
+
+/// Bits of a look: the number of the ink, bold and underlined letters, and
+/// the number of the paper. Zero is the usual color, 1 to 16 are the sixteen
+/// colors of a terminal, and 17 is the usual color of the other side.
+pub const LOOK_COLOR: u16 = 0x1f;
+pub const LOOK_BOLD: u16 = 0x40;
+pub const LOOK_UNDERLINED: u16 = 0x80;
+pub const LOOK_SWAPPED: u16 = 17;
 
 /// Kinds of items in the file tree.
 pub const FILE: u32 = 1;
@@ -268,6 +281,8 @@ pub struct Exchange {
     pub files: [File; FILE_COUNT],
     pub previous: [File; FILE_COUNT],
     pub cells: [u16; CELL_STRIDE * CELL_ROWS],
+    /// Ink and paper of every cell, in the low and the high byte.
+    pub looks: [u16; CELL_STRIDE * CELL_ROWS],
     pub tasks: [Task; TASK_COUNT],
 }
 const _: () = assert!(core::mem::size_of::<Exchange>() <= PIXELS - ARENA);

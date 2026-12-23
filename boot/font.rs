@@ -11,8 +11,26 @@ pub fn glyph_id(ch: char) -> u16 {
             ch as u16
         }
         0x1100..=0x1112 | 0x1161..=0x1175 | 0x11a8..=0x11c2 | 0xac00..=0xd7a3 => ch as u16,
+        // Lines of frames, blocks and shades. Whoever shows them draws them
+        // from edge to edge of a cell and never asks for their rows here.
+        0x2500..=0x2570 | 0x2574..=0x259f => ch as u16,
         0x20ac => 128,
         0x2028 => 0xb6, // a stored line break shows as a pilcrow
+        // Signs without a picture of their own show as the nearest one that has.
+        0x2018..=0x201b | 0x2032 => b'\'' as u16,
+        0x201c..=0x201f | 0x2033 => b'"' as u16,
+        0x2010..=0x2015 | 0x2212 => b'-' as u16,
+        0x2022 | 0x2219 | 0x25cf | 0x25e6 => 0xb7,
+        0x2039 | 0x2190 | 0x25c0 | 0x25c1 | 0x276e => b'<' as u16,
+        0x203a | 0x2192 | 0x25b6 | 0x25b7 | 0x276f => b'>' as u16,
+        0x2191 | 0x25b2 | 0x25b3 => b'^' as u16,
+        0x2193 | 0x25bc | 0x25bd => b'v' as u16,
+        0x2571 => b'/' as u16,
+        0x2572 => b'\\' as u16,
+        0x2573 | 0x2715..=0x2718 => b'x' as u16,
+        0x25c6 | 0x25c7 | 0x2605 | 0x2606 | 0x2731 => b'*' as u16,
+        0x2026 => 133,
+        0x2713 | 0x2714 => 134,
         _ => UNKNOWN,
     }
 }
@@ -207,6 +225,9 @@ pub fn rows(id: u16) -> [u8; 8] {
     let byte = id as u8;
     match byte {
         128 => 0x07081e081e080700,
+        // Three points, and the mark for done.
+        133 => 0x0000000000151500,
+        134 => 0x0001010214080000,
         _ if id == UNKNOWN => 0x1f11151115111f00,
         160..=191 => SYMBOLS
             .get(byte.wrapping_sub(160) as usize)

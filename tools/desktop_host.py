@@ -13,9 +13,10 @@ NAMED = {
     "esc": (0x01, 0, 27), "backspace": (0x0e, 0, 8), "tab": (0x0f, 0, 9), "enter": (0x1c, 0, 13),
     "ctrl": (0x1d, 0, 0), "shift": (0x2a, 0, 0), "alt": (0x38, 0, 0), "space": (0x39, 0, 32),
     "f2": (0x3c, 0, 0), "f3": (0x3d, 0, 0), "f4": (0x3e, 0, 0), "f5": (0x3f, 0, 7), "f6": (0x40, 0, 12),
-    "home": (0x47, 1, 1), "up": (0x48, 1, 16), "pageup": (0x49, 1, 0), "left": (0x4b, 1, 2),
-    "right": (0x4d, 1, 6), "end": (0x4f, 1, 5), "down": (0x50, 1, 14), "pagedown": (0x51, 1, 0),
-    "delete": (0x53, 1, 4), "super": (0x5b, 1, 0), "menu": (0x5d, 1, 0),
+    # Keys that are no letters travel as 0x300 plus their number in boot/term.rs.
+    "home": (0x47, 1, 0x305), "up": (0x48, 1, 0x301), "pageup": (0x49, 1, 0x309), "left": (0x4b, 1, 0x304),
+    "right": (0x4d, 1, 0x303), "end": (0x4f, 1, 0x306), "down": (0x50, 1, 0x302), "pagedown": (0x51, 1, 0x30a),
+    "insert": (0x52, 1, 0x307), "delete": (0x53, 1, 0x308), "super": (0x5b, 1, 0), "menu": (0x5d, 1, 0),
 }
 PLAIN = "\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./"
 UPPER = "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?"

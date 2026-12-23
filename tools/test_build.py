@@ -1,6 +1,7 @@
 """Check the layout assumptions used to install bootstrap page permissions."""
 from struct import pack_into, unpack_from
 import os
+import re
 import subprocess
 import sys
 from unicodedata import normalize
@@ -107,14 +108,19 @@ class DesktopEvidence(unittest.TestCase):
                 verify_desktop({**files, key: invalid})
 
 
-class ConsoleGrid(unittest.TestCase):
-    def test_reshaping_keeps_text_and_cursor(self):
+class Terminal(unittest.TestCase):
+    def test_language_sheet_grid_and_signs(self):
+        """The terminal of the kernel and the desktop, with overflow checks on:
+        what the output of programs means, how it changes the sheet of cells,
+        how a sheet takes another size, and how the signs for frames are drawn."""
         rustc, _ = toolchain()
         with TemporaryDirectory() as folder:
-            exe = Path(folder)/"grid.exe"
-            subprocess.run([rustc, "--edition=2021", "-Dwarnings", "--test",
-                            OUT.parent/"boot/grid.rs", "-o", exe], check=True)
-            subprocess.run([exe], check=True, timeout=30)
+            exe = Path(folder)/"terminal.exe"
+            subprocess.run([rustc, "--edition=2021", "-Dwarnings", "-Coverflow-checks=yes", "--test",
+                            OUT.parent/"tools/check_terminal.rs", "-o", exe], check=True)
+            result = subprocess.run([exe], check=True, timeout=120, capture_output=True, text=True)
+            passed = re.search(r"test result: ok\. (\d+) passed; 0 failed", result.stdout)
+            self.assertTrue(passed and int(passed[1]) >= 28, result.stdout[-600:])
 
 
 class PowerEvidence(unittest.TestCase):

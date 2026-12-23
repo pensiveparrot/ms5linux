@@ -30,6 +30,7 @@ mod rt;
 mod shared;
 mod sky;
 mod sys;
+mod tty;
 mod typeface;
 mod ui;
 #[allow(dead_code)] // file checks stay in the kernel

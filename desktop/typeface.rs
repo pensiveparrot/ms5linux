@@ -330,7 +330,25 @@ impl Face {
         text
     }
 
+    /// Lines of frames, blocks and shades. They reach from edge to edge of
+    /// their cell, so that those of neighbors meet.
+    fn sign(&self, g: &mut Canvas, x: i32, y: i32, id: u16, color: u32) {
+        let width = if self.cell != 0 { self.cell } else { floor(9.0 * self.scale + 0.5) };
+        if let Some(crate::tty::Block::Shade(quarters)) = crate::tty::block(id) {
+            return g.fill(rect(x, y, width, self.height), crate::gfx::fade(color, 64 * quarters as u32));
+        }
+        let thin = floor(1.25 * self.scale + 0.5).max(1);
+        let mut pieces = [(0, 0, 0, 0); 8];
+        let count = crate::tty::pieces(id, width, self.height, thin, &mut pieces);
+        for &(left, top, wide, high) in pieces.iter().take(count) {
+            g.fill(rect(x + left, y + top, wide, high), color);
+        }
+    }
+
     pub fn glyph(&self, g: &mut Canvas, ink: &Ink, x: i32, y: i32, id: u16, color: u32) {
+        if (crate::tty::FIRST..=crate::tty::LAST).contains(&id) {
+            return self.sign(g, x, y, id, color);
+        }
         let baseline = y + self.ascent;
         if let Some(mask) = char::from_u32(id as u32).and_then(|ch| self.mask(ch)) {
             let area = rect(x + mask.left as i32, baseline - floor(10.0 * self.scale + 0.5) + mask.top as i32, mask.w as i32, mask.h as i32);

@@ -43,7 +43,7 @@ const HELPER: usize = 0x7f00_0000_0000;
 /// Most text that a program can get as arguments and settings.
 pub const TEXTS: usize = 128 << 10;
 /// Settings of a program that the shell starts.
-pub const SETTINGS: &[u8] = b"HOME=/home\0PATH=/home/Programs:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0TERM=dumb\0LANG=C.UTF-8\0USER=user\0SHELL=/bin/sh\0";
+pub const SETTINGS: &[u8] = b"HOME=/home\0PATH=/home/Programs:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0TERM=xterm\0LANG=C.UTF-8\0USER=user\0SHELL=/bin/sh\0";
 pub const STUBS: usize = 0x7ffe_0000_0000;
 pub const BLOCK: usize = 0x7ffe_0010_0000;
 

@@ -43,10 +43,14 @@ mod process;
 mod schedule;
 mod search;
 mod serial;
+mod sheet;
 mod signal;
 mod task;
+mod term;
 mod text;
 mod traps;
+#[path = "../desktop/tty.rs"]
+mod tty;
 mod vfs;
 mod win32;
 mod vmmdev;

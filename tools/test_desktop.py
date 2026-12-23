@@ -2,6 +2,7 @@
 
 Every `labels` call also compares the display with a full repaint, so a missed
 repaint fails whichever test touches it."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_HALF_EVEN, Context, Decimal
 from pathlib import Path
@@ -1363,8 +1364,12 @@ class Terminal(unittest.TestCase):
             d.key("super+t")
             d.type("ls -a\n")
             d.key("up", "left", "home", "end", "delete", "backspace", "esc", "tab", "ctrl+u", "f5")
-            codes = [*b"ls -a", 13, 16, 2, 1, 5, 4, 8, 27, 9, 21, 7]
+            # Keys that are no letters travel as 0x300 plus their number.
+            codes = [*b"ls -a", 13, 0x301, 0x304, 0x305, 0x306, 0x308, 8, 27, 9, 21, 7]
             self.assertEqual(d.ask("keys"), [f"keys {codes}"])
+            # Programs that page through text get these keys too.
+            d.key("pageup", "pagedown", "insert", "down", "right", "menu")
+            self.assertEqual(d.ask("keys"), [f"keys {[0x309, 0x30a, 0x307, 0x302, 0x303]}"])
             d.key("alt+tab", "super+t", "ctrl+v")
             self.assertEqual(d.ask("keys"), ["keys []"])
 
@@ -1376,6 +1381,84 @@ class Terminal(unittest.TestCase):
             self.assertEqual(d.ask("keys"), [f"keys {[*b'echo hi']}"])
             d.ask("print \\nnew output line")
             self.assertGreater(d.pixels, 100_000)
+            d.labels()
+
+    def window(self, d, image):
+        """How many points of the front window have each color."""
+        d.shot(image)
+        data, (x, y, w, h) = image.read_bytes().split(b"255\n", 1)[1], d.front()
+        count = Counter()
+        for row in range(y, y + h):
+            line = data[(row*d.size[0] + x)*3:(row*d.size[0] + x + w)*3]
+            count.update(line[at:at+3].hex() for at in range(0, len(line), 3))
+        return count
+
+    def test_programs_draw_with_colors_and_frames(self):
+        with TemporaryDirectory() as folder, Desk() as d:
+            image = Path(folder)/"screen.ppm"
+            d.key("super+t")
+            before = self.window(d, image)
+            green, blue, yellow = "8fb89a", "7f96bd", "f0dcae"
+            self.assertEqual([before[green], before[blue], before[yellow]], [0, 0, 0])
+            # Two full blocks in green, four cells of blue paper, and a frame
+            # in bright yellow whose lines meet.
+            d.ask("program \\e[32m\u2588\u2588\\e[0m \\e[44m    \\e[0m\\n"
+                  "\\e[1;33m\u250c\u2500\u2500\u2510\\n\u2514\u2500\u2500\u2518\\e[0m\\n")
+            # They follow the prompt in the second row. The frame is below.
+            self.assertEqual([d.ask(f"look {x} 1") for x in (5, 8, 11)], [["look 3 0"], ["look 0 5"], ["look 0 5"]])
+            self.assertEqual(d.ask("look 1 2"), [f"look {12 | 0x40} 0"])
+            after = self.window(d, image)
+            cell = after[green]//2
+            self.assertGreater(cell, 100)
+            self.assertEqual(after[blue], 4*cell)
+            # Both rows of the frame: two corners with two arms, two lines from edge to edge.
+            self.assertGreater(after[yellow], 0)
+            self.assertEqual(after[yellow] % 2, 0)
+            d.labels()
+            # Underlined and swapped letters, and letters drawn with a set of signs.
+            d.ask("program \\e[4munder\\e[24m \\e[7m swapped \\e[27m \\e(0lqk\\e(B\\n")
+            self.assertIn("under  swapped  \u250c\u2500\u2510", [line[4:] for line in d.ask("grid")])
+            self.assertGreater(self.window(d, image)["eae6e9"], after["eae6e9"] + 5*cell)
+            d.labels()
+            # High contrast shows colored cells black on white.
+            d.key("super+i")
+            d.click("High contrast")
+            d.key("alt+f4")
+            plain = self.window(d, image)
+            self.assertEqual([plain[green], plain[blue], plain[yellow]], [0, 0, 0])
+            self.assertGreaterEqual(plain["ffffff"], 4*cell)
+            d.labels()
+
+    def test_a_program_takes_the_whole_screen_and_gives_it_back(self):
+        with TemporaryDirectory() as folder, Desk() as d:
+            image = Path(folder)/"screen.ppm"
+            d.key("super+t")
+            rows = lambda: [line[4:] for line in d.ask("grid")]
+            before, crimson = rows(), self.window(d, image)["bf2e43"]
+            # An editor: the second screen, no cursor, a status line at the bottom.
+            d.ask("program \\e[?1049h\\e[H\\e[2J\\e[?25lfirst line\\e[2;1H~\\e[3;1H~\\e[5;1H\\e[7m notes.txt \\e[m")
+            self.assertEqual(rows()[:5], ["first line", "~", "~", "", " notes.txt"])
+            # The mark of the prompt and the cursor are gone, and with them
+            # most of the crimson in the window.
+            self.assertLess(self.window(d, image)["bf2e43"], crimson//2)
+            d.labels()
+            # It asks where the cursor is, and the answer arrives as typed keys.
+            d.ask("keys")
+            d.ask("program \\e[4;7H\\e[6n")
+            self.assertEqual(d.ask("keys"), [f"keys {[*b'\x1b[4;7R']}"])
+            # The window changes its size while the program draws.
+            d.key("super+up")
+            d.ask("program \\e[H\\e[2Jwide")
+            self.assertEqual(rows()[0], "wide")
+            d.key("super+down")
+            d.ask("program \\e[?25h\\e[?1049l")
+            self.assertEqual(rows(), before)
+            d.labels()
+            # A program that ends without tidying up leaves no trace either.
+            d.ask("program \\e[?1049h\\e[?25l\\e[41mstuck\\e[")
+            d.ask("calm")
+            self.assertEqual(rows(), before)
+            self.assertEqual(self.window(d, image)["bf2e43"], crimson)
             d.labels()
 
     def test_help_fits_the_window(self):
@@ -1429,7 +1512,9 @@ class Endurance(unittest.TestCase):
                 elif kind < .97:
                     d.wait(rng.randrange(1, 400))
                 else:
-                    d.ask("print line of output\\n")
+                    d.ask(rng.choice(("print line of output\\n", "calm", "program \\e[?1049l",
+                                      "program \\e[1;31mred\\e[0m \\e[44m paper \\e[m \u2554\u2550\u2557\\n",
+                                      "program \\e[?1049h\\e[2J\\e[3;3H\\e[7m whole \\e[m\\e[?25l")))
                 if step % 9 == 0:
                     if trace:
                         trace(d, step)

@@ -1,4 +1,5 @@
 //! Decode the translated PS/2 keyboard on the VirtualBox PC profile.
+use crate::term;
 use core::arch::asm;
 
 static mut SHIFT: u8 = 0;
@@ -177,6 +178,8 @@ pub enum Key {
     Text(char),
     Korean(u8),
     Commit,
+    /// A key that is no letter, by its number in term.rs.
+    Other(u8),
 }
 
 /// Does the controller hold a byte that nobody has fetched?
@@ -223,13 +226,16 @@ pub fn decode(scan: u8) -> Option<Key> {
                 if compose.is_none() {
                     match scan {
                         0x1c => return Some(Key::Text('\r')),
-                        0x47 => return Some(Key::Text('\x01')), // Home
-                        0x4b => return Some(Key::Text('\x02')), // Left
-                        0x53 => return Some(Key::Text('\x04')), // Delete
-                        0x4f => return Some(Key::Text('\x05')), // End
-                        0x4d => return Some(Key::Text('\x06')), // Right
-                        0x48 => return Some(Key::Text('\x10')), // Up, like serial Ctrl-P
-                        0x50 => return Some(Key::Text('\x0e')), // Down, like serial Ctrl-N
+                        0x47 => return Some(Key::Other(term::HOME)),
+                        0x48 => return Some(Key::Other(term::UP)),
+                        0x49 => return Some(Key::Other(term::PAGE_UP)),
+                        0x4b => return Some(Key::Other(term::LEFT)),
+                        0x4d => return Some(Key::Other(term::RIGHT)),
+                        0x4f => return Some(Key::Other(term::END)),
+                        0x50 => return Some(Key::Other(term::DOWN)),
+                        0x51 => return Some(Key::Other(term::PAGE_DOWN)),
+                        0x52 => return Some(Key::Other(term::INSERT)),
+                        0x53 => return Some(Key::Other(term::DELETE)),
                         _ => {}
                     }
                 }

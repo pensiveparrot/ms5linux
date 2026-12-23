@@ -44,7 +44,7 @@ The live ISO starts the desktop by itself. On a persistent guest type `desktop` 
 - **Windows.** Drag titles to move. Drag to the left, right or top edge to snap. Double-click a title to maximize. Drag any edge to resize. Super with the arrow keys snaps, maximizes and restores. Alt+Tab switches, Alt+F4 closes and Super+D shows the desktop. Hover over a taskbar button for a preview.
 - **Files.** Browse [folders](#folders-and-files) with a path bar, history buttons and a details pane that previews text. Select several items with Ctrl, Shift or Ctrl+A. Drag them onto a folder, a place on the left or the trash, and hold Ctrl to copy. Right-click for the menu. Ctrl+X, Ctrl+C and Ctrl+V move and copy, Ctrl+Shift+N makes a folder, F2 renames, Delete moves to the trash and Ctrl+Z takes the last change back. Ctrl+F searches names and the contents of text files below the current folder. Down goes to the results and Esc clears the search. When a name is taken you choose to keep both, replace, skip or cancel. **System** holds the 32 settings files and **Earlier versions** restores what their last change replaced.
 - **Notepad.** Edit text files of up to 4 MB with find, replace, undo and a choice of fixed or proportional letters. Windows line endings and byte order marks stay as they were. Notepad keeps a draft of unsaved text every few seconds and offers it after a crash. It asks before it replaces a file that changed in the meantime, and it refuses to open files that are not text.
-- **Terminal.** The ordinary ms5linux shell. Resizing the window changes its grid and wraps longer lines. Lines that leave the top are gone, so send long output through `head` or `tail` or into a file. Ctrl+V pastes the first line of the clipboard. `open NAME` shows a file or folder in its window. Type `probe-desktop` to crash the desktop on purpose and check that the text console returns.
+- **Terminal.** The ordinary ms5linux shell, and a terminal for the programs that it starts: they color their text, draw frames and take the whole window. Resizing the window changes its grid, wraps longer lines and tells the programs. Lines that leave the top are gone, so send long output through `head` or `tail` or into a file. Ctrl+V pastes the first line of the clipboard. `open NAME` shows a file or folder in its window. Type `probe-desktop` to crash the desktop on purpose and check that the text console returns.
 - **Virtual Machines.** Create, edit and delete the same MS5VM001 plans as `vm`. Names, limits and disk estimates follow the shell. **Start** stays disabled because this build cannot run guests.
 - **Calculator.** Standard mode computes in decimal with 32 significant digits and shows 16, so 0.1 + 0.2 is 0.3. Programmer mode works on 64-bit values in four bases and wraps on overflow.
 - **Settings.** 100 to 200 percent interface size, seven backgrounds with previews or a new character every hour, high contrast, pointer speed, swapped buttons and the keyboard layout. **Save settings** writes one file, `desktop.cfg`. Changes otherwise last until the desktop closes. Sizes that would not fit the display are not offered, and windows return to their place when you go back to an earlier size. **Storage** shows the space under /home and compares every file with its checksum.
@@ -1690,7 +1690,7 @@ The handoff loads CR3 and switches RSP to the aligned stack top before calling k
 
 boot/console.rs records the UEFI Graphics Output Protocol framebuffer before the final memory map. After the kernel takes control it writes 32-bit RGB or BGR pixels directly. The console supports the current firmware mode only. It requires a linear buffer below 4 GiB, 640 to 4096 pixels wide and 400 to 2160 pixels high. Unsupported modes fall back to COM1. The default mode on this host was 1024 by 768. Earlier boot faults still require serial diagnostics.
 
-boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 supplement (U+00A0 through U+00FF), €, and the 69 modern Greek letters and monotonic forms in U+0386 through U+03CE. A separate 10 by 16 pixel renderer builds all 11,172 modern Hangul syllables from consonant and vowel components in the same cell. Non-breaking space is blank. The font combines the 53 Latin-1 base-letter and accent pairs into the same glyphs as their precomposed forms. Unsupported glyphs use a placeholder. Each cell stores a glyph ID and the grouping state so editing and scrolling retain the preceding character's context. The renderer stores up to 160 by 80 character cells. Scrolling compares adjacent rows and redraws changes without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
+boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 supplement (U+00A0 through U+00FF), €, and the 69 modern Greek letters and monotonic forms in U+0386 through U+03CE. A separate 10 by 16 pixel renderer builds all 11,172 modern Hangul syllables from consonant and vowel components in the same cell. Non-breaking space is blank. The font combines the 53 Latin-1 base-letter and accent pairs into the same glyphs as their precomposed forms. Unsupported glyphs use a placeholder. Curved quotes, dashes, bullets and arrows show as the nearest sign that the font has. The signs for frames, blocks and shades in U+2500 through U+259F are no glyphs. The console draws them as rectangles from edge to edge of a cell, so the lines of neighbors meet. Each cell stores a glyph ID, the grouping state so editing and scrolling retain the preceding character's context, and the ink and paper that a program chose. boot/sheet.rs keeps up to 160 by 80 cells and a second screen of the same size for programs that draw the whole display. The console remembers what every cell shows and paints the cells that differ after each piece of output, without reading video memory. The header and footer stay fixed. The console has no scrollback or display mode switching.
 
 ### Keyboard layouts and display checks
 
@@ -1913,27 +1913,46 @@ Type the path of a program, or `run NAME ARGUMENTS`. A command with a slash is a
 
 | Format | Accepted | Refused with a reason |
 | --- | --- | --- |
-| ELF64 for x86-64 | Fixed (`ET_EXEC`) from 64 KiB to 1 GiB or above 4 GiB, and position independent without an interpreter | `PT_INTERP`, other processors, parts that overlap or lie outside the file |
+| ELF64 for x86-64 | Fixed (`ET_EXEC`) from 64 KiB to 1 GiB or above 4 GiB, and position independent. A file that names an interpreter (`PT_INTERP`) gets it from `/home/Linux`, with the shared libraries that it loads | Other processors, parts that overlap or lie outside the file, an interpreter that is not there |
 | PE32+ for x86-64 | Console subsystem. Imports are matched with 65 functions of kernel32.dll. Others may be imported but not called | Other subsystems and processors |
 | Mach-O for x86-64 | Executables that start with `LC_UNIXTHREAD` | Files that name a loader or a library |
 
 **Linux calls**
 
-- Files: read, write, readv, writev, pread64, pwrite64, open, openat, close, stat, fstat, lstat, newfstatat, lseek, truncate, ftruncate, access, faccessat, faccessat2, dup, dup2, dup3, fcntl, utimensat, and readlink for the program's own file.
-- Folders: getdents64, getcwd, chdir, mkdir, mkdirat, rmdir, unlink, unlinkat, rename, renameat and renameat2.
-- Terminal: ioctl for mode and size, and poll.
-- Memory: brk, mmap, mprotect, munmap and madvise.
-- Time: clock_gettime, clock_getres, gettimeofday, time, nanosleep and clock_nanosleep.
-- Identity and limits: uname, sysinfo, getpid, gettid, getppid, the user and group numbers, getrlimit, prlimit64, sched_getaffinity, sched_yield, arch_prctl, set_tid_address, set_robust_list, futex for a single thread, getrandom, exit and exit_group.
-- Accepted without an effect: signal calls, chmod, chown, umask, setsid, fsync, fdatasync and sync, because every write is on the disk already.
+The kernel answers 189 call numbers. These do what they do on Linux:
 
-Everything else returns "function not implemented". If the program then fails, the shell names the first such call.
+- Files: read, write, readv, writev, pread64, pwrite64, open, openat, creat, close, close_range, stat, fstat, lstat, newfstatat, lseek, truncate, ftruncate, fallocate, access, faccessat, faccessat2, dup, dup2, dup3, fcntl, utime, utimes, futimesat, utimensat, statfs and fstatfs.
+- Folders and links: getdents64, getcwd, chdir, fchdir, mkdir, mkdirat, rmdir, unlink, unlinkat, rename, renameat, renameat2, symlink, symlinkat, readlink and readlinkat.
+- Terminal and waiting: ioctl for the mode, the size in letters and points and the bytes that wait, poll, ppoll, select, pselect6, the epoll calls, eventfd, pipe and pipe2.
+- Memory: brk, mmap, mremap, mprotect, munmap and madvise. A page that left, or lost a right, is gone for the processor at once.
+- Programs and threads: fork, vfork, clone, execve, wait4, exit, exit_group, futex, set_tid_address, set_robust_list, arch_prctl, sched_yield, getpid, gettid and getppid.
+- Signals: rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigpending, rt_sigsuspend, rt_sigtimedwait, sigaltstack, pause, kill, tkill and tgkill.
+- Time and clocks: clock_gettime, clock_getres, gettimeofday, time, times, nanosleep, clock_nanosleep, alarm, getitimer, setitimer, timer_create, timer_settime, timer_gettime, timer_getoverrun and timer_delete. A program has one alarm clock and up to eight clocks of its own. They tell the whole program, one thread or nobody, once or again and again.
+- Identity and limits: uname, sysinfo, getrusage, the user and group numbers, getrlimit, prlimit64, sched_getaffinity, getcpu and getrandom.
+- Saving: fsync, fdatasync, sync and syncfs write what a program still holds.
+- Accepted without an effect: chmod, chown and their relatives, umask, setsid, setpgid, flock, and the calls that set a user, a group or a priority.
 
-**Differences from Linux:** `/home` is the only folder, plus `/dev/null` and `/dev/tty`. There are no owners, links or modes. Mappings that are writable and executable at the same time are refused. A write is on the disk when the call returns. Time that is not the time of day advances in steps of 16 ms. `getrandom` needs the RDRAND instruction and fails without it.
+link, mknod, chroot and mount are refused as not allowed, sockets as "no network". Everything else returns "function not implemented". If the program then fails, the shell names the first such call.
 
-A program may use all memory except 16 MB that the system keeps, 192 separate areas, 16 open files and 280 bytes of arguments. Its stack is 8 MB. One such program runs at a time.
+**The terminal** of a program is the text console or the Terminal window. [The design](design.md#terminal) describes it. `TERM` is `xterm`. What a program writes passes a parser for the sequences that xterm and the Linux console share:
 
-`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, pipelines of the three samples with the filters of the shell and with each other, output into files, a script that names its interpreter, and `samples/check.rs` with its 95 checks, which also start child processes and threads, send signals and fill pipes. One of them covers 250 MiB of low memory with pages of the program, filled with ones, and sleeps. The kernel keeps its notes about a program in that region and must still read its own. Files placed in `build/third-party` join the test disk.
+- Letters, return, line feed, backspace, tab and bell. Line feeds also return to the first column while the program leaves that mode on.
+- The cursor: up, down, left, right, to a row, a column or both, to the next or previous line, forward and back by tabs, remember and restore.
+- Erasing: the screen or a line from the cursor, up to the cursor or whole, and a number of cells. Empty cells take the paper of the pen.
+- Inserting and deleting lines and cells, scrolling up and down, a part of the screen that scrolls alone, index and reverse index, and the mode in which letters push the rest of their row.
+- The pen: sixteen colors for ink and paper, the 256 colors and colors by their parts as the nearest of those, bold, faint, underlined and swapped. Slanted, blinking, hidden and crossed out letters look as usual.
+- Modes: the second screen (47, 1047, 1049), the cursor shown or hidden (25), wrapping at the last column (7), and the second form of the cursor keys (1). Others are accepted and do nothing, among them the mouse and marks around pasted text.
+- The set of drawing signs that programs choose with `ESC ( 0`, and repeating the last letter.
+- Questions: where the cursor is, whether the terminal works, and what kind it is. The answers arrive as typed keys. Text that the system prints itself gets none.
+- Titles and other texts for the terminal are swallowed, and so is every sequence that is not in this list.
+
+Keys that are no letters arrive as a terminal sends them: `ESC [ A` to `D` for the cursor keys, `ESC [ H` and `F` for Home and End, `ESC [ 2 ~`, `3 ~`, `5 ~` and `6 ~` for Insert, Delete, Page Up and Page Down. After a program asked for the other form, the first six start with `ESC O`.
+
+**Differences from Linux:** A Linux program sees `/home/Linux` as `/` and your files as `/home`. `/proc` and `/dev` are made up and small. There are no owners and no modes, and a link is a small file that names its target. Mappings that are writable and executable at the same time are refused. What a program writes is collected for up to a second and saved as one change, or at once when it asks. Time that is not the time of day advances in steps of 16 ms, and so do clocks and alarms. `getrandom` needs the RDRAND instruction and fails without it. The alarm clock of a program does not survive `execve`. There is no network.
+
+A program may use all memory except 16 MB that the system keeps, 2048 separate areas and 64 open handles. All programs together have 192 open files, 16 pipes and 32 threads. A stack is 8 MB.
+
+`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, pipelines of the three samples with the filters of the shell and with each other, output into files, a script that names its interpreter, and `samples/check.rs` with its 126 checks, which also start child processes and threads, send signals, set clocks and alarms, fill pipes and ask the terminal where its cursor is. The suite then shows the color card of each sample and compares the display with it point by point: sixteen papers, the inks in plain and bold, a frame whose lines must meet, underlined and swapped letters, three shades and text that the cursor placed. One of them covers 250 MiB of low memory with pages of the program, filled with ones, and sleeps. The kernel keeps its notes about a program in that region and must still read its own. Files placed in `build/third-party` join the test disk.
 
 ### Home volume (MS5FS003)
 

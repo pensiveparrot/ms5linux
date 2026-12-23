@@ -62,9 +62,10 @@ pub fn present(area: Rect) {
     call(abi::PRESENT, part(area.x, 0) | part(area.y, 16) | part(area.w, 32) | part(area.h, 48));
 }
 
-pub fn console() -> (abi::Console, &'static [u16]) {
+/// The state of the terminal, the sign of every cell and its colors.
+pub fn console() -> (abi::Console, &'static [u16], &'static [u16]) {
     call(abi::CONSOLE, 0);
-    (exchange().console, &exchange().cells)
+    (exchange().console, &exchange().cells, &exchange().looks)
 }
 
 pub fn resize_console(cols: i32, rows: i32) {

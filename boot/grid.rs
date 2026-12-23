@@ -72,6 +72,66 @@ pub fn refit<T: Copy>(
     Shape { cols, rows, x: cursor.1, y: cursor.0.saturating_sub(first) }
 }
 
+/// Move the rows from `top` to `bottom`, both counted, up or down by `count`.
+/// Rows that leave are gone, and blank ones follow. Nothing outside moves.
+pub fn roll<T: Copy>(cells: &mut [T; CELLS], cols: usize, top: usize, bottom: usize, count: usize, up: bool, blank: T) {
+    let (cols, bottom) = (cols.min(STRIDE), bottom.min(LINES.wrapping_sub(1)));
+    if top > bottom || count == 0 {
+        return;
+    }
+    let height = bottom.wrapping_sub(top).wrapping_add(1);
+    let count = count.min(height);
+    for step in 0..height {
+        // Go through the rows in the direction that reads each before it is written.
+        let to = if up { top.wrapping_add(step) } else { bottom.wrapping_sub(step) };
+        let from = if up { to.wrapping_add(count) } else { to.wrapping_sub(count) };
+        let inside = if up { from <= bottom } else { step.wrapping_add(count) < height };
+        for x in 0..cols {
+            let value = if inside { cells.get(from.wrapping_mul(STRIDE).wrapping_add(x)).copied().unwrap_or(blank) } else { blank };
+            if let Some(cell) = cells.get_mut(to.wrapping_mul(STRIDE).wrapping_add(x)) {
+                *cell = value;
+            }
+        }
+    }
+}
+
+/// Open a gap of `count` blank cells at column `x` of a row, or close one. The
+/// cells behind it move, and what passes the last column is gone.
+pub fn shift<T: Copy>(cells: &mut [T; CELLS], cols: usize, y: usize, x: usize, count: usize, open: bool, blank: T) {
+    let cols = cols.min(STRIDE);
+    if x >= cols || y >= LINES || count == 0 {
+        return;
+    }
+    let width = cols.wrapping_sub(x);
+    let count = count.min(width);
+    let start = y.wrapping_mul(STRIDE).wrapping_add(x);
+    for step in 0..width {
+        let to = if open { width.wrapping_sub(1).wrapping_sub(step) } else { step };
+        let from = if open { to.checked_sub(count) } else { Some(to.wrapping_add(count)).filter(|from| *from < width) };
+        let value = from.and_then(|from| cells.get(start.wrapping_add(from)).copied()).unwrap_or(blank);
+        if let Some(cell) = cells.get_mut(start.wrapping_add(to)) {
+            *cell = value;
+        }
+    }
+}
+
+/// Blank the cells from one place up to another, in the order of reading.
+/// Places are column and row. The second one is the first cell that stays.
+pub fn wipe<T: Copy>(cells: &mut [T; CELLS], cols: usize, from: (usize, usize), to: (usize, usize), blank: T) {
+    let cols = cols.min(STRIDE);
+    let mut y = from.1;
+    while y <= to.1 && y < LINES {
+        let first = if y == from.1 { from.0.min(cols) } else { 0 };
+        let last = if y == to.1 { to.0.min(cols) } else { cols };
+        for x in first..last {
+            if let Some(cell) = cells.get_mut(y.wrapping_mul(STRIDE).wrapping_add(x)) {
+                *cell = blank;
+            }
+        }
+        y = y.wrapping_add(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +237,89 @@ mod tests {
                 assert_eq!(grid.before_cursor(), before);
             }
         }
+    }
+
+    /// A grid of four columns whose rows are words.
+    fn words(rows: &[&str]) -> Box<[u8; CELLS]> {
+        let mut cells = Box::new([b' '; CELLS]);
+        for (y, row) in rows.iter().enumerate() {
+            for (x, byte) in row.bytes().enumerate() {
+                cells[y * STRIDE + x] = byte;
+            }
+        }
+        cells
+    }
+
+    fn read(cells: &[u8; CELLS], cols: usize, rows: usize) -> Vec<String> {
+        // Nothing may appear outside the part that the test looks at.
+        for (i, &cell) in cells.iter().enumerate() {
+            assert!(cell == b' ' || cell == b'.' || (i % STRIDE < cols && i / STRIDE < rows), "cell {i}");
+        }
+        cells.chunks_exact(STRIDE).take(rows).map(|row| String::from_utf8_lossy(&row[..cols]).into_owned()).collect()
+    }
+
+    #[test]
+    fn rows_roll_inside_their_part() {
+        let start = ["aaaa", "bbbb", "cccc", "dddd", "eeee"];
+        let rolled = |top, bottom, count, up| {
+            let mut cells = words(&start);
+            roll(&mut cells, 4, top, bottom, count, up, b'.');
+            read(&cells, 4, 5)
+        };
+        assert_eq!(rolled(0, 4, 1, true), ["bbbb", "cccc", "dddd", "eeee", "...."]);
+        assert_eq!(rolled(0, 4, 2, false), ["....", "....", "aaaa", "bbbb", "cccc"]);
+        assert_eq!(rolled(1, 3, 1, true), ["aaaa", "cccc", "dddd", "....", "eeee"]);
+        assert_eq!(rolled(1, 3, 1, false), ["aaaa", "....", "bbbb", "cccc", "eeee"]);
+        assert_eq!(rolled(1, 3, 99, true), ["aaaa", "....", "....", "....", "eeee"]);
+        assert_eq!(rolled(2, 2, 1, false), ["aaaa", "bbbb", "....", "dddd", "eeee"]);
+        assert_eq!(rolled(3, 1, 1, true), start);
+        assert_eq!(rolled(0, 4, 0, true), start);
+        // A part that reaches below the grid ends at its last row.
+        let mut cells = words(&start);
+        roll(&mut cells, 4, 3, usize::MAX, usize::MAX, false, b'.');
+        assert_eq!(read(&cells, 4, LINES)[..5], ["aaaa", "bbbb", "cccc", "....", "...."]);
+        // Columns beyond the width stay as they are.
+        let mut cells = words(&["abcdXY", "efghZW"]);
+        roll(&mut cells, 4, 0, 1, 1, true, b'.');
+        assert_eq!(read(&cells, 6, 2), ["efghXY", "....ZW"]);
+    }
+
+    #[test]
+    fn cells_shift_inside_their_row() {
+        let shifted = |x, count, open| {
+            let mut cells = words(&["abcdef", "ghijkl"]);
+            shift(&mut cells, 6, 0, x, count, open, b'.');
+            read(&cells, 6, 2)
+        };
+        assert_eq!(shifted(1, 2, true), ["a..bcd", "ghijkl"]);
+        assert_eq!(shifted(1, 2, false), ["adef..", "ghijkl"]);
+        assert_eq!(shifted(0, 99, true), ["......", "ghijkl"]);
+        assert_eq!(shifted(4, 99, false), ["abcd..", "ghijkl"]);
+        assert_eq!(shifted(5, 1, true), ["abcde.", "ghijkl"]);
+        assert_eq!(shifted(6, 1, true), ["abcdef", "ghijkl"]);
+        assert_eq!(shifted(2, 0, false), ["abcdef", "ghijkl"]);
+        let mut cells = words(&["abcdef"]);
+        shift(&mut cells, usize::MAX, usize::MAX, 3, 1, true, b'.');
+        shift(&mut cells, 4, 0, usize::MAX, usize::MAX, false, b'.');
+        assert_eq!(read(&cells, 6, 1), ["abcdef"]);
+    }
+
+    #[test]
+    fn cells_are_wiped_in_reading_order() {
+        let wiped = |from, to| {
+            let mut cells = words(&["abcd", "efgh", "ijkl"]);
+            wipe(&mut cells, 4, from, to, b'.');
+            read(&cells, 4, 3)
+        };
+        assert_eq!(wiped((2, 0), (1, 2)), ["ab..", "....", ".jkl"]);
+        assert_eq!(wiped((0, 1), (4, 1)), ["abcd", "....", "ijkl"]);
+        assert_eq!(wiped((3, 2), (3, 2)), ["abcd", "efgh", "ijkl"]);
+        assert_eq!(wiped((0, 0), (0, 3)), ["....", "....", "...."]);
+        assert_eq!(wiped((9, 0), (9, 0)), ["abcd", "efgh", "ijkl"]);
+        assert_eq!(wiped((1, 2), (0, 0)), ["abcd", "efgh", "ijkl"]);
+        let mut cells = words(&["abcd"]);
+        wipe(&mut cells, usize::MAX, (2, 0), (usize::MAX, usize::MAX), b'.');
+        assert!(cells[..2] == *b"ab" && cells[2..].iter().all(|&c| c == b'.'));
     }
 
     #[test]

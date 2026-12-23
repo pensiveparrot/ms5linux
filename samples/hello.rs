@@ -176,6 +176,35 @@ fn run(arguments: &[&[u8]; 8]) -> ! {
             print(if sum == 309_212_479_488 { b"48 MiB of memory hold what was written.\n" } else { b"Memory failed.\n" });
             exit((sum != 309_212_479_488) as u32)
         }
+        // What the terminal shows besides plain letters: sixteen colors, bold,
+        // underlined and reversed letters, lines of frames that meet, and
+        // text that the cursor was sent to. Every system prints the same bytes.
+        b"colors" => {
+            print(b"Colors of the terminal\n");
+            for (first, bright) in [(&b"\x1b[4"[..], &b"\x1b[0m "[..]), (b"\x1b[10", b"\x1b[0m\n")] {
+                for number in b'0'..=b'7' {
+                    for part in [first, &[number], b"m  "] {
+                        print(part);
+                    }
+                }
+                print(bright);
+            }
+            const NAMES: [&[u8]; 7] = [b"red", b"green", b"yellow", b"blue", b"magenta", b"cyan", b"white"];
+            for bold in [&b""[..], b"1;"] {
+                for (number, name) in (b'1'..).zip(NAMES) {
+                    for part in [&b"\x1b["[..], bold, b"3", &[number], b"m", name, b"\x1b[0m "] {
+                        print(part);
+                    }
+                }
+                print(b"\n");
+            }
+            print("┌────────────┬────────────┐\n│ \x1b[1mbold\x1b[0m       │ \x1b[4munderlined\x1b[0m │\n".as_bytes());
+            print("├────────────┼────────────┤\n│\x1b[7m reversed \x1b[0m  │ ░░▒▒▓▓██   │\n".as_bytes());
+            print("└────────────┴────────────┘\n".as_bytes());
+            // Five rows up and to the right of the frame, then back below it.
+            print(b"\x1b[5A\x1b[29Cplaced by\x1b[1B\x1b[9Dthe cursor\x1b[4B\r");
+            exit(0)
+        }
         _ => {
             print(b"Arguments:");
             for word in arguments.iter().skip(1).take_while(|word| !word.is_empty()) {

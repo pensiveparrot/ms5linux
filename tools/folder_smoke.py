@@ -220,6 +220,7 @@ def fill(shell, size):
 def session(script, live=False):
     def run(conn, log, phase, token, vm):
         shell = Shell(conn, log, live)
+        shell.vm = vm  # for pictures of the display
         script(shell, start(shell))
         conn.sendall(b"shutdown\r")
         shell.until(b"MS5 shutdown discarding RAM files\r\n" if live else b"MS5 shutdown flushed\r\n")

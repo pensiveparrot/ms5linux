@@ -1,9 +1,12 @@
 //! UEFI supplies geometry only. After ExitBootServices we render into the
 //! linear framebuffer directly, using the existing low 4 GiB identity map.
+//! What stands on the screen is a sheet of cells that programs change with
+//! the sequences of a terminal. This file paints it.
 use crate::{
     font,
-    grid::{self, Shape},
-    text::Groups,
+    sheet::{Cell, Sheet, BLANK},
+    term::{self, BOLD, COLOR, UNDERLINED},
+    tty,
 };
 use core::ptr::{addr_of_mut, null_mut, write_volatile};
 
@@ -50,26 +53,36 @@ const NOTE: u32 = 0xa3978b;
 const WIDTH: usize = 12;
 const HEIGHT: usize = 20;
 
+/// Inks besides the sixteen colors of a terminal: the usual text, the
+/// background as ink where a program swapped the two, and the tints of rows.
+const TEXT: u8 = 0;
+const GROUND: u8 = term::SWAPPED;
+const FOLDER: u8 = 18;
+const PROMPT: u8 = 19;
+const FAILURE: u8 = 20;
+const NOTICE: u8 = 21;
+
 /// How a row is tinted. The rules are those of the terminal on the desktop,
-/// so a prompt or a failure looks the same in both places.
+/// so a prompt or a failure looks the same in both places. Letters that a
+/// program gave a color of their own keep it.
 #[derive(Clone, Copy, PartialEq)]
 struct Tone {
     /// Cells of the current folder in front of a prompt.
     folder: usize,
     /// Cells from the left that carry the tint.
     cells: usize,
-    tint: u32,
+    tint: u8,
 }
-const PLAIN: Tone = Tone { folder: 0, cells: 0, tint: FG };
+const PLAIN: Tone = Tone { folder: 0, cells: 0, tint: TEXT };
 
 impl Tone {
-    fn color(self, x: usize) -> u32 {
+    fn ink(self, x: usize) -> u8 {
         if x < self.folder {
-            GOLD
+            FOLDER
         } else if x < self.cells {
             self.tint
         } else {
-            FG
+            TEXT
         }
     }
 }
@@ -82,26 +95,35 @@ struct Screen {
     height: usize,
     scale: usize,
     contrast: bool,
-    /// The desktop owns the framebuffer. Keep updating the grid only.
+    /// The desktop owns the framebuffer. Keep updating the sheet only.
     hidden: bool,
-    cols: usize,
-    rows: usize,
-    x: usize,
-    y: usize,
+    /// Where the cursor is drawn.
+    cursor: Option<(usize, usize)>,
 }
 static mut SCREEN: Option<Screen> = None;
-#[derive(Clone, Copy)]
-struct Cell {
-    glyph: u16,
-    groups: Groups,
+// All zero at the start, so it adds nothing to the image.
+static mut SHEET: Sheet = Sheet::NEW;
+
+fn sheet() -> &'static mut Sheet {
+    unsafe { &mut *addr_of_mut!(SHEET) }
 }
-const BLANK: Cell = Cell {
-    glyph: b' ' as u16,
-    groups: Groups::Empty,
+
+/// What a cell shows on the display at this moment. Only cells that differ
+/// from it are painted, so a row that scrolls costs what changed in it.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    glyph: u16,
+    ink: u8,
+    paper: u8,
+}
+// The desktop reads the same bits out of the looks that it gets.
+const _: () = {
+    use crate::desktop::abi::{LOOK_BOLD, LOOK_COLOR, LOOK_SWAPPED, LOOK_UNDERLINED};
+    assert!(LOOK_COLOR == COLOR as u16 && LOOK_BOLD == BOLD as u16 && LOOK_UNDERLINED == UNDERLINED as u16 && LOOK_SWAPPED == term::SWAPPED as u16);
 };
-static mut CELLS: [Cell; 160 * 80] = [BLANK; 160 * 80];
-// Workspace for reshape. All zero, so it adds nothing to the image.
-static mut SPARE: [Cell; 160 * 80] = [Cell { glyph: 0, groups: Groups::Empty }; 160 * 80];
+const EMPTY: Shown = Shown { glyph: b' ' as u16, ink: TEXT, paper: 0 };
+const UNKNOWN: Shown = Shown { glyph: u16::MAX, ink: 0, paper: 0 };
+static mut SHOWN: [Shown; 160 * 80] = [Shown { glyph: 0, ink: 0, paper: 0 }; 160 * 80];
 
 // Called once during EFI boot, before the final firmware memory map.
 pub unsafe fn discover(locate: Locate) {
@@ -135,7 +157,7 @@ pub unsafe fn discover(locate: Locate) {
     {
         return;
     }
-    SCREEN = Some(Screen {
+    let screen = Screen {
         base: mode.base as *mut u32,
         stride: s,
         rgb: info.format == 0,
@@ -144,46 +166,40 @@ pub unsafe fn discover(locate: Locate) {
         scale: 1,
         contrast: false,
         hidden: false,
-        cols: ((w - 48) / WIDTH).min(160),
-        rows: ((h - 118) / HEIGHT).min(80),
-        x: 0,
-        y: 0,
-    });
+        cursor: None,
+    };
+    let (cols, rows) = screen.fit();
+    sheet().start(cols, rows);
+    SCREEN = Some(screen);
 }
 
 impl Screen {
     /// Largest grid that fits the whole display at the current text size.
-    fn fit(&mut self) {
-        self.cols = (self.width.saturating_sub(48) / WIDTH / self.scale.max(1)).min(160);
-        self.rows = (self.height.saturating_sub(118) / HEIGHT / self.scale.max(1)).min(80);
+    fn fit(&self) -> (usize, usize) {
+        (
+            (self.width.saturating_sub(48) / WIDTH / self.scale.max(1)).min(160),
+            (self.height.saturating_sub(118) / HEIGHT / self.scale.max(1)).min(80),
+        )
     }
 
-    /// Change the grid without losing text or the cursor.
-    fn reshape(&mut self, cols: usize, rows: usize) {
-        let (cells, spare) = unsafe { (&mut *addr_of_mut!(CELLS), &mut *addr_of_mut!(SPARE)) };
-        let old = Shape { cols: self.cols, rows: self.rows, x: self.x, y: self.y };
-        let new = grid::refit(cells, spare, BLANK, |cell| cell.glyph == BLANK.glyph, old, cols, rows);
-        (self.cols, self.rows, self.x, self.y) = (new.cols, new.rows, new.x, new.y);
-    }
-
-    fn repaint(&self) {
+    /// Paint everything again, after the display was someone else's or its
+    /// colors changed.
+    fn repaint(&mut self) {
         self.frame();
-        for y in 0..self.rows {
-            self.row(y, self.tone(y));
-        }
+        self.forget();
+        self.sync();
     }
 
-    /// The visible cells of one row.
-    fn cells(&self, y: usize) -> &'static [Cell] {
-        let cells = unsafe { &*addr_of_mut!(CELLS) };
-        let from = y.wrapping_mul(160);
-        cells.get(from..from.wrapping_add(self.cols.min(160))).unwrap_or_default()
+    /// Nothing but the empty frame is on the display.
+    fn forget(&mut self) {
+        unsafe { (*addr_of_mut!(SHOWN)).fill(EMPTY) };
+        self.cursor = None;
+        sheet().dirty = u128::MAX;
     }
 
     /// Prompts, notices and failures are known by how their row begins. The
     /// current folder may stand in front of a prompt.
-    fn tone(&self, y: usize) -> Tone {
-        let row = self.cells(y);
+    fn tone(row: &[Cell]) -> Tone {
         let same = |cells: &[Cell], text: &[u8]| {
             cells.len() >= text.len() && cells.iter().zip(text).all(|(cell, &byte)| cell.glyph == byte as u16)
         };
@@ -191,53 +207,26 @@ impl Screen {
             let mut at = 0usize;
             while at < row.len() {
                 if same(row.get(at..).unwrap_or_default(), b" ms5> ") {
-                    return Tone { folder: at.wrapping_add(1), cells: at.wrapping_add(6), tint: MARK };
+                    return Tone { folder: at.wrapping_add(1), cells: at.wrapping_add(6), tint: PROMPT };
                 }
                 at = at.wrapping_add(1);
             }
             return PLAIN;
         }
         if same(row, b"ms5> ") || same(row, b"edit> ") {
-            Tone { folder: 0, cells: 5, tint: MARK }
+            Tone { folder: 0, cells: 5, tint: PROMPT }
         } else if same(row, b"error:") || same(row, b"FAIL") || same(row, b"usage:") {
-            Tone { folder: 0, cells: usize::MAX, tint: FAULT }
+            Tone { folder: 0, cells: usize::MAX, tint: FAILURE }
         } else if same(row, b"MS5 ") {
-            Tone { folder: 0, cells: usize::MAX, tint: NOTE }
+            Tone { folder: 0, cells: usize::MAX, tint: NOTICE }
         } else {
             PLAIN
         }
     }
 
-    /// Paint what stands in a row again, after its tint changed.
-    fn row(&self, y: usize, tone: Tone) {
-        let mut x = 0usize;
-        for cell in self.cells(y) {
-            if cell.glyph != BLANK.glyph {
-                self.paint(x, y, cell.glyph, tone);
-            }
-            x = x.wrapping_add(1);
-        }
-    }
-
-    /// Keep a cell and show it. One character can complete the beginning that
-    /// tints its row, or break it.
-    fn put(&self, x: usize, y: usize, cell: Cell) {
-        let place = unsafe { addr_of_mut!(CELLS).cast::<Cell>().add(y.wrapping_mul(160).wrapping_add(x)) };
-        if self.hidden {
-            // The desktop draws the grid itself.
-            return unsafe { *place = cell };
-        }
-        let before = self.tone(y);
-        unsafe { *place = cell };
-        let tone = self.tone(y);
-        if tone != before {
-            self.row(y, tone);
-        }
-        self.paint(x, y, cell.glyph, tone);
-    }
-
-    fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
-        let color = if self.contrast {
+    /// The colors of the frame in high contrast: black, white and one crimson.
+    fn mapped(&self, color: u32) -> u32 {
+        if self.contrast {
             match color {
                 BG | PANEL => 0,
                 MARK => BRIGHT,
@@ -245,8 +234,11 @@ impl Screen {
             }
         } else {
             color
-        };
-        self.fill(x, y, w, h, color);
+        }
+    }
+
+    fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        self.fill(x, y, w, h, self.mapped(color));
     }
 
     /// Fill a rectangle with exactly this color.
@@ -281,12 +273,17 @@ impl Screen {
         }
     }
 
+    /// A letter in exactly this color. Signs that draw frames and bars fill
+    /// their cell from edge to edge, so that they meet their neighbors.
     fn glyph(&self, x: usize, y: usize, ch: u16, color: u32, scale: usize) {
+        if (tty::FIRST..=tty::LAST).contains(&ch) {
+            return self.sign(x, y, ch, color, scale);
+        }
         if let Some(bitmap) = font::hangul::rows(ch) {
             for (row, bits) in bitmap.iter().enumerate() {
                 for col in 0usize..10 {
                     if bits & (512 >> col) != 0 {
-                        self.rect(
+                        self.fill(
                             x.saturating_add(col.saturating_mul(scale)),
                             y.saturating_add(row.saturating_mul(scale)),
                             scale,
@@ -302,7 +299,7 @@ impl Screen {
         for (row, bits) in (0usize..8).zip(font::rows(ch)) {
             for col in 0usize..5 {
                 if bits & (16 >> col) != 0 {
-                    self.rect(
+                    self.fill(
                         x.saturating_add(col.saturating_mul(dot)),
                         y.saturating_add(row.saturating_mul(dot)),
                         dot,
@@ -314,9 +311,35 @@ impl Screen {
         }
     }
 
+    /// Lines of frames, blocks and shades.
+    fn sign(&self, x: usize, y: usize, ch: u16, color: u32, scale: usize) {
+        let (width, height, thin) = (WIDTH.saturating_mul(scale), HEIGHT.saturating_mul(scale), scale.saturating_mul(2));
+        if let Some(tty::Block::Shade(quarters)) = tty::block(ch) {
+            // Points of the size of a thin line, spread evenly.
+            let mut row = 0usize;
+            while row.saturating_mul(thin) < height {
+                let mut col = 0usize;
+                while col.saturating_mul(thin) < width {
+                    if (col.wrapping_add(row.wrapping_mul(2)) & 3) < usize::from(quarters) {
+                        self.fill(x.saturating_add(col.saturating_mul(thin)), y.saturating_add(row.saturating_mul(thin)), thin, thin, color);
+                    }
+                    col = col.wrapping_add(1);
+                }
+                row = row.wrapping_add(1);
+            }
+            return;
+        }
+        let mut pieces = [(0i32, 0i32, 0i32, 0i32); 8];
+        let count = tty::pieces(ch, width as i32, height as i32, thin as i32, &mut pieces);
+        for &(left, top, wide, high) in pieces.iter().take(count) {
+            // Pieces lie inside the cell, so none of these is negative.
+            self.fill(x.saturating_add(left.max(0) as usize), y.saturating_add(top.max(0) as usize), wide.max(0) as usize, high.max(0) as usize, color);
+        }
+    }
+
     fn label(&self, mut x: usize, y: usize, text: &[u8], color: u32) {
         for &ch in text {
-            self.glyph(x, y, ch.into(), color, 1);
+            self.glyph(x, y, ch.into(), self.mapped(color), 1);
             x = x.saturating_add(WIDTH);
         }
     }
@@ -354,120 +377,124 @@ impl Screen {
         );
     }
 
-    fn paint(&self, x: usize, y: usize, ch: u16, tone: Tone) {
-        if self.hidden {
-            return;
+    /// Ink and paper of a cell on the display.
+    fn colors(&self, shown: Shown) -> (u32, u32) {
+        let number = shown.ink & COLOR;
+        if self.contrast {
+            // White on black, black on white where a program colored the
+            // cell, and the bright crimson for what is red.
+            return if shown.paper != 0 {
+                (0, 0xffffff)
+            } else if matches!(number, 2 | 10 | PROMPT) {
+                (BRIGHT, 0)
+            } else {
+                (0xffffff, 0)
+            };
         }
+        let sixteen = |number: u8, other: u32| tty::SIXTEEN.get(usize::from(number).wrapping_sub(1)).copied().unwrap_or(other);
+        let ink = match number {
+            TEXT => FG,
+            GROUND => BG,
+            FOLDER => GOLD,
+            PROMPT => MARK,
+            FAILURE => FAULT,
+            NOTICE => NOTE,
+            number => sixteen(number, FG),
+        };
+        let paper = match shown.paper {
+            0 => BG,
+            term::SWAPPED => FG,
+            number => sixteen(number, BG),
+        };
+        (ink, paper)
+    }
+
+    fn paint(&self, x: usize, y: usize, shown: Shown) {
         let width = WIDTH.saturating_mul(self.scale);
         let height = HEIGHT.saturating_mul(self.scale);
         let left = x.saturating_mul(width).saturating_add(24);
         let top = y.saturating_mul(height).saturating_add(72);
-        self.rect(left, top, width, height, BG);
-        self.glyph(left, top, ch, tone.color(x), self.scale);
+        let (ink, paper) = self.colors(shown);
+        self.fill(left, top, width, height, paper);
+        if shown.glyph != BLANK.glyph {
+            self.glyph(left, top, shown.glyph, ink, self.scale);
+            if shown.ink & BOLD != 0 && !(tty::FIRST..=tty::LAST).contains(&shown.glyph) {
+                // Bold letters are the same letters, one point wider.
+                self.glyph(left.saturating_add(self.scale), top, shown.glyph, ink, self.scale);
+            }
+        }
+        if shown.ink & UNDERLINED != 0 {
+            self.fill(left, top.saturating_add(17usize.saturating_mul(self.scale)), width, self.scale, ink);
+        }
     }
 
-    fn newline(&mut self) {
-        self.x = 0;
-        if self.y.saturating_add(1) < self.rows {
-            self.y = self.y.saturating_add(1);
+    /// Paint the cells of a row that do not show what they hold.
+    fn bring(&self, y: usize) {
+        let sheet = sheet();
+        let row = sheet.row(y);
+        // A program that draws the whole screen colors it itself.
+        let tone = if sheet.second { PLAIN } else { Self::tone(row) };
+        let shown = unsafe { &mut *addr_of_mut!(SHOWN) };
+        let mut x = 0usize;
+        for cell in row {
+            let empty = cell.glyph == 0 || cell.glyph == BLANK.glyph;
+            let kind = cell.look.ink & !COLOR;
+            let want = Shown {
+                glyph: if empty { BLANK.glyph } else { cell.glyph },
+                // An empty cell shows no ink, unless it is underlined.
+                ink: if empty {
+                    kind & UNDERLINED
+                } else if cell.look.ink & COLOR == 0 {
+                    tone.ink(x) | kind
+                } else {
+                    cell.look.ink
+                },
+                paper: cell.look.paper,
+            };
+            if let Some(now) = shown.get_mut(y.wrapping_mul(160).wrapping_add(x)) {
+                if *now != want {
+                    *now = want;
+                    self.paint(x, y, want);
+                }
+            }
+            x = x.wrapping_add(1);
+        }
+    }
+
+    /// Bring the display up to date with the sheet and the cursor.
+    fn sync(&mut self) {
+        if self.hidden {
             return;
         }
-        // Retain characters rather than reading slow device memory on scroll.
-        unsafe {
-            let cells = addr_of_mut!(CELLS).cast::<Cell>();
-            for y in 0..self.rows {
-                // A row keeps its tint on the way up. The row below is still whole.
-                let below = y.saturating_add(1) < self.rows;
-                let (old, new) = if self.hidden {
-                    (PLAIN, PLAIN)
-                } else {
-                    (self.tone(y), if below { self.tone(y.saturating_add(1)) } else { PLAIN })
-                };
-                for x in 0..self.cols {
-                    let cell = cells.add(y.wrapping_mul(160).wrapping_add(x));
-                    let next = if below { *cell.add(160) } else { BLANK };
-                    let redraw = (*cell).glyph != next.glyph
-                        || next.glyph != BLANK.glyph && old.color(x) != new.color(x);
-                    *cell = next;
-                    if redraw {
-                        self.paint(x, y, next.glyph, new);
-                    }
-                }
+        let sheet = sheet();
+        let mut dirty = sheet.changed();
+        if let Some((x, y)) = self.cursor.take() {
+            // What lay under the cursor is painted again.
+            if let Some(now) = unsafe { (*addr_of_mut!(SHOWN)).get_mut(y.wrapping_mul(160).wrapping_add(x)) } {
+                *now = UNKNOWN;
+            }
+            if y < 128 {
+                dirty |= 1u128.wrapping_shl(y as u32);
             }
         }
-    }
-
-    fn output(&mut self, bytes: &[u8]) {
-        self.cursor(BG);
-        let mut decoder = crate::text::Decoder::EMPTY;
-        for &byte in bytes {
-            let scalar = match decoder.feed(byte) {
-                Ok(Some(c)) => c,
-                Ok(None) => continue,
-                Err(()) => '\u{fffd}',
-            };
-            // Derive grouping from the visible predecessor so Backspace,
-            // wrapping and scrolling cannot leave stale composition state.
-            let cells = addr_of_mut!(CELLS).cast::<Cell>();
-            let mut groups = Groups::Empty;
-            if self.x > 0 {
-                let x = self.x.saturating_sub(1);
-                unsafe {
-                    let cell = cells.add(self.y.wrapping_mul(160).wrapping_add(x));
-                    groups = (*cell).groups;
-                    if !groups.starts(scalar) {
-                        self.put(x, self.y, Cell { glyph: font::combine((*cell).glyph, scalar), groups });
-                        continue;
-                    }
-                }
-            } else {
-                groups.starts(scalar);
-            }
-            let ch = font::glyph_id(scalar);
-            match ch {
-                13 => self.x = 0,
-                10 => self.newline(),
-                8 => {
-                    if self.x == 0 && self.y > 0 {
-                        self.y = self.y.saturating_sub(1);
-                        self.x = self.cols;
-                    }
-                    self.x = self.x.saturating_sub(1);
-                    if self.x == 0 && self.y > 0 {
-                        self.y = self.y.saturating_sub(1);
-                        self.x = self.cols;
-                    }
-                }
-                32..=126 | 128..=u16::MAX => {
-                    // Delay wrapping until another printable character arrives.
-                    if self.x == self.cols {
-                        self.newline();
-                    }
-                    self.put(self.x, self.y, Cell { glyph: ch, groups });
-                    self.x = self.x.saturating_add(1);
-                }
-                _ => {}
+        while dirty != 0 {
+            let y = dirty.trailing_zeros() as usize;
+            dirty &= dirty.wrapping_sub(1);
+            if y < sheet.rows {
+                self.bring(y);
             }
         }
-        self.cursor(MARK);
-    }
-
-    fn cursor(&self, color: u32) {
-        self.rect(
-            self.x
-                .min(self.cols.saturating_sub(1))
-                .saturating_mul(WIDTH)
-                .saturating_mul(self.scale)
-                .saturating_add(24),
-            self.y
-                .saturating_mul(HEIGHT)
-                .saturating_add(16)
-                .saturating_mul(self.scale)
-                .saturating_add(72),
-            10usize.saturating_mul(self.scale),
-            2usize.saturating_mul(self.scale),
-            color,
-        );
+        if !sheet.hide {
+            let x = sheet.x.min(sheet.cols.saturating_sub(1));
+            self.rect(
+                x.saturating_mul(WIDTH).saturating_mul(self.scale).saturating_add(24),
+                sheet.y.saturating_mul(HEIGHT).saturating_add(16).saturating_mul(self.scale).saturating_add(72),
+                10usize.saturating_mul(self.scale),
+                2usize.saturating_mul(self.scale),
+                MARK,
+            );
+            self.cursor = Some((x, sheet.y));
+        }
     }
 }
 
@@ -485,7 +512,43 @@ pub unsafe fn size() -> Option<(usize, usize)> {
     Some((screen.width, screen.height))
 }
 
-/// Hand the display to the desktop or take it back. The grid survives both.
+/// Columns and rows of the terminal, and the points that they cover. Without
+/// a display, programs get the size that terminals have always had.
+pub unsafe fn extent() -> [usize; 4] {
+    match &*addr_of_mut!(SCREEN) {
+        Some(screen) => {
+            let (cols, rows) = (sheet().cols, sheet().rows);
+            [cols, rows, cols.saturating_mul(WIDTH).saturating_mul(screen.scale), rows.saturating_mul(HEIGHT).saturating_mul(screen.scale)]
+        }
+        None => [80, 25, 0, 0],
+    }
+}
+
+/// Do the cursor keys send their second form, as programs ask for that draw
+/// the whole screen?
+pub fn arrows() -> bool {
+    sheet().arrows
+}
+
+/// A command begins or has ended. Whatever a program left behind ends here:
+/// the second screen, a hidden cursor, colors and a part that scrolls.
+pub fn calm() {
+    unsafe {
+        if !ACTIVE {
+            return;
+        }
+        ACTIVE = false;
+        if sheet().calm() {
+            if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
+                screen.sync();
+            }
+            CHANGES = CHANGES.wrapping_add(1);
+        }
+        ACTIVE = true;
+    }
+}
+
+/// Hand the display to the desktop or take it back. The sheet survives both.
 pub unsafe fn attach(hidden: bool) {
     if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
         if screen.hidden == hidden {
@@ -494,13 +557,13 @@ pub unsafe fn attach(hidden: bool) {
         screen.hidden = hidden;
         CHANGES = CHANGES.wrapping_add(1);
         if !hidden {
-            let (cols, rows) = (screen.cols, screen.rows);
-            screen.fit();
-            let full = (screen.cols, screen.rows);
-            (screen.cols, screen.rows) = (cols, rows);
-            screen.reshape(full.0, full.1);
+            let before = (sheet().cols, sheet().rows);
+            let (cols, rows) = screen.fit();
+            sheet().reshape(cols, rows);
             screen.repaint();
-            screen.cursor(MARK);
+            if before != (sheet().cols, sheet().rows) {
+                crate::schedule::resized();
+            }
         }
     }
 }
@@ -529,29 +592,38 @@ pub unsafe fn present(source: *const u32, x: usize, y: usize, w: usize, h: usize
 }
 
 pub unsafe fn resize(cols: usize, rows: usize) {
-    if let Some(screen) = (*addr_of_mut!(SCREEN)).as_mut().filter(|s| s.hidden) {
-        screen.reshape(cols.clamp(10, 160), rows.clamp(3, 80));
+    if (*addr_of_mut!(SCREEN)).as_ref().is_some_and(|s| s.hidden) {
+        let before = (sheet().cols, sheet().rows);
+        sheet().reshape(cols.clamp(10, 160), rows.clamp(3, 80));
         CHANGES = CHANGES.wrapping_add(1);
+        if before != (sheet().cols, sheet().rows) {
+            // Programs that draw the whole screen draw it again in the new size.
+            crate::schedule::resized();
+        }
     }
 }
 
-pub unsafe fn copy(state: &mut crate::desktop::abi::Console, cells: &mut [u16; 160 * 80]) {
+/// The sheet for the terminal window of the desktop: the sign of every cell,
+/// and its ink and paper in the low and the high byte.
+pub unsafe fn copy(state: &mut crate::desktop::abi::Console, cells: &mut [u16; 160 * 80], looks: &mut [u16; 160 * 80]) {
     let Some(screen) = &*addr_of_mut!(SCREEN) else {
         return;
     };
+    let sheet = sheet();
     *state = crate::desktop::abi::Console {
-        cols: screen.cols as u32,
-        rows: screen.rows as u32,
-        x: screen.x.min(screen.cols.saturating_sub(1)) as u32,
-        y: screen.y as u32,
+        cols: sheet.cols as u32,
+        rows: sheet.rows as u32,
+        x: sheet.x.min(sheet.cols.saturating_sub(1)) as u32,
+        y: sheet.y as u32,
         scale: screen.scale as u32,
         contrast: screen.contrast as u32,
         changes: CHANGES,
-        reserved: 0,
+        flags: if sheet.hide { crate::desktop::abi::CURSOR_HIDDEN } else { 0 }
+            | if sheet.second { crate::desktop::abi::WHOLE_SCREEN } else { 0 },
     };
-    let source = &*addr_of_mut!(CELLS);
-    for (out, cell) in cells.iter_mut().zip(source).take(screen.rows.saturating_mul(160)) {
-        *out = cell.glyph;
+    for ((sign, look), cell) in cells.iter_mut().zip(looks.iter_mut()).zip(&sheet.cells).take(sheet.rows.saturating_mul(160)) {
+        *sign = cell.glyph;
+        *look = u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8;
     }
 }
 
@@ -614,19 +686,17 @@ fn apply(size: Option<usize>, palette: Option<bool>) {
             }
             if let Some(scale) = size.filter(|&value| matches!(value, 1 | 2) && value != s.scale) {
                 // No scrollback exists to reflow. Discard the old grid on resize.
-                if s.hidden {
+                let (cols, rows) = if s.hidden {
                     // The terminal window keeps its pixel size.
-                    s.cols = (s.cols.saturating_mul(s.scale) / scale).clamp(10, 160);
-                    s.rows = (s.rows.saturating_mul(s.scale) / scale).clamp(3, 80);
-                    s.scale = scale;
+                    let sheet = sheet();
+                    ((sheet.cols.saturating_mul(s.scale) / scale).clamp(10, 160), (sheet.rows.saturating_mul(s.scale) / scale).clamp(3, 80))
                 } else {
                     s.scale = scale;
-                    s.fit();
-                }
-                (*addr_of_mut!(CELLS)).fill(BLANK);
-                s.x = 0;
-                s.y = 0;
-                s.frame();
+                    s.fit()
+                };
+                s.scale = scale;
+                sheet().start(cols, rows);
+                s.repaint();
             } else if changed {
                 s.repaint();
             }
@@ -642,7 +712,7 @@ fn report() {
     let dimensions = unsafe {
         (*addr_of_mut!(SCREEN))
             .as_ref()
-            .map(|s| ([s.width, s.height, s.cols, s.rows], s.scale, s.contrast))
+            .map(|s| ([s.width, s.height, sheet().cols, sheet().rows], s.scale, s.contrast))
     };
     let Some((values, scale, contrast)) = dimensions else {
         crate::serial::print(b"display: serial only\r\n");
@@ -685,27 +755,38 @@ pub fn clear() {
         }
         ACTIVE = false;
         if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
-            (*addr_of_mut!(CELLS)).fill(BLANK);
-            screen.x = 0;
-            screen.y = 0;
-            screen.frame();
+            sheet().clear();
+            screen.repaint();
         }
         CHANGES = CHANGES.wrapping_add(1);
         ACTIVE = true;
     }
 }
+
 pub fn init() -> bool {
     unsafe {
-        let Some(screen) = &*addr_of_mut!(SCREEN) else {
+        let Some(screen) = &mut *addr_of_mut!(SCREEN) else {
             return false;
         };
         screen.frame();
+        screen.forget();
         ACTIVE = true;
     }
     true
 }
 
+/// Text of the system itself.
 pub fn output(bytes: &[u8]) {
+    write(bytes, true, true);
+}
+
+/// Text of a program, with everything that it asks of a terminal. `returns`
+/// says whether a line feed also goes back to the first column.
+pub fn program(bytes: &[u8], returns: bool) {
+    write(bytes, false, returns);
+}
+
+fn write(bytes: &[u8], own: bool, returns: bool) {
     // Nested diagnostics retain the serial sink, never reenter the renderer.
     unsafe {
         if !ACTIVE {
@@ -713,7 +794,13 @@ pub fn output(bytes: &[u8]) {
         }
         ACTIVE = false;
         if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
-            screen.output(bytes);
+            // Answers to the questions of a program arrive like typed keys.
+            sheet().write(bytes, own, returns, &mut |answer| {
+                for &byte in answer {
+                    crate::input::inject(u32::from(byte));
+                }
+            });
+            screen.sync();
         }
         CHANGES = CHANGES.wrapping_add(1);
         ACTIVE = true;

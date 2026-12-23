@@ -1,6 +1,6 @@
 //! VirtualBox x86-64 input. Producers and the consumer run on the boot CPU
 //! with maskable interrupts off. No interrupt handler calls the console.
-use crate::{desktop, keyboard, mouse, serial};
+use crate::{desktop, keyboard, mouse, serial, term};
 use core::ptr::addr_of_mut;
 
 struct Queue {
@@ -30,7 +30,28 @@ const EMPTY: Queue = Queue {
 static mut INPUT: Queue = EMPTY;
 
 // Scalars travel as packed UTF-8 bytes. Other tags cannot collide with them
-// because the second byte of a UTF-8 sequence is never 1 or 2.
+// because the second byte of a UTF-8 sequence is never 1, 2 or 3.
+/// Keys that are no letters travel as this plus their number in term.rs.
+pub const OTHER: u32 = 0x300;
+
+/// What the shell of the system gets for an event. It knows the cursor keys
+/// by the codes of Ctrl with a letter, and has no use for the rest.
+pub fn plain(event: usize) -> Option<usize> {
+    if event & !0xff != OTHER as usize {
+        return Some(event);
+    }
+    Some(match event as u8 {
+        term::UP => 16,
+        term::DOWN => 14,
+        term::RIGHT => 6,
+        term::LEFT => 2,
+        term::HOME => 1,
+        term::END => 5,
+        term::DELETE => 4,
+        _ => return None,
+    })
+}
+
 fn character(ch: char) -> u32 {
     if !ch.is_ascii() && !crate::text::printable(ch) {
         return 257;
@@ -45,6 +66,7 @@ fn code(key: &keyboard::Key) -> u32 {
         keyboard::Key::Text(ch) => character(*ch),
         keyboard::Key::Commit => 259,
         keyboard::Key::Korean(key) => 512 + u32::from(*key),
+        keyboard::Key::Other(key) => OTHER | u32::from(*key),
     }
 }
 
@@ -65,17 +87,20 @@ impl Queue {
                     self.escape = byte;
                     return;
                 }
-                (b'[', b'1' | b'3' | b'4' | b'7' | b'8') => {
+                (b'[', b'1'..=b'8') => {
                     self.escape = byte;
                     return;
                 }
-                (b'[' | b'O', b'A') => 16,
-                (b'[' | b'O', b'B') => 14,
-                (b'[' | b'O', b'C') => 6,
-                (b'[' | b'O', b'D') => 2,
-                (b'[' | b'O', b'H') | (b'1' | b'7', b'~') => 1,
-                (b'[' | b'O', b'F') | (b'4' | b'8', b'~') => 5,
-                (b'3', b'~') => 4,
+                (b'[' | b'O', b'A') => OTHER | u32::from(term::UP),
+                (b'[' | b'O', b'B') => OTHER | u32::from(term::DOWN),
+                (b'[' | b'O', b'C') => OTHER | u32::from(term::RIGHT),
+                (b'[' | b'O', b'D') => OTHER | u32::from(term::LEFT),
+                (b'[' | b'O', b'H') | (b'1' | b'7', b'~') => OTHER | u32::from(term::HOME),
+                (b'[' | b'O', b'F') | (b'4' | b'8', b'~') => OTHER | u32::from(term::END),
+                (b'2', b'~') => OTHER | u32::from(term::INSERT),
+                (b'3', b'~') => OTHER | u32::from(term::DELETE),
+                (b'5', b'~') => OTHER | u32::from(term::PAGE_UP),
+                (b'6', b'~') => OTHER | u32::from(term::PAGE_DOWN),
                 (0, _) => 0,
                 _ => {
                     self.push(258);
@@ -198,7 +223,8 @@ pub unsafe fn inject(event: u32) -> bool {
     let text = event < 0x80 || (scalar[0] >= 0x80
         && scalar.get(..length).is_some_and(crate::text::valid)
         && event.checked_shr((length as u32).saturating_mul(8)).unwrap_or(0) == 0);
-    if !text && event != 259 && !(512 + 65..=512 + 122).contains(&event) {
+    let other = (OTHER | u32::from(term::UP)..=OTHER | u32::from(term::PAGE_DOWN)).contains(&event);
+    if !text && !other && event != 259 && !(512 + 65..=512 + 122).contains(&event) {
         return false;
     }
     (*addr_of_mut!(INPUT)).push(event);

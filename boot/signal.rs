@@ -19,6 +19,9 @@ pub struct Handler {
 pub const INTERRUPT: usize = 2;
 pub const PIPE: usize = 13;
 pub const CHILD: usize = 17;
+pub const ALARM: usize = 14;
+/// What a handler reads as the reason when a clock of the program sent the signal.
+pub const TIMED: usize = 0xffff_fffe;
 const KILL: u64 = 1 << 8;
 /// Signals that do nothing unless a program has a handler. Stopping and going
 /// on again does not exist here.
@@ -65,12 +68,14 @@ pub unsafe fn deliver(program: &mut Program, frame: &mut Context) -> Result<(), 
         program.pending &= !bit;
         program.signals &= !bit;
         let number = (index as usize).wrapping_add(1);
+        let timed = program.timed & bit != 0;
+        program.timed &= !bit;
         let handler = *program.handlers.get(index as usize).ok_or(number)?;
         match handler.address {
             0 if QUIET & bit != 0 => {}
             0 => return Err(number),
             1 => {}
-            _ => enter(program, frame, number, handler, 0, 0).ok_or(11usize)?,
+            _ => enter(program, frame, number, handler, if timed { TIMED } else { 0 }, 0).ok_or(11usize)?,
         }
     }
     Ok(())

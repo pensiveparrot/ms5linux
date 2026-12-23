@@ -240,6 +240,7 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     let mut wanted = [1u64 | 4 << 32];
     check(b"poll", sys!(7, wanted.as_mut_ptr(), 1, 0) == 1 && core::ptr::read_volatile(&wanted[0]) == 1 | 4 << 32 | 4 << 48);
     check(b"terminal", sys!(16, 1, 0x5413, back.as_mut_ptr()) == 0 && sys!(16, 0, 0x5401, back.as_mut_ptr()) == 0);
+    terminal(stack);
     let pieces = [b"writev ".as_ptr() as usize, 7, b"works\n".as_ptr() as usize, 6];
     check(b"writev", sys!(20, 1, pieces.as_ptr(), 2) == 13);
     check(b"registers survive", {
@@ -249,6 +250,8 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     });
     children();
     signals();
+    pages();
+    clocks();
     threads();
     waiting();
     links();
@@ -257,6 +260,73 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     number(COUNTS.1);
     print(b" failed\n");
     exit((COUNTS.1 != 0) as usize)
+}
+
+/// Row and column that the terminal reports for its cursor, counted from one.
+/// Nothing within two seconds is no answer.
+unsafe fn cursor() -> Option<(usize, usize)> {
+    print(b"\x1b[6n");
+    let (mut numbers, mut at, mut started) = ([0usize; 2], 0usize, false);
+    for _ in 0..16 {
+        let mut wanted = [1u64 << 32];
+        let mut byte = 0u8;
+        if sys!(7, wanted.as_mut_ptr(), 1, 2000) != 1 || sys!(0, 0, &mut byte as *mut u8, 1) != 1 {
+            return None;
+        }
+        match byte {
+            27 => started = true,
+            b'[' if started => {}
+            b'0'..=b'9' if started => numbers[at] = numbers[at] * 10 + usize::from(byte - b'0'),
+            b';' if started && at == 0 => at = 1,
+            b'R' if started && at == 1 => return Some((numbers[0], numbers[1])),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The terminal: its size in letters, its name, and its answers to programs
+/// that draw the whole screen.
+unsafe fn terminal(stack: *const usize) {
+    let mut size = [0u16; 4];
+    check(b"terminal size in letters", sys!(16, 1, 0x5413, size.as_mut_ptr()) == 0 && (3..=80).contains(&size[0]) && (10..=160).contains(&size[1]));
+    // A letter takes 12 by 20 points, or twice that in large text.
+    let points = |letters: u16, each: u16| letters * each;
+    check(b"terminal size in points", (1..=2).any(|scale| size[2] == points(size[1], 12 * scale) && size[3] == points(size[0], 20 * scale)));
+    // The settings of a program follow its arguments and a zero.
+    let mut at = *stack + 2;
+    let mut named = false;
+    while *stack.add(at) != 0 {
+        named |= core::slice::from_raw_parts(*stack.add(at) as *const u8, 11) == b"TERM=xterm\0";
+        at += 1;
+    }
+    check(b"terminal name", named);
+    // Single keys without echo, as programs read them that draw the screen.
+    let mut usual = [0u8; 36];
+    sys!(16, 0, 0x5401, usual.as_mut_ptr());
+    let mut single = usual;
+    single[12] &= !0x0a;
+    (single[22], single[23]) = (0, 1);
+    check(b"single keys", sys!(16, 0, 0x5402, single.as_ptr()) == 0);
+    print(b"\r");
+    let start = cursor();
+    check(b"terminal says where the cursor is", start.is_some_and(|(row, column)| (1..=usize::from(size[0])).contains(&row) && column == 1));
+    let row = start.map_or(0, |(row, _)| row);
+    print(b"abc");
+    check(b"cursor behind text", cursor() == Some((row, 4)));
+    print(b"\x1b[5C\x1b[2D");
+    check(b"cursor moved by a program", cursor() == Some((row, 7)));
+    print(b"\x1b[999;999H");
+    check(b"cursor stops at the last cell", cursor() == Some((usize::from(size[0]), usize::from(size[1]))));
+    // Back to where this began, and nothing stays of it.
+    print(b"\x1b[");
+    number(row as u32);
+    print(b";1H\x1b[K");
+    check(b"cursor placed and row erased", cursor() == Some((row, 1)));
+    // Colors pass and are no text. The second screen returns the first.
+    print(b"\x1b[1;31m\x1b[0m\x1b[?1049h\x1b[2Jsecond\x1b[?1049l");
+    check(b"second screen returns the cursor", cursor() == Some((row, 1)));
+    check(b"usual keys again", sys!(16, 0, 0x5402, usual.as_ptr()) == 0);
 }
 
 /// Start a copy of this program that runs some code and ends with its result.
@@ -435,6 +505,100 @@ unsafe fn signals() {
 unsafe extern "sysv64" fn on_stack(_: usize) {
     let here = 0u8;
     CAUGHT[3] = &here as *const u8 as usize;
+}
+
+/// Milliseconds on the clock that only runs on.
+unsafe fn now() -> u64 {
+    let mut clock = [0u64; 2];
+    sys!(228, 1, clock.as_mut_ptr());
+    clock[0] * 1000 + clock[1] / 1_000_000
+}
+
+/// A page that left, or lost a right, is gone for the processor at once.
+unsafe fn pages() {
+    let place = sys!(9, 0, 4096, 3, 0x22, -1isize, 0) as usize;
+    core::ptr::write_volatile(place as *mut u8, 1);
+    sys!(11, place, 4096);
+    // The same address again is a new page. What the program writes there
+    // is what the kernel reads there.
+    let again = sys!(9, place, 4096, 3, 0x32, -1isize, 0) as usize;
+    let fresh = again == place && core::ptr::read_volatile(place as *const u8) == 0;
+    core::ptr::write_volatile(place as *mut u8, 0x77);
+    let mut ends = [0i32; 2];
+    sys!(22, ends.as_mut_ptr());
+    let mut seen = 0u8;
+    let same = sys!(1, ends[1], place, 1) == 1 && sys!(0, ends[0], &mut seen as *mut u8, 1) == 1 && seen == 0x77;
+    sys!(3, ends[0]);
+    sys!(3, ends[1]);
+    check(b"memory that left is gone at once", fresh && same);
+    // Writing fails as soon as the page may only be read.
+    handle(11, caught as *const () as usize, 4);
+    let count = CAUGHT[0];
+    sys!(10, place, 4096, 1);
+    asm!("mov byte ptr [rcx], 2", in("rcx") place);
+    check(b"lost right counts at once", CAUGHT[0] == count + 1 && CAUGHT[2] == place && core::ptr::read_volatile(place as *const u8) == 0x77);
+    handle(11, 0, 0);
+    sys!(11, place, 4096);
+}
+
+/// Clocks that send signals, and waiting for a signal without a handler.
+unsafe fn clocks() {
+    // The alarm clock that every program has: one signal after 48 ms.
+    handle(14, caught as *const () as usize, 4);
+    let count = CAUGHT[0];
+    let short = [0u64, 0, 0, 48_000];
+    let mut old = [9u64; 4];
+    check(b"setitimer", sys!(38, 0, short.as_ptr(), old.as_mut_ptr()) == 0 && old == [0; 4]);
+    check(b"getitimer", sys!(36, 0, old.as_mut_ptr()) == 0 && old[..3] == [0; 3] && (1..=48_000).contains(&old[3]));
+    let pause = [1u64, 0];
+    check(b"alarm ends a sleep", sys!(35, pause.as_ptr(), 0) == -4 && CAUGHT[0] == count + 1 && CAUGHT[1] == 14);
+    check(b"alarm rests", sys!(36, 0, old.as_mut_ptr()) == 0 && old == [0; 4]);
+    check(b"alarm in seconds", sys!(37, 5) == 0 && sys!(37, 0) == 5 && sys!(37, 0) == 0);
+    check(b"only the clock of real time", sys!(38, 1, short.as_ptr(), 0) == -22);
+    handle(14, 0, 0);
+    // A clock of its own sends signal 40, which waits because it is blocked.
+    let (mask, mut before) = (1u64 << 39, 0u64);
+    sys!(14, 0, &mask as *const u64, &mut before as *mut u64, 8);
+    let event = [0x1234u64, 40, 0, 0, 0, 0, 0, 0];
+    let mut id = 0i32;
+    check(b"timer_create", sys!(222, 1, event.as_ptr(), &mut id as *mut i32) == 0 && id > 0);
+    let once = [0u64, 0, 0, 48_000_000];
+    let mut left = [9u64; 4];
+    check(b"timer_settime", sys!(223, id, 0, once.as_ptr(), 0) == 0);
+    check(b"timer_gettime", sys!(224, id, left.as_mut_ptr()) == 0 && left[..3] == [0; 3] && (1..=48_000_000).contains(&left[3]));
+    let (mut facts, limit, started) = ([0u64; 16], [2u64, 0], now());
+    check(b"wait for the signal of a clock", sys!(128, &mask as *const u64, facts.as_mut_ptr(), limit.as_ptr(), 8) == 40
+        && facts[0] as u32 == 40 && facts[1] as u32 == 0xffff_fffe && facts[2] as u32 == id as u32 && facts[3] == 0x1234);
+    check(b"clock kept its time", (30..1000).contains(&(now() - started)));
+    // A clock that was set for one signal sends no second one.
+    let short = [0u64, 40_000_000];
+    check(b"wait runs out", sys!(128, &mask as *const u64, 0, short.as_ptr(), 8) == -11);
+    let often = [0u64, 32_000_000, 0, 32_000_000];
+    sys!(223, id, 0, often.as_ptr(), 0);
+    check(b"clock repeats", (0..3).all(|_| sys!(128, &mask as *const u64, 0, limit.as_ptr(), 8) == 40));
+    // At rest it stays quiet. A moment on its clock works like a span.
+    let rest = [0u64; 4];
+    check(b"clock rests", sys!(223, id, 0, rest.as_ptr(), left.as_mut_ptr()) == 0 && left[1] == 32_000_000
+        && sys!(128, &mask as *const u64, 0, short.as_ptr(), 8) == -11);
+    let mut moment = [0u64; 4];
+    sys!(228, 1, moment.as_mut_ptr().add(2));
+    moment[3] += 48_000_000;
+    if moment[3] >= 1_000_000_000 {
+        (moment[2], moment[3]) = (moment[2] + 1, moment[3] - 1_000_000_000);
+    }
+    let started = now();
+    check(b"clock set to a moment", sys!(223, id, 1, moment.as_ptr(), 0) == 0 && sys!(128, &mask as *const u64, 0, limit.as_ptr(), 8) == 40
+        && (16..1000).contains(&(now() - started)));
+    // A signal sent by hand is told apart from one of the clock.
+    sys!(62, sys!(39), 40);
+    check(b"signal by hand", sys!(128, &mask as *const u64, facts.as_mut_ptr(), limit.as_ptr(), 8) == 40 && facts[1] as u32 == 0);
+    check(b"timer_delete", sys!(226, id) == 0 && sys!(226, id) == -22 && sys!(224, id, left.as_mut_ptr()) == -22);
+    // Nobody is told by a silent clock, which only measures.
+    let silent = [0u64, 1 << 32, 0, 0, 0, 0, 0, 0];
+    check(b"silent clock", sys!(222, 1, silent.as_ptr(), &mut id as *mut i32) == 0 && sys!(223, id, 0, once.as_ptr(), 0) == 0
+        && (0..2).all(|_| sys!(128, &mask as *const u64, 0, short.as_ptr(), 8) == -11) && sys!(224, id, left.as_mut_ptr()) == 0 && left == [0; 4]);
+    sys!(226, id);
+    sys!(14, 2, &before as *const u64, 0, 8);
 }
 
 static mut STACKS: [[u64; 1024]; 3] = [[0; 1024]; 3];

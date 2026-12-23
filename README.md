@@ -29,9 +29,10 @@ The goal is a daily driver with a quiet black and red desktop, its own productiv
 - **A graphical desktop** with overlapping windows, a taskbar, live previews, snapping, a launch menu with search, and eight applications. Everything works with the mouse or with the keyboard alone.
 - **Folders and files** in a crash-safe filesystem. A change is on the disk completely or not at all, and every block carries a checksum.
 - **A shell** with pipelines, wildcards, name completion and more than 50 commands.
+- **A terminal that programs can draw on.** Sixteen colors, bold and underlined letters, frames whose lines meet, a cursor that goes anywhere and a second screen for programs that take the whole window. Vim, nano, `less` and the colored prompt of Python work in the Terminal window and in the text console.
 - **Three ways to run it**: a live ISO that keeps everything in memory, a ready disk that keeps your files, and an installer for an empty virtual disk.
 - **Recovery** with a rescue ISO and with tools on the host that read, check and repair a stopped disk.
-- **Programs made for other systems.** Command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. Linux programs start other programs and use threads, signals, pipes and shared libraries: the unchanged Bash, Python, SQLite and Go programs work.
+- **Programs made for other systems.** Command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. Linux programs start other programs and use threads, signals, clocks, pipes and shared libraries: the unchanged Bash, Python, SQLite, Vim and Go programs work.
 - **Virtual machine plans** that you create and review in the guest and turn into stopped machines on the host.
 
 Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and foreign programs with windows or networks. [Limits](#limits) has the full list.
@@ -178,6 +179,23 @@ Notepad edits text files of up to 4 MB.
 
 Terminal shows the same shell session as the full-screen text console. The [shell manual](#shell-manual) explains the commands. `open NAME` shows a file or folder in its window. Ctrl+V pastes the first line of the clipboard. Lines that leave the top are gone, so make the window larger for long output.
 
+![Colors, frames and text that the cursor placed](docs/images/colors.png)
+
+Programs can do here what they do in the terminal of any other system. Type `Programs/hello-linux colors` to see it. The samples for Windows and macOS print the same card.
+
+- **Colors and letters.** Sixteen colors in the tones of the desktop, bold and underlined letters, and letters with ink and paper swapped. A program that asks for one of 256 colors, or for a color by its parts, gets the nearest of the sixteen.
+- **Frames.** Lines, corners, blocks and shades are drawn from edge to edge of a letter, so the lines of a frame meet at every text size.
+- **The whole window.** A program can send the cursor anywhere, erase and scroll parts of the window and switch to a second screen. When it ends, the lines from before are back. Editors and viewers work this way.
+- **Keys.** The cursor keys, Home, End, Insert, Delete, Page Up and Page Down reach the program.
+- **Size.** A program knows the columns and rows of the window and hears when you change them.
+- **A terminal that stays usable.** Before every prompt the shell ends what a program left behind, such as colors or a hidden cursor, also when the program crashed.
+
+![Vim edits a file in the Terminal window](docs/images/editor.png)
+
+![After Vim and htop: the lines from before are back, Python colors what you type](docs/images/session.png)
+
+The two pictures above come from a disk with packages of Alpine Linux, which the [next chapter](#linux-windows-and-macos-programs) explains. The same works in the [text console](#text-console). What is missing: the mouse inside programs, lines that scrolled away, slanted and blinking letters, and letters that are two cells wide. Over the serial line a program writes text only.
+
 ### Linux, Windows and macOS programs
 
 ![Programs made for three systems in one terminal](docs/images/programs.png)
@@ -187,7 +205,8 @@ ms5linux runs complete command-line programs of other systems as they are: ELF f
 - Double-click a program in Files, or type its path in Terminal, such as `Programs/hello-linux` or `./tool.exe "two words"`. A program in `/home/Programs` or in a `bin` folder of `/home/Linux` starts by its name alone.
 - Programs join pipelines with the commands of the shell and with each other: `Programs/hello-linux one | grep one`, `cat name.txt | Programs/hello-macos`, `jq . data.json > pretty.json`.
 - **Ctrl+C** stops what runs in front. If a program fails, only that program ends, and the shell says why. [Task Manager](#task-manager) lists every program and ends the one you select.
-- Linux programs start other programs, run threads, catch signals and talk through pipes. A text file that begins with `#!` runs with the interpreter that it names.
+- Linux programs start other programs, run threads, catch signals, set alarms and clocks, and talk through pipes. A text file that begins with `#!` runs with the interpreter that it names.
+- They [color their text and draw the whole window](#terminal), so editors such as Vim and nano work.
 - A program sees your home folder and the terminal, nothing else of the system.
 - What such a program writes is collected for up to a second and saved as one change, or at once when the program asks for it (`fsync`, `sync`) or ends. Each change still arrives completely or not at all. Commands of the shell save at once, as before.
 - `/home/Programs` holds one small sample for each system. They greet you, use files and memory, and can crash on request: try `Programs/hello-linux crash`, `divide`, `loop` or `memory`.
@@ -223,11 +242,13 @@ ms5linux contains none of these programs and none of their code. They are downlo
 | Program | Made for | Result |
 | --- | --- | --- |
 | `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, pipelines, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
-| `tools/programs_smoke.py` checker | Linux | 95 of 95 checks of files, folders, memory, time, rights, pipes, child processes, threads and signals pass |
+| `tools/programs_smoke.py` checker | Linux | 126 of 126 checks of files, folders, memory, time, rights, pipes, child processes, threads, signals, clocks and the terminal pass |
 | BusyBox 1.38.0 of Alpine Linux | Linux | Shell scripts with pipes, loops, traps, background jobs, `timeout`, `gzip` and `zcat`, `tar`, `find`, `awk`, `sed`, `xargs`, `ps`, `free`, `df` and `dd` |
 | Bash 5.3.9 of Alpine Linux | Linux | Arrays, brace expansion and `<(...)` |
-| Python 3.14.11 of Alpine Linux | Linux | `json`, `hashlib`, `subprocess`, `threading`, `tempfile` and `sqlite3` |
-| SQLite 3.54.1 and Lua 5.4.9 of Alpine Linux | Linux | Tables in a file, queries, scripts |
+| Python 3.14.11 of Alpine Linux | Linux | `json`, `hashlib`, `subprocess`, `threading`, `tempfile` and `sqlite3`. The prompt colors what you type |
+| SQLite 3.54.1 and Lua 5.4.9 of Alpine Linux | Linux | Tables in a file, queries, scripts. `.mode box` draws tables with frames |
+| Vim 9.2, GNU nano 9.4 and `vi` of BusyBox, from Alpine Linux | Linux | Open a file, type, save and leave. They draw the whole window and give it back |
+| `less` 710 and `top` of BusyBox, from Alpine Linux | Linux | Page through a file, watch the programs that run |
 | [yq](https://github.com/mikefarah/yq) 4.55.1 and [fzf](https://github.com/junegunn/fzf) 0.76.0, official builds in Go | Linux | Read YAML, write JSON, filter lists. Go starts several threads |
 | [BusyBox](https://busybox.net) 1.35.0, [jq](https://jqlang.github.io/jq/) 1.7.1 and [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official static builds | Linux | Commands, JSON and searching in files |
 
@@ -236,6 +257,7 @@ All of them are unchanged downloads from their projects. They only served as tes
 **What does not work yet**
 
 - Networks and sockets, graphics, windows and sound.
+- Programs that read much of `/proc`, such as htop. Only a small part of that folder exists.
 - Installing packages from inside the system, because that needs a network. Packages come onto a disk with `tools/deploy.py --linux`.
 - Windows programs that use the C runtime library or open a window, and ordinary macOS programs, which need Apple's libraries. They are refused with a message, or the first missing function is named.
 - Programs for ARM or 32-bit processors.
@@ -423,7 +445,7 @@ The [reference](#reference) links to a detailed page for each.
 
 ![The full-screen text console](docs/images/console.png)
 
-Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop, and it tints its lines as the Terminal window does: the folder of a prompt in pale gold, its mark in crimson, a failure in light red and a notice of the kernel in a dimmer gold.
+Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop, and it tints its lines as the Terminal window does: the folder of a prompt in pale gold, its mark in crimson, a failure in light red and a notice of the kernel in a dimmer gold. Programs color and draw here [as in the Terminal window](#terminal).
 
 - `menu` or F5 opens a menu with numbered shortcuts.
 - `display large` doubles the letters, `display contrast` turns on white and bright crimson on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk. In high contrast only the mark of the prompt and the cursor are crimson. Everything else is white, in the console and in the Terminal window.
@@ -530,6 +552,7 @@ python tools/build.py              # four images and the first disk, about a min
 python tools/test_desktop.py       # every window with real key codes and pointer events
 python tools/test_picture.py       # the picture decoder: colors, sizes and damaged files
 python tools/test_volume.py        # the filesystem against a model, with replayed power cuts
+python tools/test_build.py Terminal  # the terminal: sequences, colors, frames, random bytes
 python tools/run_suites.py         # every VirtualBox suite, 20 to 30 minutes
 python tools/programs_smoke.py     # programs for Linux, Windows and macOS
 python tools/tour.py               # follow PLAYTEST.txt word for word in VirtualBox
@@ -548,7 +571,7 @@ The tests are part of the design:
 
 | Path | Contents |
 | --- | --- |
-| `boot/` | Boot loader, kernel, drivers, filesystem and shell commands |
+| `boot/` | Boot loader, kernel, drivers, filesystem, terminal and shell commands |
 | `desktop/` | Desktop, window toolkit, fonts, icons, wallpapers and applications |
 | `user/` | The shell's input line and the small programs |
 | `seed/` | First files of `/home` |
@@ -573,6 +596,7 @@ The tests are part of the design:
 - One user, no login, permissions, encryption, links, quotas or older versions of files under `/home`.
 - One window per application. All windows share one process, so a crash closes them all.
 - Foreign programs are for x86-64 and the command line, without networks. [The list](#linux-windows-and-macos-programs) says what is missing.
+- The terminal has sixteen colors and no mouse, and lines that scrolled away are gone.
 - No sound, network, printing, screen reader or animations that can be reduced.
 - Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
 - Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.

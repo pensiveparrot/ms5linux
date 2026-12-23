@@ -33,6 +33,10 @@ Programs
   Ctrl+C stops a program. Only complete programs for the command
   line run so far. Everything else says what it is missing.
 
+  Programs write in color, draw frames and take the whole window
+  when they need it, as editors do. This one shows the colors:
+      Programs/hello-linux colors
+
 
 Notepad
 
