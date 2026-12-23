@@ -32,7 +32,7 @@ def outcomes(trial, token):
 def home_state(trial, token, marker, draft, status):
     """The moved file is at one place, in the generation that belongs to it."""
     for generation, value in outcomes(trial, token):
-        items = 8 if value == b"old" else 7
+        items = 12 if value == b"old" else 11  # with the programs that every disk has
         if (marker == value and draft == (token if value == b"old" else b"error: absent")
                 and f"MS5FS003 disk generation={generation} items={items}\r\n".encode() in status):
             return value

@@ -1,10 +1,11 @@
-//! Backgrounds drawn from curves, and the blurred layer behind glass surfaces.
-//! Night, one moon and thin lines. The left side stays calm for icons.
+//! Backgrounds, and the blurred layer behind glass surfaces. The characters are
+//! pictures, the others are drawn from curves. The left side stays calm for icons.
 use crate::{
     dragon::{dragon, Place},
     gfx::{between, rgb, rgba, Canvas, Point},
-    portrait::{circle, crescent, glint, lady, star, Look, Pen, AKANE, MIKAZUKI, TSUKIYO},
+    picture,
     rt::{floor, unit},
+    sky::{circle, crescent, star},
 };
 
 /// The numbers are part of saved settings, so new pictures go to the end.
@@ -25,8 +26,18 @@ pub fn picture(choice: usize, hour: u32) -> usize {
     if choice == HOURLY { TURNS.get(hour as usize % 3).copied().unwrap_or(0) } else { choice }
 }
 
+const TSUKIYO: &[u8] = include_bytes!("art/tsukiyo.jpg");
+const AKANE: &[u8] = include_bytes!("art/akane.jpg");
+const MIKAZUKI: &[u8] = include_bytes!("art/mikazuki.jpg");
+/// Size of the picture in the welcome window.
+pub const FACE: (i32, i32) = (440, 212);
+
+/// Tsukiyo looks into the welcome window.
+pub fn face(g: &mut Canvas, work: &mut [u32]) {
+    let _ = picture::draw(g, TSUKIYO, work, (966.0, 132.0), 660.0);
+}
+
 const RED: u32 = rgb(0xa81f2f);
-const PALE: u32 = rgb(0xcdc2bd);
 /// Lines that belong to the night.
 const FAINT: u32 = rgb(0x3a1820);
 
@@ -42,7 +53,17 @@ fn moon(g: &mut Canvas, place: Place, center: Point, radius: f32, color: u32, se
 }
 
 /// Paint a full layer. Cost is linear in the number of pixels.
-pub fn paint(g: &mut Canvas, choice: usize) {
+pub fn paint(g: &mut Canvas, choice: usize, work: &mut [u32]) {
+    let file = match choice {
+        4 => AKANE,
+        5 => TSUKIYO,
+        6 => MIKAZUKI,
+        _ => &[],
+    };
+    // Narrow screens lose a part of the calm left side.
+    if picture::cover(g, file, work, (1.0, 0.3)).is_some() {
+        return;
+    }
     let (w, h) = (g.w as f32, g.h as f32);
     let scale = (w / 1280.0).max(h / 800.0);
     // Keep the artwork against the right edge and leave room for icons.
@@ -50,18 +71,10 @@ pub fn paint(g: &mut Canvas, choice: usize) {
     for y in 0..g.h {
         let Some(row) = g.row(y, 0, g.w) else { continue };
         for (x, p) in row.iter_mut().enumerate() {
-            // Ordered dithering hides steps in the dark gradient.
-            let grain = BAYER.get((y as usize & 3) * 4 + (x & 3)).copied().unwrap_or(0) as f32 / 16.0;
-            let v = (unit(x as f32 / w) * 8.0 + grain) as u32;
+            let v = (unit(x as f32 / w) * 8.0 + grain(x, y as usize)) as u32;
             *p = rgb((11 + v) << 16 | (10 + v / 2) << 8 | (12 + v / 2));
         }
     }
-    let portrait = |g: &mut Canvas, look: &Look, at: Point, size: f32| {
-        let (x, y) = place.at(at);
-        let mut pen = Pen::new(g, x, y, scale * size);
-        lady(&mut pen, look);
-        glint(&mut pen, look);
-    };
     let center = (905.0, 330.0);
     let (x, y) = place.at(center);
     match choice {
@@ -87,29 +100,13 @@ pub fn paint(g: &mut Canvas, choice: usize) {
             g.line(a, (a.0 + 160.0 * scale, a.1), 1.0 * scale, FAINT);
             g.line((b.0 - 160.0 * scale, b.1), b, 1.0 * scale, FAINT);
         }
-        4 => {
-            circle(g, (x, y), 372.0 * scale, FAINT, scale);
-            moon(g, place, center, 268.0, PALE, rgba(0xa89c9a, 90), rgba(0x8d1a2b, 150));
-            portrait(g, &AKANE, (868.0, 392.0), 1.28);
-        }
-        5 => {
-            circle(g, (x, y), 372.0 * scale, FAINT, scale);
-            moon(g, place, center, 268.0, RED, rgba(0x8a1826, 70), rgba(0x5c101b, 190));
-            portrait(g, &TSUKIYO, (880.0, 382.0), 1.3);
-        }
-        6 => {
-            // An eclipse: the dark moon with a burning edge.
-            circle(g, (x, y), 372.0 * scale, FAINT, scale);
-            for (grow, alpha) in [(34.0, 26), (22.0, 40), (12.0, 70)] {
-                g.disc(x, y, (268.0 + grow) * scale, rgba(0xa81f2f, alpha));
-            }
-            g.disc(x, y, 271.0 * scale, rgb(0xd13a4c));
-            g.disc(x, y, 266.0 * scale, rgb(0x0f0c10));
-            star(g, (x, y), 262.0 * scale, 1.2 * scale, rgb(0x32131b));
-            portrait(g, &MIKAZUKI, (884.0, 440.0), 1.2);
-        }
         _ => {}
     }
+}
+
+/// Ordered dithering hides the steps in dark gradients.
+pub fn grain(x: usize, y: usize) -> f32 {
+    BAYER.get((y & 3) * 4 + (x & 3)).copied().unwrap_or(0) as f32 / 16.0
 }
 
 const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];

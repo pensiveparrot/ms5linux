@@ -1235,7 +1235,7 @@ class Windows(unittest.TestCase):
     def test_context_menu_and_console(self):
         with Desk() as d:
             for entry, log in (("New note", "Notepad"), ("Browse files", "Files"), ("Open terminal", "Terminal"),
-                               ("Desktop settings", "Settings"), ("System monitor", "System Monitor")):
+                               ("Desktop settings", "Settings"), ("Task manager", "Task Manager")):
                 d.click((1200, 720), buttons=2)
                 d.click(entry)
                 self.assertEqual(d.log[-1], "log open " + log)
@@ -1258,7 +1258,7 @@ class Windows(unittest.TestCase):
             self.assertEqual(d.log[-1], "exit 1")
             d.click((1000, 700), buttons=2)
             d.key("up", "up", "enter")
-            self.assertIn(d.log[-1], ("log open Settings", "log open System Monitor", "log open Terminal"))
+            self.assertIn(d.log[-1], ("log open Settings", "log open Task Manager", "log open Terminal"))
 
     def test_windows_change_under_a_resting_pointer(self):
         with Desk() as d:

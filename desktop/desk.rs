@@ -12,7 +12,7 @@ use crate::{
     sys::{self, PREVIEW},
     typeface::Align,
     ui::{Input, Kind, Look, Memory, Ui},
-    wallpaper::{self, DEFAULT, HOURLY, ORDER, PICTURES, THUMB},
+    wallpaper::{self, DEFAULT, FACE, HOURLY, ORDER, PICTURES, THUMB},
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -103,6 +103,7 @@ pub struct Documents {
     scratch: &'static mut [u8],
     clip: &'static mut [u8],
     thumbs: &'static mut [u32],
+    face: &'static mut [u32],
 }
 
 const MIB: usize = 1 << 20;
@@ -127,6 +128,7 @@ impl Documents {
             scratch: take(6 * MIB),
             clip: take(4 * MIB),
             thumbs: numbers(take(4 * (THUMB.0 * THUMB.1) as usize * PICTURES)),
+            face: numbers(take(4 * (FACE.0 * FACE.1) as usize)),
         }
     }
 }
@@ -139,7 +141,7 @@ const CONTEXT: [(&str, Icon, Request); 7] = [
     ("Open terminal", Icon::Prompt, Request::Open(App::Terminal)),
     ("Next background", Icon::Restore, Request::Background),
     ("Desktop settings", Icon::Pencil, Request::Open(App::Settings)),
-    ("System monitor", Icon::Info, Request::Open(App::Monitor)),
+    ("Task manager", Icon::Info, Request::Open(App::Monitor)),
     ("Full-screen console", Icon::Back, Request::Console),
 ];
 /// Timer rate on the tested profile. Only used for feedback timing.
@@ -180,6 +182,8 @@ pub struct Desk {
     sampled: (u64, u64, u64),
     /// Hour of the wallpaper on display.
     hour: u32,
+    /// The background that is painted now.
+    backdrop: Option<(usize, bool)>,
     /// Saved changes that the file lists on screen show.
     listed: (u32, u64),
 }
@@ -224,19 +228,20 @@ impl Desk {
             ticks: 0,
             sampled: (0, 0, 0),
             hour: 0,
+            backdrop: None,
             listed: (0, 0),
         }
     }
 
     pub fn start(&mut self, layers: &mut Layers, ink: &'static mut [u8], documents: Documents) {
-        let Documents { listing, order, choices, choice_order, paths, preview, text, lines, history, scratch, clip, thumbs } = documents;
+        let Documents { listing, order, choices, choice_order, paths, preview, text, lines, history, scratch, clip, thumbs, face } = documents;
         let (files, notes) = (&mut self.apps.files, &mut self.apps.notes);
         (files.list.bytes, files.list.order, files.preview) = (listing, order, preview);
         [files.batch.bytes, files.clip.bytes, files.undo.bytes] = paths;
         (notes.chooser.list.bytes, notes.chooser.list.order, notes.scratch) = (choices, choice_order, scratch);
         notes.doc.equip(text, lines, history);
         self.clip.bytes = clip;
-        self.shared.thumbs = thumbs;
+        (self.shared.thumbs, self.shared.face) = (thumbs, face);
         self.shared.info = sys::info();
         self.size = (self.shared.info.width as i32, self.shared.info.height as i32);
         self.pointer = (self.size.0 / 2, self.size.1 / 2);
@@ -268,13 +273,17 @@ impl Desk {
         self.sampled = (self.shared.info.cycles, self.shared.info.idle_cycles, self.ticks);
     }
 
-    /// Small pictures for the settings window. They never change.
-    fn paint_thumbs(&mut self) {
-        if !core::mem::replace(&mut self.shared.painted, true) {
+    /// Small pictures for the settings and the welcome window, made when the
+    /// window first opens. They never change.
+    fn prepare_pictures(&mut self, layers: &mut Layers) {
+        if self.slot(App::Settings).open && !core::mem::replace(&mut self.shared.painted, true) {
             let size = (THUMB.0 * THUMB.1) as usize;
             for (i, px) in self.shared.thumbs.chunks_exact_mut(size).enumerate() {
-                wallpaper::paint(&mut Canvas::new(px, THUMB.0, THUMB.1), i);
+                wallpaper::paint(&mut Canvas::new(px, THUMB.0, THUMB.1), i, layers.work);
             }
+        }
+        if self.slot(App::Welcome).open && !core::mem::replace(&mut self.shared.faced, true) {
+            wallpaper::face(&mut Canvas::new(self.shared.face, FACE.0, FACE.1), layers.work);
         }
     }
 
@@ -283,13 +292,16 @@ impl Desk {
         let (before, percent) = (self.look.percent.max(1), self.shared.fit(settings.percent));
         self.look.build(percent, settings.contrast);
         let (w, h) = self.size;
-        if settings.contrast {
+        self.hour = self.shared.hour();
+        let wanted = Some((wallpaper::picture(settings.wallpaper, self.hour), settings.contrast));
+        if core::mem::replace(&mut self.backdrop, wanted) == wanted {
+            // The picture is there already. Only sizes or colors changed.
+        } else if settings.contrast {
             layers.wallpaper.fill(rgb(0));
             layers.frosted.fill(rgb(0));
         } else {
-            self.hour = self.shared.hour();
             let picture = wallpaper::picture(settings.wallpaper, self.hour);
-            wallpaper::paint(&mut Canvas::new(layers.wallpaper, w, h), picture);
+            wallpaper::paint(&mut Canvas::new(layers.wallpaper, w, h), picture, layers.work);
             wallpaper::frost(layers.frosted, layers.wallpaper, layers.work, w, h);
         }
         self.damage_all();
@@ -563,9 +575,6 @@ impl Desk {
                 self.count += 1;
             }
             self.apps.opened(app);
-            if app == App::Settings {
-                self.paint_thumbs();
-            }
             if app == App::Terminal {
                 self.fit_terminal();
             }
@@ -1268,6 +1277,9 @@ impl Desk {
             };
         }
         if press.mods.ctrl && press.key == Key::Escape {
+            if press.mods.shift {
+                return self.open(App::Monitor);
+            }
             return self.open_menu();
         }
         if press.mods.logo {
@@ -1491,6 +1503,7 @@ impl Desk {
     /// Repaint every damaged rectangle and show it.
     pub fn flush(&mut self, layers: &mut Layers) {
         self.serve(layers); // the clock can ask for a new wallpaper
+        self.prepare_pictures(layers);
         self.prepare_previews(layers);
         let count = core::mem::take(&mut self.damaged);
         for i in 0..count {
@@ -1735,7 +1748,7 @@ impl Desk {
             let age = moon(self.shared.info.clock);
             g.disc(x, y, r, rgb(0x29262d));
             let (angle, lit) = if age < 0.5 { (0.0, age * 2.0) } else { (3.14159, (1.0 - age) * 2.0) };
-            crate::portrait::crescent(g, (x, y), r, angle, lit, c.gold);
+            crate::sky::crescent(g, (x, y), r, angle, lit, c.gold);
         }
         let half = clock.h / 2;
         let words = rect(clock.x + look.u(28), clock.y, clock.w - look.u(28), clock.h);

@@ -2,7 +2,7 @@
 
 ![The ms5linux desktop with Tsukiyo and the red moon](docs/images/tsukiyo.png)
 
-ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts, icons and the characters on the desktop all come from this repository. The running system contains no external library.
+ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts and icons all come from this repository. The running system contains no external library.
 
 The goal is a daily driver with a quiet black and red desktop, its own productivity tools, Linux, Windows and macOS programs, and messages between nearby computers when the Internet is down. Today it is an experimental system for virtual machines. This page is the manual for what works now. [The specification](SPEC.md) describes where it is going.
 
@@ -12,7 +12,7 @@ The goal is a daily driver with a quiet black and red desktop, its own productiv
 
 - [What works today](#what-works-today)
 - [Start in five minutes](#start-in-five-minutes)
-- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [backgrounds](#backgrounds), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [programs](#linux-windows-and-macos-programs), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
+- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [backgrounds](#backgrounds), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [programs](#linux-windows-and-macos-programs), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [Task Manager](#task-manager), [crashes](#when-something-crashes)
 - [Shell manual](#shell-manual): [first steps](#first-steps), [folders](#folders-and-files), [text](#text-and-pipelines), [trash and checks](#trash-find-and-checks), [programs](#programs), [settings files](#settings-files), [text console](#text-console)
 - [Keyboard reference](#keyboard-reference)
 - [Disks, backups and recovery](#disks-backups-and-recovery)
@@ -90,11 +90,11 @@ Type in the launch menu to search:
 
 ### Backgrounds
 
-Three characters watch over the desktop, each under another moon. **Tsukiyo**, the moonlit night, greets you at the first start. **Akane** has the pale moon behind her.
+Three anime characters watch over the desktop, each under another moon. **Tsukiyo**, the moonlit night, is the mascot and greets you at the first start. **Akane** is a witch of the red crescent.
 
-![Akane under a pale moon](docs/images/akane.png)
+![Akane, a witch under a red crescent](docs/images/akane.png)
 
-**Mikazuki**, the crescent, wears a hat and stands before an eclipse.
+**Mikazuki** guards a moon shrine and looks back from an eclipse.
 
 ![Mikazuki before an eclipse](docs/images/mikazuki.png)
 
@@ -109,7 +109,7 @@ Without a character: **Dragon**, **Circle**, **Phases** and **Plain black**.
 - Right-click the empty desktop and choose **Next background** to try them one after another.
 - Open **Settings** to choose one from small previews and keep it. **Every hour** lets the three characters take turns.
 
-These are original drawings. The system paints them from curves at the size of your screen, so they are sharp everywhere and need no image files.
+All three are original characters, made for ms5linux. Their pictures were created with an image model from [our own descriptions](desktop/art/README.md) and are the only drawings that did not start as code. The system reads them with its own JPEG decoder and scales them to your screen. The dragon, the circle and the phases are painted from curves.
 
 ### Files
 
@@ -257,11 +257,11 @@ High contrast at 150 percent:
 
 Tab, Shift+Tab, Enter, Space and Esc reach and use every control. Focus always has a visible ring.
 
-### System Monitor
+### Task Manager
 
 ![Processor, memory, tasks and devices](docs/images/monitor.png)
 
-System Monitor draws processor and memory use, and lists tasks, uptime, device interrupts and lost input events.
+Task Manager draws processor and memory use, and lists tasks, uptime, device interrupts and lost input events. **Ctrl+Shift+Esc** opens it from anywhere.
 
 ### When something crashes
 
@@ -485,6 +485,7 @@ You need Windows with Python 3.13 and Rust 1.100 for `x86_64-pc-windows-gnu`. No
 ~~~powershell
 python tools/build.py              # four images and the first disk, about a minute
 python tools/test_desktop.py       # every window with real key codes and pointer events
+python tools/test_picture.py       # the picture decoder: colors, sizes and damaged files
 python tools/test_volume.py        # the filesystem against a model, with replayed power cuts
 python tools/run_suites.py         # every VirtualBox suite, 20 to 30 minutes
 python tools/programs_smoke.py     # programs for Linux, Windows and macOS

@@ -355,8 +355,9 @@ impl Root {
             b"ls" | b"cat" | b"cp" | b"mv" | b"rm" | b"stat" | b"du" | b"df" | b"head" | b"tail" | b"wc" | b"sort" | b"edit" | b"new" => here || named(1),
             b"write" | b"append" | b"find" => here || words.as_ref().and_then(|w| w.get(1)).is_some_and(is_path),
             b"grep" => here || named(2),
-            b"run" => named(1) || words.as_ref().and_then(|w| w.get(1)).is_some_and(|name| {
-                Path::resolve(&self.folder, name).is_some_and(|path| path.in_home() && self.tree().stat(&path).is_ok())
+            // Only the name decides. Arguments may well contain a slash.
+            b"run" => words.as_ref().and_then(|w| w.get(1)).is_some_and(|name| {
+                is_path(name) || Path::resolve(&self.folder, name).is_some_and(|path| path.in_home() && self.tree().stat(&path).is_ok())
             }),
             _ => words.as_ref().and_then(|w| w.get(0)).is_some_and(names_program),
         };

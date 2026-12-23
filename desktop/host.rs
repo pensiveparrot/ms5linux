@@ -23,9 +23,10 @@ mod keys;
 mod korean;
 mod listing;
 mod path;
-mod portrait;
+mod picture;
 mod rt;
 mod shared;
+mod sky;
 mod typeface;
 mod ui;
 #[path = "../boot/text.rs"]

@@ -1,8 +1,8 @@
 //! Original icons drawn from shapes at any size.
 use crate::{
     gfx::{between, rect, rgb, rgba, Canvas, Rect},
-    portrait::crescent,
     rt::{cos, sin, smooth, unit},
+    sky::crescent,
     typeface::stroke,
 };
 

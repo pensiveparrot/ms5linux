@@ -328,7 +328,7 @@ def source_files():
     desktop = [p for p in sorted((ROOT/"desktop").rglob("*.rs")) if p.name != "host.rs"]
     return [p.relative_to(ROOT).as_posix() for p in (
         *sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")),
-        *desktop, ROOT/"protocol/ms5p/lib.rs", ROOT/"samples/hello.rs",
+        *desktop, *sorted((ROOT/"desktop/art").glob("*.jpg")), ROOT/"protocol/ms5p/lib.rs", ROOT/"samples/hello.rs",
         *(p for p in sorted((ROOT/"seed").rglob("*")) if p.is_file()),
         *(ROOT/"tools"/name for name in ("build.py", "home.py", "live_iso.py", "samples.py", "vdi.py")))]
 

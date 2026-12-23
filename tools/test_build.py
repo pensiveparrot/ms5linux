@@ -168,14 +168,14 @@ class PowerEvidence(unittest.TestCase):
                        for line in (b"Documents/marker.txt old", b"draft.txt " + token))
         cut += b"~ ms5> " + MOVE + b"\r\nCUT home-data-pending\r\n"
         check = (b"~ ms5> cat Documents/marker.txt\r\nold\r\n~ ms5> cat draft.txt\r\n" + token +
-                 b"\r\n~ ms5> df\r\nMS5FS003 disk generation=4 items=8\r\nKiB total=1024 free=900\r\n"
+                 b"\r\n~ ms5> df\r\nMS5FS003 disk generation=4 items=12\r\nKiB total=1024 free=900\r\n"
                  b"~ ms5> check\r\nevery checksum matches\r\n~ ms5> halt\r\nMS5 halted\r\n")
         verify_trial("home-data-pending", cut, check)
         with self.assertRaises(ValueError):
             verify_trial("home-data-pending", cut.replace(MOVE, b"mv draft.txt other"), check)
         for bad in (check.replace(b"draft.txt\r\n" + token, b"draft.txt\r\nerror: absent"),
                     check.replace(b"marker.txt\r\nold", b"marker.txt\r\n" + token),
-                    check.replace(b"generation=4", b"generation=5"), check.replace(b"items=8", b"items=7"),
+                    check.replace(b"generation=4", b"generation=5"), check.replace(b"items=12", b"items=11"),
                     check.replace(b"every checksum matches", b"damaged items=1")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 verify_trial("home-data-pending", cut, bad)
