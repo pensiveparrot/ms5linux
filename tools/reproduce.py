@@ -8,16 +8,18 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from build import PROGRAMS, ROOT, toolchain, user_base, user_image
+from build import (DESKTOP_BASE, DESKTOP_FLAGS, PROGRAMS, ROOT, USER_FLAGS, desktop_image, parallel,
+                   source_files, toolchain, user_base, user_image)
 
 LOCK = ROOT/"tools/build-lock.json"
+# Compile flags, then generated files that each payload embeds.
 EFI_VARIANTS = {
-    "boot": ((), ()),
-    "live/boot": (("live",), ("build/live/programs.bin",)),
+    "boot": ((), ("build/desktop.bin",)),
+    "live/boot": (("live",), ("build/live/programs.bin", "build/desktop.bin")),
     "installer/boot": (("installer",), ("build/installer/plan.bin",)),
     "recovery/boot": (("live", "recovery"), ("build/live/programs.bin", "build/recovery/gpt.bin")),
 }
-USER_PROGRAMS = ("shell", *PROGRAMS)
+USER_PROGRAMS = ("desktop", "shell", *PROGRAMS)
 OUTPUTS = {
     "build/apps.idx", "build/live/programs.bin", "build/installer/plan.bin",
     "build/recovery/gpt.bin", "build/ms5linux-x86_64.vdi", "build/ms5linux-x86_64.iso",
@@ -57,9 +59,7 @@ def check_tools():
 
 
 def sources():
-    paths = [*ROOT.glob("boot/*.rs"), *ROOT.glob("user/*.rs"),
-             ROOT/"protocol/ms5p/lib.rs", ROOT/"tools/build.py", ROOT/"tools/live_iso.py", ROOT/"tools/vdi.py"]
-    return {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
+    return {name: (ROOT/name).read_bytes() for name in source_files()}
 
 
 def verify_tree(root, inputs, lock):
@@ -105,10 +105,7 @@ def check_symbols(link_map, obj, entry):
 
 def link_inventory(root, linker=None):
     """Recreate clean links from single objects and fingerprint local intermediates."""
-    result = {}
-    images = [*(f"{stem}.efi" for stem in EFI_VARIANTS),
-              *(f"{name}.exe" for name in USER_PROGRAMS)]
-    for name in images:
+    def check(name):
         image = root/"build"/name
         obj = image.with_suffix(".obj")
         payload = image.read_bytes()
@@ -116,13 +113,16 @@ def link_inventory(root, linker=None):
         efi = image.suffix == ".efi"
         entry = "efi_main" if efi else image.stem
         check_symbols(link_map, obj.name, entry)
-        if not efi and user_image(payload, shell=entry == "shell") != image.with_suffix(".bin").read_bytes():
-            raise ValueError(f"packed program mismatch: {name}")
+        if not efi:
+            packed = desktop_image(payload) if entry == "desktop" else user_image(payload, shell=entry == "shell")
+            if packed != image.with_suffix(".bin").read_bytes():
+                raise ValueError(f"packed program mismatch: {name}")
+            base = DESKTOP_BASE if entry == "desktop" else user_base(entry)
         if linker is not None:
             with TemporaryDirectory(prefix="ms5 link ") as folder:
                 dest = Path(folder)/image.name
                 flags = ["/subsystem:efi_application"] if efi else [
-                    "/fixed", f"/base:{user_base(entry):#x}", "/subsystem:native"]
+                    "/fixed", f"/base:{base:#x}", "/subsystem:native"]
                 subprocess.run([linker, "-flavor", "link", f"/entry:{entry}", *flags,
                                 "/nodefaultlib", "/timestamp:0", f"/map:{dest.stem}.map",
                                 f"/out:{dest.name}", obj], cwd=folder, check=True)
@@ -130,10 +130,11 @@ def link_inventory(root, linker=None):
                     raise ValueError(f"single-object relink mismatch: {name}")
                 if portable_map(dest.with_suffix(".map")) != link_map:
                     raise ValueError(f"single-object link map mismatch: {name}")
-        result[f"build/{name}"] = dict(entry=entry, object=obj.name, object_sha256=digest(obj),
-                                       image_sha256=sha256(payload).hexdigest(),
-                                       map_sha256=sha256(link_map).hexdigest())
-    return result
+        return f"build/{name}", dict(entry=entry, object=obj.name, object_sha256=digest(obj),
+                                     image_sha256=sha256(payload).hexdigest(),
+                                     map_sha256=sha256(link_map).hexdigest())
+    images = [*(f"{stem}.efi" for stem in EFI_VARIANTS), *(f"{name}.exe" for name in USER_PROGRAMS)]
+    return dict(parallel([(check, name) for name in images]))
 
 
 def compiler_inputs(text, root, allowed):
@@ -165,31 +166,33 @@ def trace_objects(root, inputs, links):
     """Match an independent dependency-emitting compile to each verified link input."""
     rustc = toolchain()[0].resolve()
     rust_sources = {name for name in inputs if name.endswith(".rs")}
-    result = {}
     with TemporaryDirectory(dir=root) as folder:
-        for name, link in links.items():
-            path = Path(name)
+        def trace(name, link):
+            path, options = Path(name), USER_FLAGS
             if path.suffix == ".efi":
                 source = "boot/main.rs"
                 cfg, embedded = EFI_VARIANTS[path.relative_to("build").with_suffix("").as_posix()]
                 generated = {"build/apps.idx", "build/shell.bin", *embedded}
+            elif path.stem == "desktop":
+                source, cfg, generated, options = "desktop/main.rs", (), set(), DESKTOP_FLAGS
             else:
                 source, cfg, generated = f"user/{path.stem}.rs", (), set()
-            dest = Path(folder)/path.with_suffix(".obj")
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            # Several crates are called main. A folder for each keeps the
+            # compiler's temporary files apart.
+            dest = Path(folder)/name.replace("/", "-")/path.with_suffix(".obj").name
+            dest.parent.mkdir()
             obj = dest.relative_to(root)
             deps = obj.with_suffix(".d")
             flags = [arg for feature in cfg for arg in ("--cfg", feature)]
-            subprocess.run([rustc, "--edition=2021", f"--emit=obj={obj},dep-info={deps}",
-                            "-Cpanic=abort", "-Copt-level=2",
-                            "-Cno-redzone=yes", "-Coverflow-checks=yes", *flags, source], cwd=root, check=True)
+            subprocess.run([rustc, "--edition=2021", f"--emit=obj={obj},dep-info={deps}", f"--out-dir={obj.parent}",
+                            "-Cpanic=abort", *options, *flags, source], cwd=root, check=True)
             if digest(dest) != link["object_sha256"]:
                 raise ValueError(f"recompiled object mismatch: {name}")
             files = compiler_inputs((root/deps).read_text(encoding="utf8"), root, rust_sources | generated)
             if source not in files or not generated <= files:
                 raise ValueError(f"missing compiler input: {name}")
-            result[name] = dict(source=source, cfg=list(cfg), files=sorted(files))
-    return result
+            return name, dict(source=source, cfg=list(cfg), files=sorted(files))
+        return dict(parallel([(trace, *item) for item in links.items()]))
 
 
 def reproduce(local=False):

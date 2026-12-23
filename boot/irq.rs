@@ -51,6 +51,10 @@ ms5_uart:
     push rcx
     mov ecx, 4
     jmp ms5_device
+ms5_pointer:
+    push rcx
+    mov ecx, 12
+    jmp ms5_device
 ms5_sata:
     push rcx
     mov ecx, 0
@@ -80,5 +84,6 @@ ms5_device:
 extern "win64" {
     pub fn ms5_keyboard();
     pub fn ms5_uart();
+    pub fn ms5_pointer();
     pub fn ms5_sata();
 }

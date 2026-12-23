@@ -7,6 +7,7 @@ const WORDS: usize = (1 << 32) / PAGE / 64;
 static mut AVAILABLE: [u64; WORDS] = [0; WORDS];
 static mut FIRST: usize = WORDS;
 static mut FREE: usize = 0;
+static mut TOTAL: usize = 0;
 
 // Called only for unused conventional pages or frames owned by the caller.
 pub unsafe fn admit(address: usize) -> Option<()> {
@@ -20,6 +21,7 @@ pub unsafe fn admit(address: usize) -> Option<()> {
         return None;
     }
     FREE = FREE.checked_add(1)?;
+    TOTAL = TOTAL.max(FREE);
     *word |= mask;
     FIRST = FIRST.min(index / 64);
     Some(())
@@ -27,6 +29,11 @@ pub unsafe fn admit(address: usize) -> Option<()> {
 
 pub unsafe fn free() -> usize {
     FREE
+}
+
+/// Largest number of frames ever available at once, for usage reports.
+pub unsafe fn total() -> usize {
+    TOTAL
 }
 
 // Non-copyable owner. Partial Space construction drops acquired frames.
@@ -53,6 +60,19 @@ impl Frame {
     pub fn address(&self) -> usize {
         self.0
     }
+}
+
+// Frames recorded only in a page table. The owner of that table returns each
+// one through release exactly once, after it stops being reachable from CR3.
+pub unsafe fn take_raw() -> Option<usize> {
+    let frame = Frame::take()?;
+    let address = frame.0;
+    core::mem::forget(frame);
+    Some(address)
+}
+
+pub unsafe fn release(address: usize) {
+    drop(Frame(address));
 }
 
 impl Drop for Frame {

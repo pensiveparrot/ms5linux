@@ -29,6 +29,11 @@ pub fn print(bytes: &[u8]) {
     transmit(bytes);
 }
 
+/// Diagnostics for COM1 only. The local screen stays unchanged.
+pub fn log(bytes: &[u8]) {
+    transmit(bytes);
+}
+
 pub fn clear() {
     crate::console::clear();
     transmit(b"\x1b[2J\x1b[H");

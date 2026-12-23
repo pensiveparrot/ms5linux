@@ -65,6 +65,10 @@ ms5_call:
     sub rsp, 40
     call {dispatch}
     add rsp, 40
+    # A waiting task leaves here with its result saved. The scheduler frame
+    # has the same layout on this stack as it does on the interrupt stack.
+    cmp byte ptr [rip + {yield_flag}], 0
+    jne ms5_preempt
     iretq
 2:
     ud2
@@ -79,7 +83,7 @@ ms5_tick:
     iretq
 ms5_spurious:
     iretq
-"#, dispatch=sym dispatch, ticks=sym TICKS);
+"#, dispatch=sym dispatch, ticks=sym TICKS, yield_flag=sym crate::schedule::YIELD);
 
 extern "win64" {
     pub fn ms5_call();
@@ -88,6 +92,12 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
+    if crate::schedule::desktop() {
+        return match &mut *addr_of_mut!(ROOT) {
+            Some(root) => crate::desktop::dispatch(root, op, ptr),
+            None => usize::MAX,
+        };
+    }
     if (5..=8).contains(&op) || matches!(op, 14 | 16 | 17 | 19 | 20) {
         return crate::schedule::operation(op, ptr);
     }
@@ -103,9 +113,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             if crate::schedule::running() {
                 return usize::MAX;
             }
-            // Interrupts are otherwise masked in calls. The timer uses IST1,
-            // so the suspended syscall frame on IST2 remains intact.
-            asm!("sti", "hlt", "cli");
+            if crate::schedule::desktop_running() {
+                crate::schedule::wait_shell();
+                return usize::MAX;
+            }
+            crate::schedule::idle();
         },
         18 => crate::frames::free(),
         23 => cfg!(live) as usize, // Shell-only boot mode query.
@@ -137,13 +149,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         }
         13 => {
             if let Some(root) = &mut *addr_of_mut!(ROOT) {
-                root.reset_shell();
-                if root.sync() {
-                    crate::power::shutdown();
-                } else {
-                    serial::print(b"FAIL shutdown-flush\r\n");
-                    crate::halt();
-                }
+                power_off(root);
             }
             usize::MAX
         }
@@ -202,6 +208,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                         return root.complete(line).map_or(0, usize::from);
                     }
                     (2, b"help") => serial::print(concat!(
+                    "desktop F7  Windows and mouse    console  Back to full-screen text\r\n",
                     "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
                     "In files: C copies, R renames, D asks to delete. Only Y confirms.\r\nTab then C in the reader copies the old version.\r\n",
                     "Arrows Home End Del Ctrl-U clear\r\n",
@@ -218,13 +225,24 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
                     "vm wizard NAME  New plan    vm registry  Browse plans\r\n",
-                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe probe-restart halt shutdown\r\n",
+                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe-desktop probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),
                     (2, b"pwd") => serial::print(if cfg!(live) {
                         b"/ (live RAM only)\r\n"
                     } else {
                         b"/ (ahci)\r\n"
                     }),
+                    (2, b"desktop") => crate::desktop::start(),
+                    (2, b"console") => {
+                        if crate::schedule::desktop_running() {
+                            crate::schedule::stop_desktop(0);
+                        } else {
+                            serial::print(b"already on the full-screen console\r\n");
+                        }
+                    }
+                    (2, b"probe-desktop") => if !crate::schedule::probe_desktop() {
+                        serial::print(b"error: desktop is not running\r\n");
+                    },
                     (2, b"ticks") => report(ticks() as usize),
                     (2, b"mem") => report(crate::frames::free()),
                     (2, b"irqs") => crate::input::report(),
@@ -249,6 +267,17 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             crate::halt()
         }
         _ => usize::MAX,
+    }
+}
+
+/// Flush storage and request ACPI power-off. Returns only if S5 is missing.
+pub unsafe fn power_off(root: &mut Root) {
+    root.reset_shell();
+    if root.sync() {
+        crate::power::shutdown();
+    } else {
+        serial::print(b"FAIL shutdown-flush\r\n");
+        crate::halt();
     }
 }
 
@@ -293,12 +322,18 @@ pub unsafe fn run(root: Root, keyboard: bool) -> ! {
         root.load_display(true);
         root.load_layout(true);
     }
+    #[cfg(not(any(installer, recovery)))]
+    let graphical = cfg!(live) || root.starts_desktop();
     ROOT = Some(root);
     if !crate::input::enable(keyboard) {
         serial::print(b"FAIL input-irq\r\n");
         crate::halt();
     }
     serial::print(b"MS5 input=ioapic queue=ok\r\n");
+    #[cfg(not(any(installer, recovery)))]
+    if graphical {
+        crate::desktop::start();
+    }
     crate::schedule::reset_shell_tls();
     // IRETQ loads user SS:RSP, enables interrupts with IOPL zero and enters user CS.
     // A synthetic return slot preserves Win64 entry alignment.

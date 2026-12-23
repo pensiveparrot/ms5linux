@@ -1,6 +1,10 @@
 //! UEFI supplies geometry only. After ExitBootServices we render into the
 //! linear framebuffer directly, using the existing low 4 GiB identity map.
-use crate::{font, text::Groups};
+use crate::{
+    font,
+    grid::{self, Shape},
+    text::Groups,
+};
 use core::ptr::{addr_of_mut, null_mut, write_volatile};
 
 #[repr(C)]
@@ -45,6 +49,8 @@ struct Screen {
     height: usize,
     scale: usize,
     contrast: bool,
+    /// The desktop owns the framebuffer. Keep updating the grid only.
+    hidden: bool,
     cols: usize,
     rows: usize,
     x: usize,
@@ -61,6 +67,8 @@ const BLANK: Cell = Cell {
     groups: Groups::Empty,
 };
 static mut CELLS: [Cell; 160 * 80] = [BLANK; 160 * 80];
+// Workspace for reshape. All zero, so it adds nothing to the image.
+static mut SPARE: [Cell; 160 * 80] = [Cell { glyph: 0, groups: Groups::Empty }; 160 * 80];
 
 // Called once during EFI boot, before the final firmware memory map.
 pub unsafe fn discover(locate: Locate) {
@@ -102,6 +110,7 @@ pub unsafe fn discover(locate: Locate) {
         height: h,
         scale: 1,
         contrast: false,
+        hidden: false,
         cols: ((w - 48) / WIDTH).min(160),
         rows: ((h - 118) / HEIGHT).min(80),
         x: 0,
@@ -110,8 +119,34 @@ pub unsafe fn discover(locate: Locate) {
 }
 
 impl Screen {
+    /// Largest grid that fits the whole display at the current text size.
+    fn fit(&mut self) {
+        self.cols = (self.width.saturating_sub(48) / WIDTH / self.scale.max(1)).min(160);
+        self.rows = (self.height.saturating_sub(118) / HEIGHT / self.scale.max(1)).min(80);
+    }
+
+    /// Change the grid without losing text or the cursor.
+    fn reshape(&mut self, cols: usize, rows: usize) {
+        let (cells, spare) = unsafe { (&mut *addr_of_mut!(CELLS), &mut *addr_of_mut!(SPARE)) };
+        let old = Shape { cols: self.cols, rows: self.rows, x: self.x, y: self.y };
+        let new = grid::refit(cells, spare, BLANK, |cell| cell.glyph == BLANK.glyph, old, cols, rows);
+        (self.cols, self.rows, self.x, self.y) = (new.cols, new.rows, new.x, new.y);
+    }
+
+    fn repaint(&self) {
+        self.frame();
+        let cells = unsafe { &*addr_of_mut!(CELLS) };
+        for (y, row) in cells.chunks_exact(160).take(self.rows).enumerate() {
+            for (x, cell) in row.iter().take(self.cols).enumerate() {
+                if cell.glyph != BLANK.glyph {
+                    self.paint(x, y, cell.glyph);
+                }
+            }
+        }
+    }
+
     fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
-        if x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
+        if self.hidden || x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
             return;
         }
         let color = if self.contrast {
@@ -323,6 +358,88 @@ impl Screen {
 }
 
 static mut ACTIVE: bool = false;
+// Counts visible changes so the desktop can skip unchanged grids.
+static mut CHANGES: u32 = 1;
+
+pub fn changes() -> u32 {
+    unsafe { CHANGES }
+}
+
+/// Pixel dimensions, once the framebuffer console has started.
+pub unsafe fn size() -> Option<(usize, usize)> {
+    let screen = (*addr_of_mut!(SCREEN)).as_ref().filter(|_| ACTIVE)?;
+    Some((screen.width, screen.height))
+}
+
+/// Hand the display to the desktop or take it back. The grid survives both.
+pub unsafe fn attach(hidden: bool) {
+    if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
+        if screen.hidden == hidden {
+            return;
+        }
+        screen.hidden = hidden;
+        CHANGES = CHANGES.wrapping_add(1);
+        if !hidden {
+            let (cols, rows) = (screen.cols, screen.rows);
+            screen.fit();
+            let full = (screen.cols, screen.rows);
+            (screen.cols, screen.rows) = (cols, rows);
+            screen.reshape(full.0, full.1);
+            screen.repaint();
+            screen.cursor(RED);
+        }
+    }
+}
+
+/// Copy a rectangle of the desktop's back buffer to the display. The caller's
+/// address space maps width times height pixels at source.
+pub unsafe fn present(source: *const u32, x: usize, y: usize, w: usize, h: usize) -> usize {
+    let Some(screen) = (*addr_of_mut!(SCREEN)).as_ref().filter(|s| s.hidden) else {
+        return usize::MAX;
+    };
+    if w == 0 || h == 0 || x.saturating_add(w) > screen.width || y.saturating_add(h) > screen.height {
+        return usize::MAX;
+    }
+    for row in y..y.wrapping_add(h) {
+        let from = source.add(row.wrapping_mul(screen.width).wrapping_add(x));
+        let to = screen.base.add(row.wrapping_mul(screen.stride).wrapping_add(x));
+        if screen.rgb {
+            for column in 0..w {
+                write_volatile(to.add(column), (*from.add(column)).swap_bytes() >> 8);
+            }
+        } else {
+            core::ptr::copy_nonoverlapping(from, to, w);
+        }
+    }
+    0
+}
+
+pub unsafe fn resize(cols: usize, rows: usize) {
+    if let Some(screen) = (*addr_of_mut!(SCREEN)).as_mut().filter(|s| s.hidden) {
+        screen.reshape(cols.clamp(10, 160), rows.clamp(3, 80));
+        CHANGES = CHANGES.wrapping_add(1);
+    }
+}
+
+pub unsafe fn copy(state: &mut crate::desktop::abi::Console, cells: &mut [u16; 160 * 80]) {
+    let Some(screen) = &*addr_of_mut!(SCREEN) else {
+        return;
+    };
+    *state = crate::desktop::abi::Console {
+        cols: screen.cols as u32,
+        rows: screen.rows as u32,
+        x: screen.x.min(screen.cols.saturating_sub(1)) as u32,
+        y: screen.y as u32,
+        scale: screen.scale as u32,
+        contrast: screen.contrast as u32,
+        changes: CHANGES,
+        reserved: 0,
+    };
+    let source = &*addr_of_mut!(CELLS);
+    for (out, cell) in cells.iter_mut().zip(source).take(screen.rows.saturating_mul(160)) {
+        *out = cell.glyph;
+    }
+}
 
 // Only these four records are meaningful. Never interpret file bytes as commands.
 const PRESETS: &[(&[u8], usize, bool)] = &[
@@ -383,28 +500,24 @@ fn apply(size: Option<usize>, palette: Option<bool>) {
             }
             if let Some(scale) = size.filter(|&value| matches!(value, 1 | 2) && value != s.scale) {
                 // No scrollback exists to reflow. Discard the old grid on resize.
-                s.scale = scale;
-                s.cols = (s.width.saturating_sub(48) / WIDTH / scale).min(160);
-                s.rows = (s.height.saturating_sub(118) / HEIGHT / scale).min(80);
+                if s.hidden {
+                    // The terminal window keeps its pixel size.
+                    s.cols = (s.cols.saturating_mul(s.scale) / scale).clamp(10, 160);
+                    s.rows = (s.rows.saturating_mul(s.scale) / scale).clamp(3, 80);
+                    s.scale = scale;
+                } else {
+                    s.scale = scale;
+                    s.fit();
+                }
                 (*addr_of_mut!(CELLS)).fill(BLANK);
                 s.x = 0;
                 s.y = 0;
                 s.frame();
             } else if changed {
-                s.frame();
-                for (y, row) in (*addr_of_mut!(CELLS))
-                    .chunks_exact(160)
-                    .take(s.rows)
-                    .enumerate()
-                {
-                    for (x, cell) in row.iter().take(s.cols).enumerate() {
-                        if cell.glyph != BLANK.glyph {
-                            s.paint(x, y, cell.glyph);
-                        }
-                    }
-                }
+                s.repaint();
             }
         }
+        CHANGES = CHANGES.wrapping_add(1);
         ACTIVE = true;
     }
     report();
@@ -463,6 +576,7 @@ pub fn clear() {
             screen.y = 0;
             screen.frame();
         }
+        CHANGES = CHANGES.wrapping_add(1);
         ACTIVE = true;
     }
 }
@@ -487,6 +601,7 @@ pub fn output(bytes: &[u8]) {
         if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
             screen.output(bytes);
         }
+        CHANGES = CHANGES.wrapping_add(1);
         ACTIVE = true;
     }
 }

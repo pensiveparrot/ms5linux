@@ -38,9 +38,16 @@ struct BlockIo {
     flush: extern "efiapi" fn(*mut BlockIo) -> usize,
 }
 
+/// Sectors per firmware call. Each call can wait for a whole timer tick, so
+/// moving single sectors would stretch an installation to minutes.
+const BATCH: usize = 64;
+/// The power-cut diagnostic stops between individual sectors.
+#[cfg(installer)]
+const WRITES: usize = if cfg!(install_cut = "sector") { 1 } else { BATCH };
+
 #[repr(align(4096))]
-struct Buffer([u8; 512]);
-static mut BUFFER: Buffer = Buffer([0; 512]);
+struct Buffer([u8; 512 * BATCH]);
+static mut BUFFER: Buffer = Buffer([0; 512 * BATCH]);
 
 #[derive(PartialEq)]
 struct Target {
@@ -60,41 +67,103 @@ struct Review {
     pending: [u8; (PLAN.len() / 520).div_ceil(8)],
 }
 
+/// Split the plan after its first run of neighboring sectors. The last three
+/// records publish backup GPT, primary GPT and MBR and always travel alone.
+#[cfg(installer)]
+fn split(plan: &[u8]) -> Option<(u64, &[u8], &[u8])> {
+    let sector = |at: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(plan.get(at..at.checked_add(8)?)?.try_into().ok()?))
+    };
+    let first = sector(0)?;
+    let mut bytes = 520usize;
+    let mut next = first.checked_add(1)?;
+    while first > 1 && next < SECTORS - 1 && bytes < BATCH * 520 && sector(bytes) == Some(next) {
+        bytes = bytes.checked_add(520)?;
+        next = next.checked_add(1)?;
+    }
+    Some((first, plan.get(..bytes)?, plan.get(bytes..)?))
+}
+
+#[cfg(installer)]
+fn equal(sectors: &[u8], records: &[u8]) -> bool {
+    let mut pairs = sectors.chunks_exact(512).zip(records.chunks_exact(520));
+    sectors.len() / 512 == records.len() / 520 && pairs.all(|(a, b)| b.get(8..) == Some(a))
+}
+
 impl Target {
-    unsafe fn read(&self, lba: u64) -> Option<[u8; 512]> {
+    /// Fill the shared buffer. The next transfer replaces its contents.
+    unsafe fn read_run(&self, lba: u64, count: usize) -> Option<&'static [u8]> {
         let buf = addr_of_mut!(BUFFER.0);
-        if lba >= SECTORS || ((*self.io).read)(self.io, self.media, lba, 512, buf.cast()) != 0 {
+        let bytes = count.checked_mul(512)?;
+        if count == 0
+            || count > BATCH
+            || lba.checked_add(count as u64)? > SECTORS
+            || ((*self.io).read)(self.io, self.media, lba, bytes, buf.cast()) != 0
+        {
             return None;
         }
-        Some(buf.read_volatile())
+        (*buf).get(..bytes)
     }
 
+    unsafe fn read(&self, lba: u64) -> Option<[u8; 512]> {
+        self.read_run(lba, 1)?.try_into().ok()
+    }
+
+    /// Write neighboring plan records in one transfer and read them back.
     #[cfg(installer)]
-    unsafe fn write(&self, lba: u64, bytes: &[u8]) -> Option<()> {
+    unsafe fn write_run(&self, lba: u64, records: &[u8]) -> Option<()> {
         let buf = addr_of_mut!(BUFFER.0);
-        if lba >= SECTORS || bytes.len() != 512 {
+        let count = records.len() / 520;
+        if count == 0 || count > BATCH || lba.checked_add(count as u64)? > SECTORS {
             return None;
         }
-        (*buf).copy_from_slice(bytes);
-        if ((*self.io).write)(self.io, self.media, lba, 512, buf.cast()) != 0 {
+        for (sector, record) in (*buf).chunks_exact_mut(512).zip(records.chunks_exact(520)) {
+            for (out, &byte) in sector.iter_mut().zip(record.iter().skip(8)) {
+                *out = byte;
+            }
+        }
+        let bytes = count.checked_mul(512)?;
+        if ((*self.io).write)(self.io, self.media, lba, bytes, buf.cast()) != 0 {
             return None;
         }
-        Some(())
+        // On resume, matching sectors skip this hook. Stop before readback or
+        // any explicit firmware flush of the new write.
+        #[cfg(install_cut = "sector")]
+        {
+            let checkpoint: &[u8] = match lba {
+                2 => b"2",
+                2048 => b"2048",
+                5155 => b"5155",
+                198656 => b"198656",
+                134217695 => b"134217695",
+                _ => b"",
+            };
+            if !checkpoint.is_empty() {
+                crate::serial::print(b"CUT installer sector ");
+                crate::serial::print(checkpoint);
+                crate::serial::print(b"\r\n");
+                crate::halt()
+            }
+        }
+        equal(self.read_run(lba, count)?, records).then_some(())
     }
 
     // Verify persisted contents before consuming the preparation marker.
     #[cfg(installer)]
     unsafe fn verify_payload(&self) -> Option<()> {
-        for record in PLAN.chunks_exact(520) {
-            let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
-            if lba != 0 && self.read(lba)? != record.get(8..)? {
+        let mut rest = PLAN;
+        while !rest.is_empty() {
+            let (lba, records, next) = split(rest)?;
+            if lba != 0 && !equal(self.read_run(lba, records.len() / 520)?, records) {
                 return None;
             }
+            rest = next;
         }
         Some(())
     }
 
-    // Each pass accepts only empty sectors or exact data from this build.
+    // Each pass accepts only empty sectors or exact data from this build. A
+    // whole batch passes these checks before any of its sectors change.
     #[cfg(installer)]
     unsafe fn apply(&self, approved: Option<&Review>) -> Option<Review> {
         let write = approved.is_some();
@@ -103,9 +172,11 @@ impl Target {
             missing: 0,
             pending: [0; (PLAN.len() / 520).div_ceil(8)],
         };
-        for (index, record) in PLAN.chunks_exact(520).enumerate() {
-            let lba = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
-            let expected = record.get(8..)?;
+        let mut rest = PLAN;
+        let mut index = 0usize;
+        while !rest.is_empty() {
+            let (lba, records, next) = split(rest)?;
+            rest = next;
             // The last three records publish backup GPT, primary GPT and MBR.
             if write && (lba == SECTORS - 1 || lba <= 1) {
                 if ((*self.io).flush)(self.io) != 0 {
@@ -129,62 +200,67 @@ impl Target {
                     #[cfg(install_lost_write)]
                     {
                         crate::serial::print(b"TEST installer lost ESP sector\r\n");
-                        self.write(2048, &[0; 512])?;
+                        let zeros = addr_of_mut!(BUFFER.0);
+                        zeros.write_bytes(0, 1);
+                        if ((*self.io).write)(self.io, self.media, 2048, 512, zeros.cast()) != 0 {
+                            return None;
+                        }
                     }
                     self.verify_payload()?;
                 }
             }
-            let current = self.read(lba)?;
-            if lba != 0 {
-                let missing = current != expected;
-                let mask = 1u8 << (index % 8);
-                if let Some(prior) = approved {
-                    if (prior.pending.get(index / 8)? & mask != 0) != missing {
+            let count = records.len() / 520;
+            let found = self.read_run(lba, count)?;
+            // One bit per sector of this batch.
+            let (mut pending, mut bit) = (0u64, 1u64.rotate_right(1));
+            for (current, record) in found.chunks_exact(512).zip(records.chunks_exact(520)) {
+                bit = bit.rotate_left(1);
+                let expected = record.get(8..)?;
+                if lba != 0 {
+                    let missing = current != expected;
+                    let mask = 1u8 << (index % 8);
+                    let slot = index / 8;
+                    index = index.checked_add(1)?;
+                    if let Some(prior) = approved {
+                        if (prior.pending.get(slot)? & mask != 0) != missing {
+                            return None;
+                        }
+                    }
+                    if !missing {
+                        if expected.iter().any(|&b| b != 0) {
+                            review.matched = review.matched.checked_add(1)?;
+                        }
+                        continue;
+                    }
+                    if current.iter().any(|&b| b != 0) {
                         return None;
                     }
+                    review.missing = review.missing.checked_add(1)?;
+                    *review.pending.get_mut(slot)? |= mask;
+                } else if !current.starts_with(b"MS5NEW01")
+                    || current.get(8..24)? != self.label
+                    || current.get(24..28)? != self.checksum
+                    || current.get(28..)?.iter().any(|&b| b != 0)
+                {
+                    return None;
                 }
-                if !missing {
-                    if expected.iter().any(|&b| b != 0) {
-                        review.matched = review.matched.checked_add(1)?;
-                    }
+                pending |= bit;
+            }
+            // Write each stretch of missing neighbors.
+            let wanted = |i: usize| i < count && pending.checked_shr(i as u32).unwrap_or(0) & 1 != 0;
+            let mut start = 0usize;
+            while write && start < count {
+                let mut end = start;
+                while end.wrapping_sub(start) < WRITES && wanted(end) {
+                    end = end.checked_add(1)?;
+                }
+                if end == start {
+                    start = start.checked_add(1)?;
                     continue;
                 }
-                if current.iter().any(|&b| b != 0) {
-                    return None;
-                }
-                review.missing = review.missing.checked_add(1)?;
-                *review.pending.get_mut(index / 8)? |= mask;
-            } else if !current.starts_with(b"MS5NEW01")
-                || current[8..24] != self.label
-                || current[24..28] != self.checksum
-                || current[28..].iter().any(|&b| b != 0)
-            {
-                return None;
-            }
-            if write {
-                self.write(lba, expected)?;
-                // On resume, matching sectors skip this hook. Stop before
-                // readback or any explicit firmware flush of the new write.
-                #[cfg(install_cut = "sector")]
-                {
-                    let checkpoint: &[u8] = match lba {
-                        2 => b"2",
-                        2048 => b"2048",
-                        5155 => b"5155",
-                        198656 => b"198656",
-                        134217695 => b"134217695",
-                        _ => b"",
-                    };
-                    if !checkpoint.is_empty() {
-                        crate::serial::print(b"CUT installer sector ");
-                        crate::serial::print(checkpoint);
-                        crate::serial::print(b"\r\n");
-                        crate::halt()
-                    }
-                }
-                if self.read(lba)? != expected {
-                    return None;
-                }
+                let part = records.get(start.checked_mul(520)?..end.checked_mul(520)?)?;
+                self.write_run(lba.checked_add(start as u64)?, part)?;
+                start = end;
             }
         }
         if write && ((*self.io).flush)(self.io) != 0 {

@@ -178,6 +178,7 @@ pub unsafe fn install() {
     IDT[65] = gate(crate::irq::ms5_keyboard as *const () as usize);
     IDT[66] = gate(crate::irq::ms5_uart as *const () as usize);
     IDT[67] = gate(crate::irq::ms5_sata as *const () as usize);
+    IDT[68] = gate(crate::irq::ms5_pointer as *const () as usize);
     IDT[255] = gate(crate::task::ms5_spurious as *const () as usize);
     // DPL 3. Use IST2 for calls, keeping the exception stack separate.
     IDT[128] =

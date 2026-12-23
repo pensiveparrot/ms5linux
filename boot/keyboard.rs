@@ -16,6 +16,7 @@ pub enum Layout {
 
 static mut LAYOUT: Layout = Layout::Us;
 static mut EXT: bool = false;
+static mut ALT: bool = false;
 // F2 starts a physical-key hexadecimal sequence independent of the layout.
 static mut COMPOSE: Option<(u32, u8)> = None;
 
@@ -27,7 +28,7 @@ fn read(port: u16) -> u8 {
     value
 }
 
-fn send(port: u16, byte: u8) -> bool {
+pub fn send(port: u16, byte: u8) -> bool {
     for _ in 0..100000 {
         if read(0x64) & 2 == 0 {
             unsafe {
@@ -142,6 +143,19 @@ impl Layout {
         self.report();
     }
 
+    /// Stable numbering shared with the desktop settings page.
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        [Self::Us, Self::Uk, Self::Dvorak, Self::Greek, Self::Korean].get(index).copied()
+    }
+
+    pub fn apply(self) {
+        unsafe { LAYOUT = self; }
+    }
+
     pub fn report(self) {
         crate::serial::print(b"layout: ");
         crate::serial::print(self.record().strip_prefix(b"MS5LAYOUT1 ").unwrap_or_default());
@@ -165,18 +179,35 @@ pub enum Key {
     Commit,
 }
 
-pub fn receive() -> Option<Key> {
+/// One byte from the controller and whether the pointer port produced it.
+/// Bytes with a parity or timeout error are consumed and skipped.
+pub fn poll() -> Option<(u8, bool)> {
     for _ in 0..32 {
         let status = read(0x64);
         if status == 0xff || status & 1 == 0 {
-            break;
+            return None;
         }
-        let scan = read(0x60);
-        if status & 0xe0 != 0 {
-            continue;
+        let byte = read(0x60);
+        if status & 0xc0 == 0 {
+            return Some((byte, status & 0x20 != 0));
         }
+    }
+    None
+}
+
+/// True after an extended prefix, until the next scan code arrives.
+pub fn extended() -> bool {
+    unsafe { EXT }
+}
+
+/// Feed one scan code. The loop only lets the arms below finish early.
+pub fn decode(scan: u8) -> Option<Key> {
+    for _ in 0..1 {
         unsafe {
             let compose = COMPOSE;
+            if scan & 0x7f == 0x38 {
+                ALT = scan == 0x38; // either Alt key
+            }
             if scan == 0xe0 {
                 EXT = true;
                 continue;
@@ -208,7 +239,8 @@ pub fn receive() -> Option<Key> {
                     CAPS = !CAPS;
                 }
                 0xba => CAPS_DOWN = false,
-                0x3b | 0x3d | 0x3e => {
+                // Alt+F4 and other window keys must not change the layout.
+                0x3b | 0x3d | 0x3e if !ALT => {
                     let finish = matches!(LAYOUT, Layout::Korean);
                     COMPOSE = None;
                     LAYOUT = if scan == 0x3b {
@@ -225,7 +257,8 @@ pub fn receive() -> Option<Key> {
                         return Some(Key::Commit);
                     }
                 }
-                0x3c => COMPOSE = Some((0, 0)),
+                // Plain F2 renames in the desktop. Alt+F2 starts a scalar there.
+                0x3c if ALT || !crate::desktop::active() => COMPOSE = Some((0, 0)),
                 _ if scan & 0x80 != 0 => {}
                 _ if compose.is_some() => {
                     if let Some((value, digits)) = COMPOSE {
@@ -251,6 +284,7 @@ pub fn receive() -> Option<Key> {
                     }
                 }
                 0x40 => return Some(Key::Text('\x0c')), // F6, like serial Ctrl-L
+                0x41 => return Some(Key::Text('\x17')), // F7, like serial Ctrl-W
                 0x3f => return Some(Key::Text('\x07')), // F5, like serial Ctrl-G
                 0x01 => return Some(Key::Text('\x1b')), // Esc outside composition
                 _ => {

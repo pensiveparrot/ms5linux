@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from build import OUT, ROOT
+from desktop_smoke import DISPLAYS
 from extend import extend
 from install_smoke import SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
 from ms5p_outage import outage_report
@@ -78,6 +79,12 @@ def evidence_files():
     for phase in ("live", "live-control", "import-live", "import-diskless"):
         yield OUT/f"{phase}.log"
         yield OUT/f"{phase}.png"
+    yield OUT/"desktop.json"
+    yield OUT/"desktop-fallback.png"
+    for phase in DISPLAYS:
+        yield OUT/f"{phase}.log"
+    for name in json.loads((OUT/"desktop.json").read_bytes())["frames"]:
+        yield OUT/f"{name}.png"
     phases = ("control", "write", "restart", "recover", "repaired", "shutdown", "reboot",
               "bad-app", "invalid", "migrated", "extended", "bad-extra", "duplicate-extra",
               "machine-write", "machine-restart", "clone-write", "clone-restart", "clone-media",
@@ -112,6 +119,26 @@ def verify_sector_cuts(files):
         expected = [] if checkpoint == "resume" else [str(checkpoint).encode()]
         if cuts != expected or (b"MS5 installation verified" in log) != (checkpoint == "resume"):
             raise ValueError(f"wrong installer checkpoint: {phase}")
+
+
+def verify_desktop(files):
+    """Matched frames must come from the packaged images and cover each display."""
+    report = json.loads(files["build/desktop.json"])
+    for name, digest in report["media"].items():
+        if sha256(files[f"build/{name}"]).hexdigest() != digest:
+            raise ValueError(f"desktop evidence covers another image: {name}")
+    if len(report["media"]) != 2 or len(report["frames"]) < 19:
+        raise ValueError("incomplete desktop evidence")
+    log = files["build/desktop-main.log"]
+    steps = (b"MS5 desktop: ready\r\n", b"MS5 desktop: saved list.txt\r\n", b"Eggs & \"tea\"\r\n",
+             b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\nms5> ",
+             b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n",
+             b"MS5 desktop: shut down\r\nMS5 shutdown discarding RAM files\r\n")
+    places = [log.find(step) for step in steps]
+    if -1 in places or places != sorted(places):
+        raise ValueError("missing desktop workflow step")
+    if b"Written in a window\r\n" not in files["build/desktop-start.log"].split(b"MS5 desktop: ready\r\n")[-1]:
+        raise ValueError("missing desktop file after a cold boot")
 
 
 def verify_plan_audit(files):
@@ -607,6 +634,7 @@ def package():
         stop = b"STOP no unique prepared" if stage == "mbr" else b"STOP conflicting target"
         if stop not in log or b"ERASE " in log or b"MS5 installation verified" in log:
             raise ValueError(f"missing refusal of torn sector: {stage}")
+    verify_desktop(files)
     verify_sector_cuts(files)
     cuts = ["install-cache"]
     for stage in INSTALL_STAGES:

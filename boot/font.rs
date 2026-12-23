@@ -12,6 +12,7 @@ pub fn glyph_id(ch: char) -> u16 {
         }
         0x1100..=0x1112 | 0x1161..=0x1175 | 0x11a8..=0x11c2 | 0xac00..=0xd7a3 => ch as u16,
         0x20ac => 128,
+        0x2028 => 0xb6, // a stored line break shows as a pilcrow
         _ => UNKNOWN,
     }
 }

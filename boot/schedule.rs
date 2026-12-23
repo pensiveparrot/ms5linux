@@ -1,5 +1,7 @@
-//! Round-robin ring-3 slots on one CPU. Only timer ticks in user mode switch
-//! contexts. All scheduler state changes run with maskable interrupts off.
+//! Ring-3 slots on one CPU. Timer ticks in user mode switch contexts, and the
+//! shell and desktop can give up the CPU while they wait for input. The desktop
+//! runs between the turns of other tasks so input stays responsive under load.
+//! All scheduler state changes run with maskable interrupts off.
 use crate::process::{Space, SLOTS};
 use crate::task::{BASE, SHELL_ENTRY};
 use core::{
@@ -64,6 +66,25 @@ static mut SHELL_STACK: usize = 0;
 static mut SHELL_TLS: usize = 0;
 static mut SHELL_OFFSET: usize = 0;
 static mut RESTARTING: bool = false;
+// The shell sleeps in user context while the desktop owns the screen.
+static mut SHELL_WAITING: bool = false;
+// Most recent task other than the desktop. Keeps round-robin order fair.
+static mut LAST: usize = 0;
+// Requests a context switch on return from the current system call.
+pub static mut YIELD: bool = false;
+static mut IDLE: u64 = 0;
+
+/// The desktop sits after the child slots and outside their batch lifetime.
+const DESKTOP: usize = SLOTS + 1;
+struct Desktop {
+    context: Context,
+    space: Option<crate::desktop::Space>,
+    waiting: bool,
+    deadline: u64,
+    stop: bool,
+}
+static mut SEAT: Desktop =
+    Desktop { context: EMPTY, space: None, waiting: false, deadline: 0, stop: false };
 
 pub unsafe fn configure(shell: usize, shell_stack: usize, tls: usize) {
     SHELL_ROOT = shell;
@@ -107,8 +128,115 @@ unsafe fn initialize(frame: *mut Context, entry: usize) {
 pub unsafe fn running() -> bool {
     (*addr_of_mut!(CHILDREN)).iter().any(|c| c.space.is_some())
 }
+/// One bit per occupied child slot.
+pub unsafe fn children() -> u32 {
+    let slots = &*addr_of_mut!(CHILDREN);
+    slots.iter().rev().fold(0, |bits, c| (bits << 1) | c.space.is_some() as u32)
+}
 pub unsafe fn child() -> bool {
     CURRENT != 0
+}
+
+/// True while handling a call or fault from the desktop itself.
+pub unsafe fn desktop() -> bool {
+    CURRENT == DESKTOP
+}
+pub unsafe fn desktop_running() -> bool {
+    let seat = &*addr_of_mut!(SEAT);
+    seat.space.is_some() && !seat.stop
+}
+pub unsafe fn idle_cycles() -> u64 {
+    IDLE
+}
+
+pub unsafe fn start_desktop(space: crate::desktop::Space) {
+    let seat = &mut *addr_of_mut!(SEAT);
+    initialize(&mut seat.context, space.entry);
+    seat.context.rsp = crate::desktop::abi::STACK_TOP - 40;
+    seat.waiting = false;
+    seat.stop = false;
+    seat.space = Some(space);
+}
+
+/// Mark the desktop for teardown. Its frames are released once another task
+/// owns CR3, or here when the shell asked for it.
+pub unsafe fn stop_desktop(fault: usize) {
+    let seat = &mut *addr_of_mut!(SEAT);
+    if !desktop_running() {
+        return;
+    }
+    seat.stop = true;
+    // Let the shell run its own idle loop again.
+    SHELL_WAITING = false;
+    if desktop() {
+        YIELD = true;
+    } else {
+        seat.space = None;
+        crate::desktop::stopped(fault);
+    }
+}
+
+/// Send the desktop to an unmapped address to exercise its recovery.
+pub unsafe fn probe_desktop() -> bool {
+    let running = desktop_running();
+    if running {
+        SEAT.context.rip = 0;
+        SEAT.waiting = false;
+    }
+    running
+}
+
+pub unsafe fn wait_desktop(ticks: u64) {
+    let seat = &mut *addr_of_mut!(SEAT);
+    seat.deadline = crate::task::ticks().saturating_add(ticks);
+    seat.waiting = true;
+    YIELD = true;
+}
+
+/// The caller returns no event. The shell repeats its call when it wakes.
+pub unsafe fn wait_shell() {
+    SHELL_WAITING = true;
+    YIELD = true;
+}
+
+/// Sleep until an interrupt. The timer uses another stack, so the suspended
+/// system call frame stays intact.
+pub unsafe fn idle() {
+    let start = core::arch::x86_64::_rdtsc();
+    asm!("sti", "hlt", "cli");
+    IDLE = IDLE.wrapping_add(core::arch::x86_64::_rdtsc().wrapping_sub(start));
+}
+
+unsafe fn ready(task: usize) -> bool {
+    match task {
+        0 => !SHELL_WAITING || running() || crate::input::pending(),
+        DESKTOP => {
+            let seat = &*addr_of_mut!(SEAT);
+            desktop_running()
+                && (!seat.waiting
+                    || crate::desktop::wake() != 0
+                    || crate::task::ticks() >= seat.deadline)
+        }
+        _ => (*addr_of_mut!(CHILDREN))
+            .get(task.wrapping_sub(1))
+            .is_some_and(|c| c.space.is_some()),
+    }
+}
+
+// Alternate the desktop with the others. The rest keep their slot order.
+unsafe fn pick(previous: usize) -> Option<usize> {
+    if previous != DESKTOP && ready(DESKTOP) {
+        return Some(DESKTOP);
+    }
+    let last = LAST.min(SLOTS);
+    let mut task = last;
+    for _ in 0..DESKTOP {
+        task = if task >= SLOTS { 0 } else { task.wrapping_add(1) };
+        if ready(task) {
+            return Some(task);
+        }
+    }
+    ready(DESKTOP).then_some(DESKTOP)
 }
 
 pub unsafe fn application() -> bool {
@@ -264,9 +392,11 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
     }
 }
 
-// A shell fault cancels its entire batch without remounting storage.
+// A shell fault cancels its entire batch without remounting storage. A desktop
+// fault closes only the desktop and returns the screen to the console.
 unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
     const PAGE_FAULT: usize = 1 << 63;
+    let mut finished = None;
     let fault = if fault & PAGE_FAULT != 0 {
         let address: usize;
         asm!("mov {}, cr2",out(reg) address,options(nostack,preserves_flags));
@@ -287,6 +417,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
             crate::halt();
         }
         RESTARTING = true;
+        SHELL_WAITING = false;
         reset_children();
         crate::task::cancel_review();
         reset_shell_tls();
@@ -299,53 +430,88 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         });
         return;
     }
+    let yielding = core::mem::take(&mut *addr_of_mut!(YIELD));
     let previous = CURRENT;
-    if previous > SLOTS {
-        crate::halt();
-    }
     let slots = &mut *addr_of_mut!(CHILDREN);
-    if previous == 0 {
-        if !slots.iter().any(|c| c.space.is_some()) {
-            return;
-        }
-        copy_nonoverlapping(frame, addr_of_mut!(SHELL), 1);
-    } else {
-        let c = &mut slots[previous - 1];
-        if fault != 0 || c.exit != 0 {
-            c.result = if fault != 0 { fault } else { c.exit };
-            if c.result == 1 && c.used != 0 {
-                if let Some(bytes) = c.output.get(..c.used) {
-                    crate::serial::print(bytes);
-                }
+    match previous {
+        0 => {
+            if !yielding && !running() && !desktop_running() {
+                return;
             }
-        } else {
-            copy_nonoverlapping(frame, &mut c.context, 1);
-            c.preempted = true;
+            copy_nonoverlapping(frame, addr_of_mut!(SHELL), 1);
+        }
+        DESKTOP => {
+            if fault != 0 {
+                stop_desktop(fault);
+                YIELD = false;
+            } else {
+                copy_nonoverlapping(frame, addr_of_mut!(SEAT.context), 1);
+            }
+        }
+        _ => {
+            let Some(c) = slots.get_mut(previous.wrapping_sub(1)) else {
+                crate::halt();
+            };
+            if fault != 0 || c.exit != 0 {
+                c.result = if fault != 0 { fault } else { c.exit };
+                if c.result == 1 && c.used != 0 {
+                    if let Some(bytes) = c.output.get(..c.used) {
+                        crate::serial::print(bytes);
+                    }
+                }
+                // Release the pages only after leaving them. ready() must not
+                // choose this slot again in the meantime.
+                finished = c.space.take();
+            } else {
+                copy_nonoverlapping(frame, &mut c.context, 1);
+                c.preempted = true;
+            }
         }
     }
-
-    // Visit higher slots, then wrap to the shell. Skip finished slots.
-    let mut root = SHELL_ROOT;
-    let mut tls_offset = SHELL_OFFSET;
-    CURRENT = 0;
-    for i in previous..SLOTS {
-        let c = &slots[i];
-        if let Some(space) = &c.space {
-            CURRENT = i + 1;
-            root = space.root();
-            tls_offset = c.tls_offset;
+    if previous != DESKTOP {
+        LAST = previous;
+    }
+    let next = loop {
+        if let Some(task) = pick(previous) {
+            break task;
+        }
+        // Every task sleeps. Only a system call can lead here, because an
+        // interrupted task is runnable and a stopped desktop wakes the shell.
+        idle();
+    };
+    let (root, tls_offset) = match next {
+        DESKTOP => {
+            SEAT.waiting = false;
+            copy_nonoverlapping(addr_of_mut!(SEAT.context), frame, 1);
+            let space = &*addr_of_mut!(SEAT.space);
+            (space.as_ref().map(crate::desktop::Space::root), 0)
+        }
+        0 => {
+            SHELL_WAITING = false;
+            copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
+            (Some(SHELL_ROOT), SHELL_OFFSET)
+        }
+        _ => {
+            let Some(c) = slots.get(next.wrapping_sub(1)) else {
+                crate::halt();
+            };
             copy_nonoverlapping(&c.context, frame, 1);
-            break;
+            (c.space.as_ref().map(Space::root), c.tls_offset)
         }
-    }
-    if CURRENT == 0 {
-        copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
-    }
+    };
+    let Some(root) = root else {
+        crate::halt();
+    };
+    CURRENT = next;
     asm!("mov cr3, {}",in(reg) root,options(nostack));
     activate_tls(tls_offset);
-    // Never release the active page tables.
-    if previous != 0 && slots[previous - 1].result != 0 {
-        slots[previous - 1].space = None;
+    // The active page tables have changed. Nothing references these now.
+    drop(finished);
+    let stopped = if SEAT.stop { (*addr_of_mut!(SEAT.space)).take() } else { None };
+    if stopped.is_some() {
+        drop(stopped);
+        crate::desktop::stopped(fault);
+        crate::input::refresh();
     }
 }
 

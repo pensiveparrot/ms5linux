@@ -28,6 +28,11 @@ pub unsafe fn configure(pdpt: *const u64, zero: usize) {
     SUPERVISOR = pdpt;
 }
 
+/// Four supervisor-only directories shared by every address space.
+pub unsafe fn supervisor() -> *const u64 {
+    SUPERVISOR
+}
+
 enum Page {
     Absent,
     Reserved,

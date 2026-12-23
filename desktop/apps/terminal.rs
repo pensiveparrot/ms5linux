@@ -1,0 +1,120 @@
+//! Window onto the kernel console. The shell runs unchanged as another task.
+//! This side only draws its character grid and forwards keys.
+use crate::{
+    abi::{Console, CELL_STRIDE},
+    gfx::{blend, rect, rgb, Rect},
+    keys::{Key, Press},
+    rt::limit,
+    shared::Shared,
+    sys,
+    ui::{Input, Look, Ui},
+};
+
+pub struct Terminal {
+    state: Console,
+    cells: &'static [u16],
+}
+
+const NONE: Console = Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 0, reserved: 0 };
+
+fn cell(look: &Look, scale: u32) -> (i32, i32) {
+    let face = if scale == 2 { &look.mono_large } else { &look.mono };
+    (face.cell.max(1), face.height.max(1))
+}
+
+impl Terminal {
+    pub const fn new() -> Self {
+        Self { state: NONE, cells: &[] }
+    }
+
+    /// Fetch the grid. Returns true if the shell changed the text size.
+    pub fn pull(&mut self) -> bool {
+        let before = self.state.scale;
+        (self.state, self.cells) = sys::console();
+        before != self.state.scale
+    }
+
+    /// Match the shell's grid to the window.
+    pub fn resize(&mut self, look: &Look, area: Rect) {
+        self.pull();
+        let (w, h) = cell(look, self.state.scale);
+        let cols = limit((area.w - look.u(20)) / w, 10, 160);
+        let rows = limit((area.h - look.u(16)) / h, 3, 80);
+        if (cols, rows) != (self.state.cols as i32, self.state.rows as i32) {
+            sys::resize_console(cols, rows);
+            self.pull();
+        }
+    }
+
+    fn send(&self, press: Press, shared: &mut Shared) {
+        if press.mods.ctrl && !press.mods.alt {
+            if press.letter == b'v' {
+                // Paste as typing. Line breaks become separate commands, so
+                // send only the first line.
+                for ch in shared.clip.as_str().chars().take_while(|&ch| ch != '\n') {
+                    let mut bytes = [0; 4];
+                    ch.encode_utf8(&mut bytes);
+                    sys::send_key(u32::from_le_bytes(bytes));
+                }
+            } else if press.letter.is_ascii_lowercase() {
+                sys::send_key((press.letter & 31) as u32);
+            }
+            return;
+        }
+        let code = match press.key {
+            Key::PageUp | Key::PageDown | Key::Menu => 0,
+            _ => press.code,
+        };
+        if code != 0 && !press.mods.alt {
+            sys::send_key(code);
+        }
+    }
+
+    pub fn run(&mut self, ui: &mut Ui, shared: &mut Shared, area: Rect) {
+        let look = ui.look;
+        let c = look.c;
+        if let Input::Key(press) = ui.input {
+            // Every key belongs to the shell here, including Tab and Enter.
+            ui.handled = true;
+            return self.send(press, shared);
+        }
+        if !ui.painting() {
+            return;
+        }
+        let plain = self.state.contrast != 0 || look.contrast;
+        let paper = if plain { rgb(0) } else { rgb(0x0b0709) };
+        ui.g.fill(area, paper);
+        let (w, h) = cell(look, self.state.scale);
+        let face = if self.state.scale == 2 { &look.mono_large } else { &look.mono };
+        let (left, top) = (area.x + look.u(10), area.y + look.u(8));
+        for y in 0..self.state.rows as i32 {
+            let line_y = top + y * h;
+            if line_y > ui.g.clip.bottom() || line_y + h < ui.g.clip.y {
+                continue;
+            }
+            let from = y as usize * CELL_STRIDE;
+            let row = self.cells.get(from..from + self.state.cols as usize).unwrap_or_default();
+            let starts = |text: &[u8]| row.len() >= text.len() && row.iter().zip(text).all(|(&a, &b)| a == b as u16);
+            // Tint prompts, notices and failures by their fixed prefixes.
+            let (tint, cells) = if plain {
+                (c.text, 0)
+            } else if starts(b"ms5> ") || starts(b"edit> ") {
+                (c.accent, 5)
+            } else if starts(b"error:") || starts(b"FAIL") || starts(b"usage:") {
+                (rgb(0xff7b88), row.len())
+            } else if starts(b"MS5 ") {
+                (blend(paper, c.gold, 190), row.len())
+            } else {
+                (c.text, 0)
+            };
+            for (x, &id) in row.iter().enumerate() {
+                if id != b' ' as u16 && id != 0 {
+                    let color = if x < cells { tint } else { c.text };
+                    face.glyph(ui.g, &look.ink, left + x as i32 * w, line_y, id, color);
+                }
+            }
+        }
+        let caret = rect(left + self.state.x as i32 * w, top + self.state.y as i32 * h + h - look.u(4), w - 1, look.u(3).max(2));
+        ui.g.fill(caret, if ui.front { c.accent } else { c.muted });
+    }
+}

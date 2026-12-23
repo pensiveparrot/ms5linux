@@ -8,8 +8,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Document the prototype x86-64 handoff, shell ABI, source layout and serial harness in [BOOT.md](BOOT.md).
 - [x] Build the experimental EFI image and standalone dynamic VDI writer.
 - [x] Pin the prototype Windows compiler, linker and Python binaries for [clean rebuilds](BOOT.md#pinned-clean-rebuild). Compare source and output inventories across temporary directories and include the report in local evidence. Verified on one host.
-- [x] Independently relink all ten standard guest executables on the pinned Windows host. Compare objects, executable bytes, packed programs and normalized maps. Include the maps in local evidence.
-- [x] Trace compiler-reported Rust and embedded inputs for all ten standard executables. Recompile and match each linked object, then compare dependency records across clean directories on the pinned Windows host.
+- [x] Independently relink all eleven standard guest executables on the pinned Windows host. Compare objects, executable bytes, packed programs and normalized maps. Include the maps in local evidence.
+- [x] Trace compiler-reported Rust and embedded inputs for all eleven standard executables. Recompile and match each linked object, then compare dependency records across clean directories on the pinned Windows host.
 - [ ] Compare unsigned payloads from two clean hosts.
 
 ## M1 · Persistent guest — OS-01
@@ -103,7 +103,19 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M3 · Desktop and disk images — OS-03, VM-01, VM-02
 
-- [ ] Implement compositor, shell, theme, keyboard navigation, accessibility, settings and local application workflows.
+- [x] Run a graphical desktop as one ring-3 task with a private back buffer, guarded stack and separate code and data permissions. Return to the text console after a fault, free every page and reopen on request. Exercise with `probe-desktop` in `tools/desktop_smoke.py`.
+- [x] Compose damaged rectangles with glass title bars, shadows, taskbar, launch menu with search, live previews, Alt+Tab, edge snapping, resizing and show desktop. Test pointer and keyboard paths in `tools/test_desktop.py`.
+- [x] Draw an original dragon emblem, four procedural wallpapers, application icons and an antialiased font at 100, 125, 150 and 200 percent. Check color contrast and reach every Settings control with Tab.
+- [x] Edit notes with selection, clipboard, undo and unsaved-change prompts. Browse, search, copy, rename, delete and restore files. Cover full volumes, name conflicts and 240-byte limits.
+- [x] Calculate in decimal with 32 significant digits and on 64-bit values in four bases. Compare 60 random expressions with Python's decimal module.
+- [x] Create, edit, rename and delete VM plans in a window using the shell's limits and record format. Explain missing virtualization and keep Start disabled.
+- [x] Share the shell between COM1, the text console and a resizable Terminal window. Pass the live command suite with the desktop open.
+- [x] Decode a PS/2 wheel mouse and follow the uncaptured host pointer under VirtualBox. Reach the first and last pixel of each edge.
+- [x] Save desktop settings and optionally open the desktop at startup on an installed disk. Verify both after a cold boot.
+- [x] Send identical input to VirtualBox and to the same desktop on the build host. Require 19 frames at four display sizes to match pixel for pixel outside the clock and host CPU text.
+- [ ] Complete OS-03. Add offline login and lock, screen reader output, magnifier, reduced motion, sticky keys and sound. Try the workflows with people who use assistive technology.
+- [ ] Run each application in its own task and recover unsaved text after a crash.
+- [ ] Add licensed wallpapers with recorded sources, user imports, several windows per application, drag and drop and more scripts.
 - [x] Share a host-side fixed and dynamic VDI codec across builds and offline editing. Test zero reads, corrupt maps, alias locking, independent clones, publication failures and VirtualBox boots.
 - [x] Journal offline 512-byte writes, allocate dynamic blocks and recover interrupted host editor writes on fixed and dynamic VDIs. Verify replay, alias exclusion and VirtualBox marker persistence.
 - [x] Create and clone managed VDIs without a VM. Preview host allocation, convert between fixed and dynamic storage, omit allocated zero blocks and verify independent cold boots after attaching by UUID.

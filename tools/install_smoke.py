@@ -24,7 +24,8 @@ TEARS = {"payload": (2048, 256), "backup": ((64 << 21)-1, 32),
 
 
 def exercise(conn, log, phase, label, vm, *, review=None):
-    conn.settimeout(25)
+    # The installer reads about 2,000 sectors one by one before each change.
+    conn.settimeout(60)
 
     def receive(end):
         data = bytearray()

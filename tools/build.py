@@ -1,4 +1,5 @@
 """Build the persistent VDI and live ISO with Python, rustc and LLD."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -20,6 +21,9 @@ ESP = 2048
 LENGTH = 96 * 2048
 SNAPSHOT = 17 * 512
 ROOT_SECTORS = 34
+# Independent compiler processes. Each output has its own files, so the
+# order cannot affect the bytes. Four keeps peak memory near 1 GiB.
+JOBS = min(4, os.cpu_count() or 1)
 
 
 def snapshot_v2(files=()):
@@ -228,6 +232,49 @@ def user_image(payload, *, shell=False):
     return pack("<I",entry) + image
 
 
+DESKTOP_BASE = 0x110000000
+DESKTOP_FLAGS = ("-Copt-level=3", "-Cno-redzone=yes", "-Coverflow-checks=no")
+USER_FLAGS = ("-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes")
+
+
+def desktop_image(payload):
+    """Pack the graphical task as a segment table followed by its file-backed pages.
+
+    Each 16-byte entry holds the page RVA, mapped pages, stored pages and access
+    bits (1 execute, 2 write). The kernel supplies zeroed pages past the stored part.
+    """
+    pe = unpack_from("<I", payload, 60)[0]
+    if (payload[:2] != b"MZ" or payload[pe:pe+4] != b"PE\0\0" or
+            unpack_from("<HH", payload, pe+20)[0] != 240 or
+            unpack_from("<Q", payload, pe+48)[0] != DESKTOP_BASE or
+            unpack_from("<II", payload, pe+144) != (0, 0)):
+        raise ValueError("unexpected desktop header, base or imports")
+    entry = unpack_from("<I", payload, pe+40)[0]
+    segments, pages, next_rva = [], bytearray(), 4096
+    for i in range(unpack_from("<H", payload, pe+6)[0]):
+        s = pe + 264 + 40*i
+        name = bytes(payload[s:s+8]).rstrip(b"\0")
+        length, rva, size, start = unpack_from("<IIII", payload, s+8)
+        flags = unpack_from("<I", payload, s+36)[0]
+        if name == b".pdata" and flags & 0xa0000000 == 0:
+            continue  # no unwinder in the guest
+        access = {0x60000000: 1, 0x40000000: 0, 0xc0000000: 2}.get(flags & 0xe0000000)
+        if (access is None or not length or rva % 4096 or rva < next_rva
+                or start + size > len(payload) or (access == 1) != (not segments)):
+            raise ValueError(f"unsupported desktop section {name}")
+        stored = bytes(payload[start:start+min(length, size)]).rstrip(b"\0")
+        mapped = (length+4095)//4096
+        kept = (len(stored)+4095)//4096
+        segments.append((rva, mapped, kept, access))
+        pages.extend(stored.ljust(kept*4096, b"\0"))
+        next_rva = rva + mapped*4096
+    first = segments[0] if segments else (0, 0, 0, 0)
+    if len(segments) > 4 or next_rva > 0x2000000 or not first[0] <= entry < first[0]+first[1]*4096:
+        raise ValueError("invalid desktop entry or extent")
+    table = b"".join(pack("<IIII", *segment) for segment in segments).ljust(64, b"\0")
+    return pack("<8sII", b"MS5GUI01", entry, len(segments)) + table + pages
+
+
 def toolchain():
     target = "x86_64-pc-windows-gnu"
     base = Path(os.environ.get("RUST_TOOLCHAIN", Path.home()/".rustup"/"toolchains"/("stable-"+target)))
@@ -236,10 +283,29 @@ def toolchain():
     return rustc, linker
 
 
+def source_files():
+    """Every tracked input that can change a generated image."""
+    desktop = [p for p in sorted((ROOT/"desktop").rglob("*.rs")) if p.name != "host.rs"]
+    return [p.relative_to(ROOT).as_posix() for p in (
+        *sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")),
+        *desktop, ROOT/"protocol/ms5p/lib.rs",
+        *(ROOT/"tools"/name for name in ("build.py", "live_iso.py", "vdi.py")))]
+
+
+def compile_desktop(rustc, linker):
+    # Coordinates wrap in the guest. The host tests build the same sources with
+    # overflow checks on, and a possible panic still fails this link.
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort", *DESKTOP_FLAGS,
+                    "desktop/main.rs", "-o", "build/desktop.obj"], cwd=ROOT, check=True)
+    subprocess.run([linker, "-flavor", "link", "/entry:desktop", "/fixed",
+                    f"/base:{DESKTOP_BASE:#x}", "/subsystem:native", "/nodefaultlib",
+                    "/timestamp:0", "/map:build/desktop.map", "/out:build/desktop.exe",
+                    "build/desktop.obj"], cwd=ROOT, check=True)
+    (OUT/"desktop.bin").write_bytes(desktop_image((OUT/"desktop.exe").read_bytes()))
+
+
 def compile_user(name, rustc, linker):
-    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                    "-Copt-level=2",
-                    "-Cno-redzone=yes", "-Coverflow-checks=yes",
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort", *USER_FLAGS,
                     f"user/{name}.rs", "-o", f"build/{name}.obj"], cwd=ROOT, check=True)
     subprocess.run([linker, "-flavor", "link", f"/entry:{name}", "/fixed",
                     f"/base:{user_base(name):#x}", "/subsystem:native", "/nodefaultlib",
@@ -250,8 +316,7 @@ def compile_user(name, rustc, linker):
 
 def compile_efi(rustc, linker, dest, flags):
     obj, efi = dest/"boot.obj", dest/"boot.efi"
-    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort",
-                    "-Copt-level=2", "-Cno-redzone=yes", "-Coverflow-checks=yes",
+    subprocess.run([rustc, "--edition=2021", "--emit=obj", "-Cpanic=abort", *USER_FLAGS,
                     *flags, "boot/main.rs", "-o", obj], cwd=ROOT, check=True)
     subprocess.run([linker, "-flavor", "link", "/entry:efi_main",
                     "/subsystem:efi_application", "/nodefaultlib", "/timestamp:0",
@@ -286,13 +351,13 @@ def installation_plan(payload, program):
     return b"".join(pack("<Q", lba) + records[lba] for lba in order)
 
 
-def build(power_test=False):
-    OUT.mkdir(exist_ok=True)
-    rustc, linker = toolchain()
-    versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
-                ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
-    for name in ("shell", *PROGRAMS):
-        compile_user(name, rustc, linker)
+def parallel(tasks):
+    """Run independent build steps together and re-raise the first failure."""
+    with ThreadPoolExecutor(max_workers=JOBS) as pool:
+        return [future.result() for future in [pool.submit(*task) for task in tasks]]
+
+
+def catalog_records():
     program = bytearray()
     catalog = bytearray()
     for name, reads_file in PROGRAMS.items():
@@ -303,11 +368,32 @@ def build(power_test=False):
         record = header + binary[4:]
         program.extend(record)
         catalog.extend(pack("<16sIB", name.encode(), crc32(record), reads_file))
+    return program, catalog
+
+
+def build(power_test=False):
+    OUT.mkdir(exist_ok=True)
+    rustc, linker = toolchain()
+    versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
+                ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
+    parallel([*((compile_user, name, rustc, linker) for name in ("shell", *PROGRAMS)),
+              (compile_desktop, rustc, linker)])
+    program, catalog = catalog_records()
     (OUT/"apps.idx").write_bytes(catalog)
     dest = OUT/"power" if power_test else OUT
-    dest.mkdir(exist_ok=True)
-    flags = ["--cfg", "power_test"] if power_test else []
-    obj, efi, payload = compile_efi(rustc, linker, dest, flags)
+    live, installer, recovery = (OUT/name for name in ("live", "installer", "recovery"))
+    for folder in (dest, live, installer, recovery):
+        folder.mkdir(exist_ok=True)
+    plan, gpt = installer/"plan.bin", recovery/"gpt.bin"
+    main = [(compile_efi, rustc, linker, dest, ["--cfg", "power_test"] if power_test else [])]
+    if not power_test:
+        reference = Disk(65536)
+        reference.gpt(program)
+        (live/"programs.bin").write_bytes(program)
+        gpt.write_bytes(reference.blocks[0][512:34*512] + reference.blocks[65535][-33*512:])
+        main += [(compile_efi, rustc, linker, live, ["--cfg", "live"]),
+                 (compile_efi, rustc, linker, recovery, ["--cfg", "live", "--cfg", "recovery"])]
+    (obj, efi, payload), *optical_payloads = parallel(main)
     if (b"CUT data-pending" in payload) != power_test:
         raise ValueError("unexpected power test configuration")
     if not power_test:
@@ -319,44 +405,31 @@ def build(power_test=False):
     disk.fat(payload)
     path = dest/"ms5linux-x86_64.vdi"
     disk.write(path)
-    files = [*sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")), ROOT/"protocol/ms5p/lib.rs", OUT/"shell.bin", *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", Path(__file__).resolve(), ROOT/"tools/vdi.py", obj, efi, path]
+    files = [*(ROOT/name for name in source_files()), OUT/"shell.bin", OUT/"desktop.bin",
+             *(OUT/f"{name}.bin" for name in PROGRAMS), OUT/"apps.idx", obj, efi, path]
     if not power_test:
-        live = OUT/"live"
-        live.mkdir(exist_ok=True)
-        (live/"programs.bin").write_bytes(program)
-        live_obj, live_efi, live_payload = compile_efi(rustc, linker, live, ["--cfg", "live"])
+        (live_obj, live_efi, live_payload), (rec_obj, rec_efi, rescue) = optical_payloads
         if b"MS5 LIVE root=ram" not in live_payload or b"MS5 root=ahci" in live_payload:
             raise ValueError("unexpected live storage configuration")
         optical = OUT/"ms5linux-x86_64.iso"
         optical.write_bytes(iso(live_payload))
-        files.extend([ROOT/"tools/live_iso.py", live/"programs.bin", live_obj, live_efi, optical])
-        installer = OUT/"installer"
-        installer.mkdir(exist_ok=True)
-        plan = installer/"plan.bin"
+        # The installer embeds the finished persistent payload, so it builds last.
         plan.write_bytes(installation_plan(payload, program))
         install_obj, install_efi, setup = compile_efi(rustc, linker, installer, ["--cfg", "installer"])
         if b"CUT installer" in setup or b"TEST installer" in setup:
             raise ValueError("diagnostic installer in normal build")
         setup_iso = OUT/"ms5linux-installer-x86_64.iso"
         setup_iso.write_bytes(iso(setup, installer=True))
-        files.extend([plan, install_obj, install_efi, setup_iso])
-        recovery = OUT/"recovery"
-        recovery.mkdir(exist_ok=True)
-        gpt = recovery/"gpt.bin"
-        reference = Disk(65536)
-        reference.gpt(program)
-        gpt.write_bytes(reference.blocks[0][512:34*512] + reference.blocks[65535][-33*512:])
-        rec_obj, rec_efi, rescue = compile_efi(rustc, linker, recovery,
-                                             ["--cfg", "live", "--cfg", "recovery"])
         if (gpt.read_bytes() not in rescue or b"MS5 LIVE root=ram" not in rescue
                 or b"MS5 root=ahci" in rescue or plan.read_bytes() in rescue):
             raise ValueError("unexpected recovery configuration")
         recovery_iso = OUT/"ms5linux-recovery-x86_64.iso"
         recovery_iso.write_bytes(iso(rescue, recovery=True))
-        files.extend([gpt, rec_obj, rec_efi, recovery_iso])
-        print(recovery_iso, hashlib.sha256(recovery_iso.read_bytes()).hexdigest())
-        print(setup_iso, hashlib.sha256(setup_iso.read_bytes()).hexdigest())
-        print(optical, hashlib.sha256(optical.read_bytes()).hexdigest())
+        files.extend([live/"programs.bin", live_obj, live_efi, optical,
+                      plan, install_obj, install_efi, setup_iso,
+                      gpt, rec_obj, rec_efi, recovery_iso])
+        for image in (recovery_iso, setup_iso, optical):
+            print(image, hashlib.sha256(image.read_bytes()).hexdigest())
     manifest = {"host": [sys.version, *versions], "guest": ["EFI/BOOT/BOOTX64.EFI", *(f"GPT3/MS5APP02 {name}" for name in PROGRAMS)],
                 "sha256": {f.relative_to(ROOT).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in files}}
@@ -364,6 +437,7 @@ def build(power_test=False):
         manifest["guest"].append("ISO/EFI/BOOT/BOOTX64.EFI with embedded MS5APP02 programs")
         manifest["guest"].append("Installer ISO with 64 GiB sparse installation plan")
         manifest["guest"].append("Recovery ISO with read-only snapshot selection and RAM root")
+    manifest["guest"].append("Embedded MS5GUI01 desktop image in the persistent and live EFI payloads")
     (dest/"manifest.json").write_text(json.dumps(manifest, indent=2))
     print(path, manifest["sha256"][path.relative_to(ROOT).as_posix()])
     return path

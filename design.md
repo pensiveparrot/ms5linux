@@ -16,6 +16,26 @@ The embedded x86-64 shell and scheduler probe workers have a dedicated link base
 
 The separate address range keeps the existing guard pages and the on-disk MS5APP02 application format intact. Each worker owns private frames for all code pages. Partial construction releases acquired frames through the same ownership path as a normal exit.
 
+### Graphical desktop
+
+The desktop is a single ring-3 task in `desktop/`, next to the shell and the four program slots. It owns a private address space with its image, a guarded 256 KiB stack and an arena for pixels. Code pages never become writable and data pages never execute. The task cannot touch the framebuffer, the file table or another task. It asks the kernel through 15 calls numbered 64 to 78, which no other task may use.
+
+The desktop never passes a pointer. Every buffer sits at a fixed place in an exchange block at the start of its arena, so the kernel has no addresses to check. The kernel copies names and text out of that block before validating them. File calls follow the shell's rules and use the same snapshot commit. `desktop/abi.rs` defines the block and the calls, and both sides compile that file.
+
+**Scheduling.** The desktop runs between the turns of other tasks, so input stays responsive while programs compute. It sleeps until input, console output or a timer needs it. The waiting shell gives up its turn as well. When every task sleeps the CPU halts, and the time spent there feeds the processor graph. A fault, exit or `probe-desktop` ends only the desktop. The kernel leaves its address space, frees every page, returns the display to the console and asks the shell to show its prompt again.
+
+**Input.** One interrupt path drains the PS/2 controller and sorts bytes by port. The queue holds 256 events and merges plain motion, so a fast mouse cannot push out keys. Under VirtualBox a driver of about 100 lines asks the hypervisor's guest device for absolute positions and hides the host arrow. It requests nothing else from the host. Without that device the desktop uses relative motion with gentle acceleration.
+
+**Console sharing.** The shell keeps writing to its character grid. While the desktop owns the display that grid is not painted. The Terminal window reads it and draws it in the desktop's font. A narrower window wraps longer lines instead of cutting them. Keys typed there return through a call that accepts only codes the keyboard decoder can produce. COM1 stays connected to the same shell.
+
+**Drawing.** The desktop repaints damaged rectangles back to front into its own buffer, skips windows fully covered by an opaque one, then has the kernel copy finished rectangles. Shapes use exact edge coverage in fixed point, so the result does not depend on how damage divides a shape. Text comes from first-party stroke outlines rasterized once per size. Greek, Hangul and Latin-1 reuse the console bitmaps traced as strokes. The dragon, clouds, icons and wallpapers are procedural drawings with no image files. Glass surfaces tint a blurred copy of the wallpaper, which costs one extra layer and no blur per frame.
+
+**Widgets.** One function per window lays out, paints and handles input. The same code runs once to paint and once per event, so a control cannot appear in one place and react in another. Controls are numbered in order. Disabled ones keep their number so the focus stays put.
+
+**Cost.** The image is 553 KB. Memory is 16 bytes per pixel plus 8 MiB. On the tested VirtualBox host at 1280 by 800, a pointer move took 0.7 ms, a keystroke in Notepad 1.7 ms and a full repaint 4.2 ms (medians from a temporary instrumented build).
+
+**Trade-offs.** One process for all windows is small and fast, but a crash closes everything and loses unsaved text. A later version should run applications as separate tasks and keep the compositor alone in this one. Overflow checks are off in the guest image and on in the host tests, which run the same sources. A possible panic remains a link error in the kernel and in the desktop.
+
 ### Shell shortcuts
 
 Shell call 23 returns 1 for the live image and 0 for persistent boots. Only live boots print the quick menu automatically. Both shells accept `menu`. A single digit followed by Enter selects a command. History stores the digit and the shell echoes the expansion before dispatching it through the same handlers as typed commands.
@@ -116,7 +136,7 @@ Live and recovery shells start with history disabled, even if the recovery loade
 
 ### Experimental installer confirmation
 
-The EFI installer uses one bit per embedded plan record to remember which nonzero sectors are still empty. It checks expected zero sectors too, but excludes them and the separately validated sector-zero marker from the displayed counts. After confirmation, rediscovery must identify the same prepared target and a second read-only pass must reproduce the entire bitmap. The write pass checks the reviewed state of each record before skipping or writing it. This bounds review memory by plan length and preserves the payload, backup GPT, primary GPT and protective MBR flush order. Firmware does not provide an exclusive disk lock here. Concurrent changes during writing can still interrupt installation.
+The EFI installer uses one bit per embedded plan record to remember which nonzero sectors are still empty. It checks expected zero sectors too, but excludes them and the separately validated sector-zero marker from the displayed counts. After confirmation, rediscovery must identify the same prepared target and a second read-only pass must reproduce the entire bitmap. The write pass groups up to 64 records with consecutive sectors, checks the reviewed state of the whole group, then writes and rereads each missing stretch. A firmware call can wait for a full timer tick, so single-sector transfers took minutes. This bounds review memory by plan length and preserves the payload, backup GPT, primary GPT and protective MBR flush order. Firmware does not provide an exclusive disk lock here. Concurrent changes during writing can still interrupt installation.
 
 ## MS5P local fragmentation
 

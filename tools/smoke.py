@@ -1188,7 +1188,7 @@ def exercise(conn, log, phase, token, vm):
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
 
-def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=None, control=None):
+def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=None, control=None, display=None):
     vm = "ms5-test-" + uuid.uuid4().hex
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -1212,8 +1212,8 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=N
                 vbox("modifyvm", vm, "--boot1", "dvd", "--boot2", "none", "--boot3", "none")
                 vbox("storageattach", vm, "--storagectl", "SATA", "--port", "1",
                      "--device", "0", "--type", "dvddrive", "--medium", optical)
-            if phase in MODES:
-                width, height = MODES[phase]
+            if display or phase in MODES:
+                width, height = display or MODES[phase]
                 vbox("setextradata", vm, "VBoxInternal2/EfiGraphicsResolution", f"{width}x{height}")
             if phase == "local":
                 vbox("modifyvm", vm, "--uart1", "off")

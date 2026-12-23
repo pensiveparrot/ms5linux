@@ -1,6 +1,6 @@
 //! VirtualBox x86-64 input. Producers and the consumer run on the boot CPU
 //! with maskable interrupts off. No interrupt handler calls the console.
-use crate::{keyboard, serial};
+use crate::{desktop, keyboard, mouse, serial};
 use core::ptr::addr_of_mut;
 
 struct Queue {
@@ -10,6 +10,7 @@ struct Queue {
     head: u16,
     tail: u16,
     keyboard: u32,
+    pointer: u32,
     uart: u32,
     lost: u32,
 }
@@ -21,22 +22,33 @@ const EMPTY: Queue = Queue {
     head: 0,
     tail: 0,
     keyboard: 0,
+    pointer: 0,
     uart: 0,
     lost: 0,
 };
 
 static mut INPUT: Queue = EMPTY;
 
-impl Queue {
-    fn character(&mut self, ch: char) {
-        if !ch.is_ascii() && !crate::text::printable(ch) {
-            self.push(257);
-            return;
-        }
-        let mut bytes = [0; 4];
-        ch.encode_utf8(&mut bytes);
-        self.push(u32::from_le_bytes(bytes));
+// Scalars travel as packed UTF-8 bytes. Other tags cannot collide with them
+// because the second byte of a UTF-8 sequence is never 1 or 2.
+fn character(ch: char) -> u32 {
+    if !ch.is_ascii() && !crate::text::printable(ch) {
+        return 257;
     }
+    let mut bytes = [0; 4];
+    ch.encode_utf8(&mut bytes);
+    u32::from_le_bytes(bytes)
+}
+
+fn code(key: &keyboard::Key) -> u32 {
+    match key {
+        keyboard::Key::Text(ch) => character(*ch),
+        keyboard::Key::Commit => 259,
+        keyboard::Key::Korean(key) => 512 + u32::from(*key),
+    }
+}
+
+impl Queue {
 
     fn serial_byte(&mut self, byte: u8) {
         // Decode terminal keys before multiplexing serial and PS/2 events.
@@ -79,7 +91,7 @@ impl Queue {
             }
         }
         match self.decoder.feed(byte) {
-            Ok(Some(ch)) => self.character(ch),
+            Ok(Some(ch)) => self.push(character(ch)),
             Ok(None) => {}
             Err(()) => {
                 self.push(257);
@@ -137,6 +149,37 @@ pub unsafe fn next() -> Option<usize> {
     (*addr_of_mut!(INPUT)).pop()
 }
 
+pub unsafe fn pending() -> bool {
+    let q = &*addr_of_mut!(INPUT);
+    q.head != q.tail
+}
+
+/// Queue one event for the shell on behalf of the desktop's terminal window.
+/// Accept only codes that the keyboard decoder itself can produce.
+pub unsafe fn inject(event: u32) -> bool {
+    let scalar = event.to_le_bytes();
+    let length = scalar.iter().position(|&b| b == 0).unwrap_or(4);
+    let text = event < 0x80 || (scalar[0] >= 0x80
+        && scalar.get(..length).is_some_and(crate::text::valid)
+        && event.checked_shr((length as u32).saturating_mul(8)).unwrap_or(0) == 0);
+    if !text && event != 259 && !(512 + 65..=512 + 122).contains(&event) {
+        return false;
+    }
+    (*addr_of_mut!(INPUT)).push(event);
+    true
+}
+
+/// Ask the shell to show its prompt again after a kernel message.
+pub unsafe fn refresh() {
+    (*addr_of_mut!(INPUT)).push(260);
+}
+
+/// Keyboard, pointer and serial interrupt counts, then lost shell events.
+pub unsafe fn counters() -> [u32; 4] {
+    let q = &*addr_of_mut!(INPUT);
+    [q.keyboard, q.pointer, q.uart, q.lost]
+}
+
 pub unsafe fn report() {
     let q = &*addr_of_mut!(INPUT);
     for (label, count) in [
@@ -165,24 +208,44 @@ pub unsafe fn enable(ps2: bool) -> bool {
     }
     let uart = serial::enable_irq();
     let keys = ps2 && keyboard::enable_irq();
+    // The pointer shares the controller. A missing one never blocks boot.
+    let pointer = keys && crate::irq::route(12, 68, false) && mouse::init();
+    serial::print(if pointer { b"MS5 pointer=ps2\r\n" } else { b"MS5 pointer=unavailable\r\n" });
     uart || keys
+}
+
+// The controller has one output buffer. Whichever interrupt arrives first
+// drains it, so route each byte by the port that produced it.
+unsafe fn controller(q: &mut Queue) {
+    for _ in 0..64 {
+        let Some((byte, pointer)) = keyboard::poll() else {
+            break;
+        };
+        if pointer {
+            if let Some(motion) = mouse::feed(byte) {
+                desktop::pointer(&motion);
+            }
+            continue;
+        }
+        let extended = keyboard::extended();
+        let event = keyboard::decode(byte).as_ref().map_or(0, code);
+        if desktop::active() {
+            desktop::key(byte, extended, event);
+        } else if event != 0 {
+            q.push(event);
+        }
+    }
 }
 
 pub unsafe fn interrupt(irq: usize) {
     let q = &mut *addr_of_mut!(INPUT);
-    if irq == 1 {
-        q.keyboard = q.keyboard.saturating_add(1);
-        for _ in 0..64 {
-            let Some(key) = keyboard::receive() else {
-                break;
-            };
-            // These tags cannot be packed UTF-8 (second byte is never 1 or 2).
-            match key {
-                keyboard::Key::Text(ch) => q.character(ch),
-                keyboard::Key::Commit => q.push(259),
-                keyboard::Key::Korean(key) => q.push(512 + u32::from(key)),
-            }
+    if irq == 1 || irq == 12 {
+        if irq == 1 {
+            q.keyboard = q.keyboard.saturating_add(1);
+        } else {
+            q.pointer = q.pointer.saturating_add(1);
         }
+        controller(q);
     } else {
         q.uart = q.uart.saturating_add(1);
         for i in 0..512 {

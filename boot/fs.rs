@@ -1,6 +1,6 @@
 //! Flat text filesystem. Two independent 17-sector snapshots.
 //! Publish only after the inactive snapshot has been written and flushed.
-use crate::{disk::Disk, keyboard::Layout, serial::print};
+use crate::{desktop::abi, disk::Disk, keyboard::Layout, serial::print};
 
 #[path = "lines.rs"]
 mod lines;
@@ -351,6 +351,8 @@ pub struct Root {
     pipeline: &'static mut [u8],
     has_previous: bool,
     review: Option<Review>,
+    /// Suppresses success messages for structured desktop calls.
+    quiet: bool,
     handles: &'static mut handles::Table,
     #[cfg(not(live))]
     degraded: bool,
@@ -385,7 +387,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help menu files deleted recover clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-restart halt shutdown";
+            let commands = b"help desktop console menu files deleted recover clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-desktop probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -506,6 +508,7 @@ impl Root {
             handles: &mut *core::ptr::addr_of_mut!(HANDLES),
             has_previous: false,
             review: None,
+            quiet: false,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
         })
     }
@@ -540,6 +543,7 @@ impl Root {
             degraded: valid != (true, true),
             has_previous: valid == (true, true) && current.version() != previous.version(),
             review: None,
+            quiet: false,
             pipeline: &mut *core::ptr::addr_of_mut!(PIPELINE),
             current,
             previous,
@@ -769,6 +773,13 @@ impl Root {
             None if !boot => print(b"error: absent\r\n"),
             None => {}
         }
+    }
+
+    /// An installed system starts in windows once its settings ask for that.
+    #[cfg(not(any(installer, recovery)))]
+    pub fn starts_desktop(&self) -> bool {
+        let record = self.read(b"desktop.cfg").and_then(|r| r.strip_prefix(b"MS5DESKTOP1 "));
+        record.is_some_and(|r| r.split(|&b| b == b' ').any(|word| word == b"start=1"))
     }
 
     pub fn load_layout(&self, boot: bool) {
@@ -1222,6 +1233,81 @@ impl Root {
         self.commit(target, key, value);
     }
 
+    /// Copy both file tables for the desktop. Names and text are zero padded.
+    pub fn tables(&self, exchange: &mut abi::Exchange) {
+        exchange.generation = self.current.version();
+        exchange.has_previous = self.has_previous as u32;
+        let tables = [
+            (&mut exchange.files, &self.current.files, true),
+            (&mut exchange.previous, &self.previous.files, self.has_previous),
+        ];
+        for (out, files, visible) in tables {
+            for (dest, file) in out.iter_mut().zip(files) {
+                *dest = if visible {
+                    abi::File { name: file.name, text: file.text }
+                } else {
+                    abi::File { name: [0; 16], text: [0; TEXT_BYTES] }
+                };
+            }
+        }
+    }
+
+    /// Structured save, delete and rename. The rules and the snapshot commit
+    /// match the shell commands. Returns an abi result instead of printing.
+    pub fn update(&mut self, op: usize, arg: usize, record: &[u8; 256]) -> usize {
+        self.review = None;
+        let (key, body) = record.split_at(16);
+        let name = unpack(key);
+        if !valid_name(name) || key.iter().skip(name.len()).any(|&b| b != 0) {
+            return abi::BAD_NAME;
+        }
+        let slot = |name: &[u8]| self.current.files.iter().position(|f| unpack(&f.name) == name);
+        let found = slot(name);
+        let (target, value) = match op {
+            abi::SAVE => {
+                let length = arg & (abi::CREATE - 1);
+                let Some(text) = body.get(..length).filter(|t| !t.is_empty() && crate::text::valid(t)) else {
+                    return abi::BAD_TEXT;
+                };
+                if arg & abi::CREATE != 0 && found.is_some() {
+                    return abi::EXISTS;
+                }
+                if found.and_then(|i| self.current.files.get(i)).is_some_and(|f| unpack(&f.text) == text) {
+                    return abi::OK;
+                }
+                (found.or_else(|| slot(b"")), text)
+            }
+            abi::DELETE | abi::RENAME if found.is_none() => return abi::ABSENT,
+            abi::DELETE => (found, &b""[..]),
+            _ => {
+                let next = unpack(body.get(..16).unwrap_or_default());
+                if !valid_name(next) {
+                    return abi::BAD_NAME;
+                }
+                if slot(next).is_some() {
+                    return abi::EXISTS;
+                }
+                let mut text = [0; TEXT_BYTES];
+                if let Some(file) = found.and_then(|i| self.current.files.get(i)) {
+                    text = file.text;
+                }
+                self.quietly(found, next, unpack(&text));
+                return abi::OK;
+            }
+        };
+        if target.is_none() {
+            return abi::FULL;
+        }
+        self.quietly(target, if op == abi::DELETE { b"" } else { name }, value);
+        abi::OK
+    }
+
+    fn quietly(&mut self, target: Option<usize>, key: &[u8], value: &[u8]) {
+        self.quiet = true;
+        self.commit(target, key, value);
+        self.quiet = false;
+    }
+
     fn commit(&mut self, target: Option<usize>, key: &[u8], value: &[u8]) {
         let Some(index) = target else {
             return print(b"error: full\r\n");
@@ -1255,12 +1341,16 @@ impl Root {
         self.current.generation = next.to_le_bytes();
         self.current.checksum = self.current.crc();
         #[cfg(live)]
-        print(b"saved in RAM only\r\n");
+        if !self.quiet {
+            print(b"saved in RAM only\r\n");
+        }
         #[cfg(not(live))]
         {
             self.save_inactive();
             self.second = !self.second;
-            print(b"flushed\r\n");
+            if !self.quiet {
+                print(b"flushed\r\n");
+            }
         }
     }
 }

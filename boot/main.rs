@@ -1,11 +1,14 @@
 #![no_std]
 #![no_main]
 
+mod clock;
 mod console;
+mod desktop;
 mod disk;
 mod font;
 mod frames;
 mod fs;
+mod grid;
 mod input;
 #[cfg(any(installer, recovery))]
 mod install;
@@ -15,6 +18,7 @@ mod irq;
 mod kernel;
 mod keyboard;
 mod memory;
+mod mouse;
 mod paging;
 mod power;
 mod process;
@@ -23,6 +27,7 @@ mod serial;
 mod task;
 mod text;
 mod traps;
+mod vmmdev;
 
 use core::{arch::asm, panic::PanicInfo};
 
@@ -33,6 +38,8 @@ fn panic(_: &PanicInfo) -> ! {
 }
 
 fn halt() -> ! {
+    // A stopped machine must show why, even if the desktop owned the screen.
+    unsafe { console::attach(false) };
     loop {
         unsafe { asm!("cli", "hlt") }
     }

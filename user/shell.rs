@@ -480,7 +480,8 @@ fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
         "  Number or command\r\n",
-        "  F5  Commands   F6  Files\r\n\r\n",
+        "  F5  Commands   F6  Files\r\n",
+        "  F7  Desktop    console  Text\r\n\r\n",
         "  1  Programs       2  Calculator demo\r\n",
         "  3  List files     4  Storage usage\r\n",
         "  5  VM features    6  RAM disks\r\n",
@@ -557,18 +558,19 @@ pub extern "win64" fn shell() -> ! {
         let (mut n, save) = pending.take().unwrap_or((0, 0));
         let naming = matches!(save, COPY | RENAME | RESTORE);
         let limit = if naming { 16 } else if editing { 240 } else { 112 };
-        if naming {
-            print(match save {
-                COPY => b"Copy as> ",
-                RENAME => b"Rename to> ",
-                _ => b"Restore as> ",
-            });
-        } else if editing {
-            print(b"Enter save, Esc/Ctrl-G cancel (240 B)\r\nedit> ");
+        let label: &[u8] = match save {
+            _ if !naming => if editing { b"edit> " } else { b"ms5> " },
+            COPY => b"Copy as> ",
+            RENAME => b"Rename to> ",
+            _ => b"Restore as> ",
+        };
+        if editing && !naming {
+            print(b"Enter save, Esc/Ctrl-G cancel (240 B)\r\n");
+            print(label);
             line.copy_from_slice(&document[16..]);
             forward(&line, 0, n);
         } else {
-            print(b"ms5> ");
+            print(label);
         }
         let mut pos = n;
         let mut unsupported = false;
@@ -645,7 +647,19 @@ pub extern "win64" fn shell() -> ! {
                     print(b"files");
                     break;
                 }
+                23 if !editing && n == 0 && !invalid && !overflow && !unsupported => {
+                    line[..7].copy_from_slice(b"desktop");
+                    n = 7;
+                    print(b"desktop");
+                    break;
+                }
                 259 => continue,
+                260 => {
+                    // Kernel text followed the prompt. Show the line again.
+                    print(label);
+                    forward(&line, 0, n);
+                    pos = rewind(&line, n, pos, false);
+                }
                 512..=639 => {
                     let Some((fixed, next)) = korean::step(old, (c - 512) as u8) else {
                         invalid = true;

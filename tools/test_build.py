@@ -11,7 +11,7 @@ from migrate import migrate, root_offset
 from build import Disk, ESP, LENGTH, SNAPSHOT, snapshot_v2
 from zlib import crc32
 
-from build import OUT, PROGRAMS, audit, toolchain, user_image
+from build import DESKTOP_BASE, OUT, PROGRAMS, audit, desktop_image, source_files, toolchain, user_image
 
 
 class VmCapabilities(unittest.TestCase):
@@ -29,6 +29,93 @@ class VmCapabilities(unittest.TestCase):
             exe = Path(folder)/"vm_caps.exe"
             subprocess.run([rustc, "--edition=2021", "-Dwarnings", "--test",
                             OUT.parent/"boot/vm_caps.rs", "-o", exe], check=True)
+            subprocess.run([exe], check=True, timeout=30)
+
+
+class DesktopImage(unittest.TestCase):
+    def test_packed_segments_match_the_linked_image(self):
+        payload = (OUT/"desktop.exe").read_bytes()
+        packed = desktop_image(payload)
+        self.assertEqual(packed, (OUT/"desktop.bin").read_bytes())
+        magic, entry, count = unpack_from("<8sII", packed)
+        self.assertEqual(magic, b"MS5GUI01")
+        segments = [unpack_from("<IIII", packed, 16+16*i) for i in range(count)]
+        # Code comes first and is never writable. Nothing else can run.
+        self.assertEqual([s[3] for s in segments], [1, *(2 if s[3] == 2 else 0 for s in segments[1:])])
+        self.assertTrue(segments[0][0] <= entry < segments[0][0] + 4096*segments[0][1])
+        self.assertEqual(len(packed), 80 + 4096*sum(s[2] for s in segments))
+        for rva, mapped, stored, _ in segments:
+            self.assertTrue(rva % 4096 == 0 and stored <= mapped)
+
+    def test_unsafe_images_are_rejected(self):
+        payload = bytearray((OUT/"desktop.exe").read_bytes())
+        pe = unpack_from("<I", payload, 60)[0]
+        count = unpack_from("<H", payload, pe+6)[0]
+        data = next(s for s in (pe+264+40*i for i in range(count))
+                    if unpack_from("<I", payload, s+36)[0] & 0xe0000000 == 0xc0000000)
+        changes = {
+            "base": (pe+48, "<Q", DESKTOP_BASE+0x10000),
+            "imports": (pe+144, "<I", 0x5000),
+            "entry": (pe+40, "<I", 0x1ff0000),
+            "writable code": (pe+264+36, "<I", 0xe0000020),
+            "executable data": (pe+264+40+36, "<I", 0x60000040),
+            "overlap": (pe+264+40+12, "<I", 0x1000),
+            "extent": (data+8, "<I", 0x7fffffff),
+            "file range": (pe+264+20, "<I", len(payload)),
+        }
+        for name, (at, form, value) in changes.items():
+            damaged = bytearray(payload)
+            pack_into(form, damaged, at, value)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                desktop_image(damaged)
+
+    def test_only_bootable_desktops_embed_it(self):
+        for folder, expected in ((".", True), ("live", True), ("installer", True), ("recovery", False)):
+            with self.subTest(folder=folder):
+                # The installer carries the finished persistent payload.
+                found = b"MS5GUI01" in (OUT/folder/"boot.efi").read_bytes()
+                self.assertEqual(found, expected)
+
+    def test_host_harness_is_not_an_image_input(self):
+        names = source_files()
+        self.assertIn("desktop/main.rs", names)
+        self.assertIn("desktop/apps/files.rs", names)
+        self.assertNotIn("desktop/host.rs", names)
+
+
+class DesktopEvidence(unittest.TestCase):
+    def test_workflow_and_media_are_required(self):
+        from hashlib import sha256
+        import json
+        from evidence import verify_desktop
+        images = {"ms5linux-x86_64.iso": b"iso", "ms5linux-x86_64.vdi": b"vdi"}
+        steps = [b"MS5 desktop: ready\r\n", b"MS5 desktop: saved list.txt\r\n", b"Eggs & \"tea\"\r\n",
+                 b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\nms5> ",
+                 b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n",
+                 b"MS5 desktop: shut down\r\nMS5 shutdown discarding RAM files\r\n"]
+        report = {"media": {k: sha256(v).hexdigest() for k, v in images.items()},
+                  "frames": [f"frame{i}" for i in range(19)]}
+        files = {f"build/{k}": v for k, v in images.items()} | {
+            "build/desktop.json": json.dumps(report).encode(),
+            "build/desktop-main.log": b"".join(steps),
+            "build/desktop-start.log": b"MS5 desktop: ready\r\ncat disk.txt\r\nWritten in a window\r\n"}
+        verify_desktop(files)
+        for key, invalid in (("build/ms5linux-x86_64.iso", b"other"),
+                             ("build/desktop-main.log", b"".join(steps[:3] + steps[4:])),
+                             ("build/desktop-main.log", b"".join(reversed(steps))),
+                             ("build/desktop-start.log", b"Written in a window\r\nMS5 desktop: ready\r\n"),
+                             ("build/desktop.json", json.dumps(dict(report, frames=[])).encode())):
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                verify_desktop({**files, key: invalid})
+
+
+class ConsoleGrid(unittest.TestCase):
+    def test_reshaping_keeps_text_and_cursor(self):
+        rustc, _ = toolchain()
+        with TemporaryDirectory() as folder:
+            exe = Path(folder)/"grid.exe"
+            subprocess.run([rustc, "--edition=2021", "-Dwarnings", "--test",
+                            OUT.parent/"boot/grid.rs", "-o", exe], check=True)
             subprocess.run([exe], check=True, timeout=30)
 
 

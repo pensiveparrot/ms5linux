@@ -11,19 +11,21 @@ from live_iso import iso
 
 
 class LivePackage(unittest.TestCase):
+    DESKTOP = b"MS5GUI01 desktop"
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.build = Path(temp.name)/"build"
         (self.build/"live").mkdir(parents=True)
         self.destination = Path(temp.name)/"play tests"
-        self.payload = b"MS5 LIVE root=ram"
+        self.payload = b"MS5 LIVE root=ram" + self.DESKTOP
         self.image = iso(self.payload)
         self.inputs(self.payload, self.image)
 
     def inputs(self, payload, image):
         hashes = {}
-        for name, data in (("live/boot.efi", payload), (IMAGE, image)):
+        for name, data in (("live/boot.efi", payload), (IMAGE, image), ("desktop.bin", self.DESKTOP)):
             (self.build/name).write_bytes(data)
             hashes["build/" + name] = sha256(data).hexdigest()
         (self.build/"manifest.json").write_text(json.dumps({"sha256": hashes}))
@@ -44,14 +46,19 @@ class LivePackage(unittest.TestCase):
         medium, = machine.findall(".//{*}DVDImages/{*}Image")
         self.assertEqual(medium.get("location"), IMAGE)
         self.assertEqual(medium.get("uuid"), drive[0].get("uuid"))
-        self.assertIn(config.name, (folder/"PLAYTEST.txt").read_text())
+        settings = {i.get("name"): i.get("value") for i in machine.findall(".//{*}ExtraDataItem")}
+        self.assertEqual(settings, {"VBoxInternal2/EfiGraphicsResolution": "1280x800"})
+        guide = (folder/"PLAYTEST.txt").read_text(encoding="ascii")
+        self.assertIn(config.name, guide)
+        self.assertIn(f"{machine.find('.//{*}Memory').get('RAMSize')} MiB RAM", guide)
+        self.assertLessEqual(max(map(len, guide.splitlines())), 79)
         config.write_text("local VM settings")
         with self.assertRaises(FileExistsError):
             deploy(self.build, self.destination)
         self.assertEqual(config.read_text(), "local VM settings")
 
     def test_changed_artifacts_and_wrong_boot_mode_are_rejected(self):
-        for name in (IMAGE, "live/boot.efi"):
+        for name in (IMAGE, "live/boot.efi", "desktop.bin"):
             self.inputs(self.payload, self.image)
             (self.build/name).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "changed"):
@@ -61,6 +68,10 @@ class LivePackage(unittest.TestCase):
             self.inputs(payload, image)
             with self.assertRaisesRegex(ValueError, "live RAM"):
                 deploy(self.build, self.destination)
+        stale = b"MS5 LIVE root=ram without the desktop"
+        self.inputs(stale, iso(stale))
+        with self.assertRaisesRegex(ValueError, "current desktop"):
+            deploy(self.build, self.destination)
         self.assertFalse(self.destination.exists())
 
 

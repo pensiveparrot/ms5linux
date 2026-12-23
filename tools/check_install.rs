@@ -1,5 +1,6 @@
 //! Host-only block I/O model linked against the actual installer and plan.
 use super::*;
+use core::ffi::c_void;
 
 const COUNT: usize = PLAN.len() / 520;
 const LAST: usize = COUNT - 1;
@@ -12,6 +13,8 @@ static mut FAIL: usize = 0;
 enum Failure {
     Missing,
     Persisted,
+    /// The failed sector is missing but the rest of its transfer arrived.
+    Ahead,
     CacheLost,
     Scattered,
     Torn,
@@ -19,27 +22,40 @@ enum Failure {
 static mut FAILURE: Failure = Failure::Missing;
 static mut CHANGED: bool = false;
 
+// The installer walks the plan in order, so try the last record and its
+// successor before searching. Every sector is visited thousands of times.
+static mut NEAR: usize = 0;
+
 fn index(lba: u64) -> Option<usize> {
-    PLAN.chunks_exact(520)
-        .position(|record| record[..8] == lba.to_le_bytes())
+    let same = |i: &usize| {
+        let at = i.wrapping_mul(520);
+        PLAN.get(at..at.wrapping_add(8)).is_some_and(|key| key == lba.to_le_bytes())
+    };
+    let near = unsafe { NEAR };
+    let found = [near, near.wrapping_add(1)].into_iter().find(same).or_else(|| (0..COUNT).find(same))?;
+    unsafe { NEAR = found };
+    Some(found)
 }
 
 extern "efiapi" fn read(_: *mut BlockIo, _: u32, lba: u64, n: usize, buf: *mut u8) -> usize {
-    let Some(i) = index(lba) else { return 1 };
-    if i >= COUNT || n != 512 {
+    if n == 0 || n % 512 != 0 || n > BATCH * 512 {
         return 1;
     }
-    unsafe {
-        if STORED[i] {
-            buf.copy_from_nonoverlapping(PLAN.as_ptr().add(i * 520 + 8), n);
-        } else {
-            buf.write_bytes(0, n);
+    for sector in 0..n / 512 {
+        let (lba, buf) = unsafe { (lba.wrapping_add(sector as u64), buf.add(sector * 512)) };
+        let Some(i) = index(lba).filter(|&i| i < COUNT) else { return 1 };
+        unsafe {
+            if STORED[i] {
+                buf.copy_from_nonoverlapping(PLAN.as_ptr().add(i * 520 + 8), 512);
+                continue;
+            }
+            buf.write_bytes(0, 512);
             if lba == 0 {
                 buf.copy_from_nonoverlapping(b"MS5NEW01aaaaaaaaaaaaaaaa".as_ptr(), 24);
                 *buf.add(511) = CHANGED as u8;
             }
-            if let Some((sector, bytes)) = TORN {
-                if sector == i {
+            if let Some((torn, bytes)) = TORN {
+                if torn == i {
                     buf.copy_from_nonoverlapping(PLAN.as_ptr().add(i * 520 + 8), bytes);
                 }
             }
@@ -48,36 +64,56 @@ extern "efiapi" fn read(_: *mut BlockIo, _: u32, lba: u64, n: usize, buf: *mut u
     0
 }
 
+// Sectors of one transfer count and fail separately, in order.
 extern "efiapi" fn write(_: *mut BlockIo, _: u32, lba: u64, n: usize, buf: *mut u8) -> usize {
-    let Some(i) = index(lba) else { return 1 };
-    unsafe {
-        if i >= COUNT
-            || n != 512
-            || core::slice::from_raw_parts(buf, n) != &PLAN[i * 520 + 8..i * 520 + 520]
-        {
+    if n == 0 || n % 512 != 0 || n > BATCH * 512 {
+        return 1;
+    }
+    let mut failed = false;
+    for sector in 0..n / 512 {
+        let (lba, buf) = unsafe { (lba.wrapping_add(sector as u64), buf.add(sector * 512)) };
+        let Some(i) = index(lba).filter(|&i| i < COUNT) else { return 1 };
+        unsafe {
+            let data = core::slice::from_raw_parts(buf, 512);
+            if PLAN.get(i * 520 + 8..i * 520 + 520) != Some(data) {
+                return 1;
+            }
+            if failed {
+                STORED[i] = true;
+                continue;
+            }
+            OPERATIONS += 1;
+            if OPERATIONS != FAIL {
+                STORED[i] = true;
+                continue;
+            }
+            match FAILURE {
+                Failure::Ahead => {
+                    failed = true;
+                    continue;
+                }
+                Failure::Persisted => STORED[i] = true,
+                Failure::Torn => {
+                    // Pick a boundary between two changed bytes. A single changed
+                    // byte cannot yield a third state under a prefix write.
+                    let mut changes = data.iter().enumerate().filter(|(j, byte)| {
+                        let old = if lba == 0 && *j < 24 {
+                            b"MS5NEW01aaaaaaaaaaaaaaaa"[*j]
+                        } else {
+                            0
+                        };
+                        **byte != old
+                    });
+                    if let (Some((first, _)), Some((last, _))) = (changes.next(), changes.next_back()) {
+                        TORN = Some((i, (first + last + 1) / 2));
+                    }
+                }
+                _ => {}
+            }
             return 1;
         }
-        OPERATIONS += 1;
-        if OPERATIONS != FAIL || matches!(FAILURE, Failure::Persisted) {
-            STORED[i] = true;
-        } else if matches!(FAILURE, Failure::Torn) {
-            // Pick a boundary between two changed bytes. A single changed
-            // byte cannot yield a third state under a prefix write.
-            let data = core::slice::from_raw_parts(buf, n);
-            let mut changes = data.iter().enumerate().filter(|(j, byte)| {
-                let old = if lba == 0 && *j < 24 {
-                    b"MS5NEW01aaaaaaaaaaaaaaaa"[*j]
-                } else {
-                    0
-                };
-                **byte != old
-            });
-            if let (Some((first, _)), Some((last, _))) = (changes.next(), changes.next_back()) {
-                TORN = Some((i, (first + last + 1) / 2));
-            }
-        }
-        (OPERATIONS == FAIL) as usize
     }
+    failed as usize
 }
 
 extern "efiapi" fn flush(_: *mut BlockIo) -> usize {
@@ -96,8 +132,55 @@ unsafe fn complete() -> bool {
         .all(|(i, record)| DURABLE[i] == record[8..].iter().any(|&b| b != 0))
 }
 
+extern "C" {
+    fn memcmp(left: *const c_void, right: *const c_void, n: usize) -> i32;
+    fn memmove(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void;
+}
+
+/// The guest's own memory routines at every small length and alignment.
+unsafe fn memory_routines() -> bool {
+    let mut left = [7u8; 64];
+    let mut right = [7u8; 64];
+    let (a, b) = (left.as_mut_ptr(), right.as_mut_ptr());
+    for shift in 0..8 {
+        for n in 0..40 {
+            for at in 0..n + 1 {
+                *b.add(shift + at) = 200;
+                // Later bytes point the other way and must not matter.
+                *a.add(shift + at + 1) = 250;
+                let (x, y) = (a.add(shift).cast::<c_void>(), b.add(shift).cast::<c_void>());
+                let (low, high) = (memcmp(x, y, n), memcmp(y, x, n));
+                let right_order = if at < n { low < 0 && high > 0 } else { low == 0 && high == 0 };
+                *b.add(shift + at) = 7;
+                *a.add(shift + at + 1) = 7;
+                if !right_order {
+                    return false;
+                }
+            }
+        }
+    }
+    for (from, to) in [(0usize, 5usize), (5, 0), (3, 3), (0, 32), (32, 0)] {
+        for n in 0..32 {
+            for i in 0..64 {
+                *a.add(i) = i as u8;
+            }
+            memmove(a.add(to).cast(), a.add(from).cast(), n);
+            for i in 0..64 {
+                let expected = if i >= to && i < to + n { from + i - to } else { i };
+                if *a.add(i) != expected as u8 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "win64" fn check() -> u32 {
+    if !memory_routines() {
+        return 14;
+    }
     let mut io = BlockIo {
         revision: 0,
         media: null_mut(),
@@ -144,8 +227,8 @@ pub unsafe extern "win64" fn check() -> u32 {
     }
     let mut tears = 0;
     for fail in 1..=writes + 4 {
-        for failure in [Failure::Missing, Failure::Persisted, Failure::CacheLost,
-                        Failure::Scattered, Failure::Torn] {
+        for failure in [Failure::Missing, Failure::Persisted, Failure::Ahead,
+                        Failure::CacheLost, Failure::Scattered, Failure::Torn] {
             STORED = [false; COUNT];
             DURABLE = STORED;
             TORN = None;

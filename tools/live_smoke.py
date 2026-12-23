@@ -26,8 +26,15 @@ def exercise(conn, log, phase, token, vm):
         return data
 
     prompt = b"ms5> "
-    if b"QUICK MENU" not in receive(prompt, b"MS5 LIVE root=ram"):
+    # The live image opens the desktop. COM1 still reaches the shell behind it.
+    if b"QUICK MENU" not in receive(b"MS5 desktop: ready\r\n", b"MS5 LIVE root=ram"):
         raise RuntimeError("live shortcuts missing at startup")
+    if phase == "live":
+        conn.sendall(b"console\r")
+        receive(prompt, b"MS5 desktop closed. Type desktop or press F7 to reopen it.")
+    else:  # keep the desktop open during the whole session
+        conn.sendall(b"\r")
+        receive(prompt, b"\r\nms5> ")
     conn.sendall(b"vm ca\t\r")
     receive(prompt, b"vm caps\r\nOffline profile only. Native VM execution unavailable.\r\n"
             b"CPU features visible to ms5linux\r\nVMX not exposed\r\nSVM not exposed\r\n"
