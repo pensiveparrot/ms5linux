@@ -132,7 +132,7 @@ impl Documents {
 const DAMAGE: usize = 12;
 const PINNED: [App; 6] = [App::Files, App::Notes, App::Terminal, App::Machines, App::Calculator, App::Settings];
 const CONTEXT: [(&str, Icon, Request); 6] = [
-    ("New note", Icon::Plus, Request::Open(App::Notes)),
+    ("New note", Icon::Plus, Request::Compose(None)),
     ("Browse files", Icon::Folder, Request::Open(App::Files)),
     ("Open terminal", Icon::Prompt, Request::Open(App::Terminal)),
     ("Desktop settings", Icon::Pencil, Request::Open(App::Settings)),
@@ -500,6 +500,13 @@ impl Desk {
         self.damage(self.window(app).area.grow(26));
     }
 
+    /// The settings window shows states that also change elsewhere.
+    fn damage_settings(&mut self) {
+        if self.window(App::Settings).open {
+            self.damage(self.content(App::Settings));
+        }
+    }
+
     /// Covers the arrow and the resize shape around its hot spot.
     fn cursor_area(&self) -> Rect {
         let reach = self.look.u(12);
@@ -573,6 +580,9 @@ impl Desk {
             return;
         }
         self.damage_window(app);
+        if let Some(shown) = self.preview_for.take() {
+            self.damage(self.preview_area(shown).grow(26));
+        }
         *self.slot(app) = CLOSED;
         let mut kept = 0;
         for i in 0..self.count {
@@ -584,7 +594,6 @@ impl Desk {
             }
         }
         self.count = kept;
-        self.preview_for = None;
         if let Some(next) = self.front() {
             self.damage_window(next);
         }
@@ -1133,6 +1142,7 @@ impl Desk {
                     Spot::Clock => {
                         self.shared.settings.seconds = !self.shared.settings.seconds;
                         self.damage(self.bar());
+                        self.damage_settings();
                     }
                     Spot::Control(app, 0) => self.minimize(app),
                     Spot::Control(app, 1) => {
@@ -1328,15 +1338,19 @@ impl Desk {
     }
 
     /// Lay a window out once without painting. A control that asked for the
-    /// focus receives it here, so the next paint shows one focus only.
+    /// focus receives it here, so the next paint shows one focus only. One that
+    /// appeared under a pointer at rest, as when a menu closes, counts as hot.
     fn settle(&mut self, app: App) {
         let mut nothing = [];
         let mut canvas = Canvas::new(&mut nothing, 0, 0);
         let (area, front) = (self.content(app), self.front() == Some(app));
+        let shown = self.hover == Spot::Content(app) || self.drag == Drag::Content(app);
+        let at = if shown { self.pointer } else { (-10_000, -10_000) };
         let Self { look, clip, shared, apps, windows, .. } = self;
         if let Some(window) = windows.get_mut(app as usize).filter(|w| w.open) {
-            let mut ui = Ui::new(&mut canvas, look, &mut window.mem, clip, Input::Idle, (-10_000, -10_000), front);
+            let mut ui = Ui::new(&mut canvas, look, &mut window.mem, clip, Input::Idle, at, front);
             apps.run(app, &mut ui, shared, area);
+            ui.finish();
         }
     }
 
@@ -1381,6 +1395,7 @@ impl Desk {
             let info = self.shared.info;
             if info.layout != layout {
                 self.damage(self.bar()); // a layout key was pressed
+                self.damage_settings();
             }
             let shown = if self.shared.settings.seconds { info.clock } else { info.clock & !255 };
             if shown != self.clock_shown {
@@ -1409,9 +1424,7 @@ impl Desk {
             for app in [App::Files, App::Machines, App::Notes] {
                 self.damage(self.content(app));
             }
-            if self.window(App::Settings).open {
-                self.damage(self.content(App::Settings));
-            }
+            self.damage_settings();
         }
     }
 
@@ -1830,7 +1843,7 @@ impl Desk {
                 ui.styled(&look.small, side.cut_top(look.u(18)), session, c.muted, Align::Center);
                 side.cut_top(look.u(14));
                 for (label, icon, request) in [
-                    ("New note", Icon::Plus, Request::Open(App::Notes)),
+                    ("New note", Icon::Plus, Request::Compose(None)),
                     ("Browse files", Icon::Search, Request::Open(App::Files)),
                     ("Text console", Icon::Prompt, Request::Console),
                 ] {

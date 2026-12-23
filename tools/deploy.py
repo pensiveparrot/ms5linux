@@ -188,6 +188,7 @@ vm media create 131072 for the RAM disk tools.
 
 What to expect
 - Notepad and shell pipelines handle up to 4 MB of text. Files can be larger.
+- Terminal keeps only the lines you see. Make the window larger for more.
 - There are no accounts, permissions, encryption or backups of old versions.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.

@@ -128,10 +128,10 @@ def exercise(conn, log, phase, token, vm):
     action, trial = phase.split("-", 1)
     rollback = trial.startswith("rollback-")
     stage = trial.removeprefix("rollback-")
-    deadline = time.monotonic() + 45
 
     def receive(end=b"ms5> "):
         data = bytearray()
+        deadline = time.monotonic() + 45
         while not data.endswith(end):
             conn.settimeout(max(0.1, deadline - time.monotonic()))
             chunk = conn.recv(4096)

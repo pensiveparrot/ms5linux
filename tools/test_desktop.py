@@ -283,6 +283,36 @@ class Notes(unittest.TestCase):
             d.ask("restart")
             self.assertNotIn("Recover unsaved text?", d.texts())
 
+    def test_new_note_buttons_start_an_empty_note(self):
+        with Desk() as d:
+            d.tree("write", "/home/a.txt", "old text")
+            buttons = [lambda: d.click("New note"),  # on the Welcome window
+                       lambda: (d.click((1200, 720), buttons=2), d.click("New note")),
+                       lambda: (d.key("super"), d.click("New note"))]
+            for press in buttons:
+                d.ask("open /home/a.txt")
+                d.key("alt+f4")
+                d.ask("open /home/a.txt")
+                d.key("super+left")  # leave the Welcome window visible
+                self.assertIn("Notepad  -  a.txt", d.texts())
+                press()
+                self.assertIn("Notepad  -  untitled", d.texts())
+            d.type("precious")
+            buttons[1]()
+            self.assertIn("Save changes to this note?", d.texts())
+            d.key("esc")
+            self.assertIn("precious", d.texts())
+            # A draft from an interrupted session has to be decided first.
+            d.wait(400)
+            d.ask("restart")
+            self.assertIn("Recover unsaved text?", d.texts())
+            buttons[1]()
+            d.ask("open /home/a.txt")
+            self.assertIn("Recover unsaved text?", d.texts())
+            d.click("Recover")
+            self.assertIn("precious", d.texts())
+            self.assertEqual(d.home()["a.txt"], "old text")
+
     def test_large_file(self):
         with Desk() as d:
             d.ask("tree fill\t/home/big.txt\t3000000")
@@ -975,6 +1005,17 @@ class Settings(unittest.TestCase):
             d.click("Greek")
             self.assertIn("GR", d.texts())
 
+    def test_open_settings_follow_changes_made_elsewhere(self):
+        with Desk() as d:
+            d.key("super+i")
+            for seconds in ("14:05:", "14:05"):
+                d.click((1192, 777))  # the clock in the taskbar
+                self.assertTrue(any(text.startswith(seconds) for text in d.texts()))
+            d.click("Keyboard")
+            d.ask("layout 3")
+            d.wait(40)
+            self.assertIn("GR", d.texts())  # reading the display also checks it
+
     def test_colors_meet_contrast_targets(self):
         def light(color):
             parts = [(color >> shift & 255)/255 for shift in (16, 8, 0)]
@@ -994,6 +1035,78 @@ class Settings(unittest.TestCase):
                 self.assertGreaterEqual(ratio(colors["focus"], colors[under]), 3, under)
             self.assertGreaterEqual(ratio(colors["text"], colors["select"]), 4.5)
             self.assertGreaterEqual(ratio(colors["on_accent"], colors["accent"]), 4 if name == "NIGHT" else 7)
+
+
+class Dialogs(unittest.TestCase):
+    """Every question can be left without any effect."""
+
+    def leave(self, prepare, title):
+        for way in ("esc", "Cancel"):
+            with self.subTest(title=title, way=way), Desk() as d:
+                d.tree("folder", "/home/Work")
+                d.tree("write", "/home/Work/plan.txt", "Ship it")
+                d.tree("write", "/home/plan.txt", "newer")
+                d.tree("move", "/home/Documents/Shell commands.txt", "/home/.trash/Shell commands.txt")
+                prepare(d)
+                # Some titles are also the name of a button in the window.
+                shown, home, files = d.texts().count(title), d.home(), d.files()
+                self.assertGreater(shown, 0)
+                if way == "esc":
+                    d.key("esc")
+                else:
+                    d.click("Cancel")
+                self.assertLess(d.texts().count(title), shown)
+                self.assertEqual((d.home(), d.files()), (home, files))
+
+    def test_files(self):
+        def select(d):
+            d.key("super+e")
+            d.item("plan.txt")
+
+        def clash(d, *keys):
+            select(d)
+            d.key(*keys)
+            d.click("Work")  # names in the sidebar are other ones
+            d.item("Work", 2)
+            d.key("ctrl+v")
+        self.leave(lambda d: (d.key("super+e", "ctrl+shift+n"), d.type("x")), "New folder")
+        self.leave(lambda d: (d.key("super+e", "ctrl+n"), d.type("x")), "New note")
+        self.leave(lambda d: (select(d), d.key("f2"), d.type("x")), "Rename")
+        self.leave(lambda d: (select(d), d.key("shift+delete")), "Delete plan.txt forever?")
+        self.leave(lambda d: (select(d), d.click("Trash"), d.click("Empty trash")), "Empty the trash?")
+        for keys in ("ctrl+c", "ctrl+x"):
+            self.leave(lambda d: clash(d, keys), "plan.txt already exists")
+
+    def test_notes(self):
+        def note(d, *keys):
+            d.ask("open /home/plan.txt")
+            d.key("ctrl+end")
+            d.type("!")
+            d.key(*keys)
+
+        def changed(d):
+            note(d)
+            d.tree("write", "/home/plan.txt", "changed elsewhere")
+            d.key("ctrl+s")
+
+        def replace(d):
+            note(d, "ctrl+shift+s", "ctrl+a")
+            d.type("Work/plan.txt\n")
+        self.leave(lambda d: note(d, "ctrl+shift+s"), "Save as")
+        self.leave(lambda d: d.key("super+n", "ctrl+o"), "Open")
+        self.leave(lambda d: note(d, "alt+f4"), "Save changes to plan.txt?")
+        self.leave(lambda d: note(d, "ctrl+n"), "Save changes to plan.txt?")
+        self.leave(changed, "plan.txt changed on disk")
+        self.leave(replace, "Replace plan.txt?")
+
+    def test_machines_and_power(self):
+        def plans(d):
+            d.ask("store lab MS5VM001 4 8192 dynamic 65536")
+            d.key("super")
+            d.type("virtual\n")
+        self.leave(lambda d: (plans(d), d.row("lab"), d.key("delete")), "Delete plan lab?")
+        self.leave(lambda d: (plans(d), d.click("New machine")), "New machine")
+        self.leave(lambda d: (d.key("super"), d.click("Shut down")), "Leave ms5linux?")
 
 
 class Windows(unittest.TestCase):
@@ -1093,6 +1206,42 @@ class Windows(unittest.TestCase):
             d.key("up", "up", "enter")
             self.assertIn(d.log[-1], ("log open Settings", "log open System Monitor", "log open Terminal"))
 
+    def test_windows_change_under_a_resting_pointer(self):
+        with Desk() as d:
+            d.key("super+e")
+            row = d.place("Documents")
+            for chord in ("alt+f4", "super+e", "super+down", "super+e", "super+d", "super+d", "super+right", "super+left"):
+                d.pointer(row.x, row.y)
+                d.key(chord)
+                d.labels()
+                d.pointer(1270, 20)  # no highlight may stay behind
+                d.labels()
+            # A preview over the taskbar disappears with its window.
+            for other in ("super+e", "super+n"):
+                d.key("super+n", other)
+                d.pointer(137, 777)
+                d.labels()
+                d.key("alt+f4")
+                d.labels()
+                d.pointer(1270, 20)
+            d.key("super+e")
+            # A menu or dialog that a key closes uncovers a row in the same way.
+            for keys in (["esc"], ["f2", "esc"], ["shift+delete", "esc"]):
+                d.item("Documents", buttons=2)
+                d.key(*keys)
+                d.key("esc")
+                d.labels()
+                d.pointer(1270, 20)
+                d.labels()
+            # Keys choose in a menu, wherever the pointer happens to rest.
+            d.key("super+n")
+            d.pointer(640, 400)
+            d.press("alt")
+            d.key("tab")
+            d.press("alt", down=False)
+            texts = d.texts()  # the front window is drawn last
+            self.assertLess(texts.index("Notepad  -  untitled"), texts.index("Search names and text"))
+
     def test_every_window_fits_small_displays(self):
         for size in ((640, 480), (800, 600)):
             with Desk(*size) as d:
@@ -1135,6 +1284,13 @@ class Terminal(unittest.TestCase):
             d.ask("print \\nnew output line")
             self.assertGreater(d.pixels, 100_000)
             d.labels()
+
+    def test_help_fits_the_window(self):
+        with Desk() as d:
+            d.key("super+t")
+            d.labels()
+            # The text takes 27 rows of 80 columns between two prompts.
+            self.assertGreaterEqual(len(d.ask("grid")), 29)
 
     def test_grid_follows_the_window(self):
         with Desk() as d:

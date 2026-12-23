@@ -124,6 +124,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Decode a PS/2 wheel mouse and follow the uncaptured host pointer under VirtualBox. Reach the first and last pixel of each edge.
 - [x] Save desktop settings and optionally open the desktop at startup on an installed disk. Verify both after a cold boot.
 - [x] Send identical input to VirtualBox and to the same desktop on the build host. Require 27 frames at four display sizes to match pixel for pixel outside the clock, dates, free space and host CPU text.
+- [x] Leave every dialog with Esc and with Cancel without any effect, and use every button and menu entry with the pointer only. Remove marks that a closed menu, a closed window or a change elsewhere left on the screen.
+- [x] Write the manual in [README.md](README.md) with pictures from VirtualBox. Follow the packaged guide word for word with `tools/tour.py`, which also takes those pictures.
 - [ ] Complete OS-03. Add offline login and lock, screen reader output, magnifier, reduced motion, sticky keys and sound. Try the workflows with people who use assistive technology.
 - [ ] Run each application in its own task, so a crash closes only one window.
 - [ ] Add licensed wallpapers with recorded sources, user imports, several windows per application, drag and drop between applications and more scripts.

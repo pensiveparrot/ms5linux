@@ -1,83 +1,464 @@
 # ms5linux
 
-A design for an independently written, Linux-compatible desktop operating system. The target is a daily driver with a red and black desktop, built-in productivity tools, compatibility with Linux, Windows and macOS applications, and peer communication during Internet outages.
+![The ms5linux desktop with its welcome window](docs/images/desktop.png)
 
-**[Graphical desktop](BOOT.md#graphical-desktop).** The live ISO opens an experimental windowed desktop with a dragon wallpaper, taskbar, launch menu, window previews and mouse support. It includes Files, Notepad, Terminal, Virtual Machines, Calculator, Settings and System Monitor. Files handles folders, drag and drop, search and a trash. Notepad opens text files of up to 4 MB and keeps a draft of unsaved text. Everything on screen is drawn by first-party code in one ring-3 task. Press Super or Ctrl+Esc for the menu, Alt+Tab to switch windows and Super with the arrow keys to snap them. Every control also works with Tab, Enter and Esc. Choose 100 to 200 percent interface size and high contrast in Settings. If the desktop crashes, the text console returns, your files stay and Notepad offers the draft at the next start. On an installed disk type `desktop` or press F7 to open it, or turn on **Start with the desktop** in Settings. There is no login, sound, screen reader or network yet.
+ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts, icons and wallpapers all come from this repository. The running system contains no external library.
 
-**[Folders and files](BOOT.md#folders-and-files).** Your files live under `/home` in a first-party filesystem with checksums. Every change is on the disk completely or not at all, even when the power fails in the middle. The live ISO runs the same code in memory. In the shell try `mkdir`, `cd`, `cp`, `mv`, `find`, `trash`, `tree` and pipelines such as `cat notes.txt | sort > sorted.txt`. With the machine off, read a disk on the host with `python tools/home.py DISK list`. There are no permissions, encryption or older versions of files yet.
+The goal is a daily driver with a black and red desktop, its own productivity tools, support for Linux, Windows and macOS programs, and messages between nearby computers when the Internet is down. Today it is an experimental system for virtual machines. This page is the manual for what works now. [The specification](SPEC.md) describes where it is going.
 
-In the text console, use `display large` for double-size console text and `display contrast` for white text on black. Restore the defaults with `display normal` and `display color`. Changing size clears the visible console. On a writable guest disk, use `display save` to keep both choices across reboots and `display load` to restore them. Save a keyboard preference separately with `layout save` or `layout save NAME`. Press F1 to return to US input.
+**Use it only in a disposable virtual machine.** The images are unsigned and have been tested on one computer with VirtualBox 7.2.24.
 
-Guest disk saves now verify all 16 data sectors and the snapshot header before reporting success. After a single-snapshot warning, [repair the damaged copy](BOOT.md#repair-a-damaged-snapshot) without changing files. Use `rollback` to preview a return to the previous guest file table. [Review the affected files](BOOT.md#roll-back-the-guest-file-table) before running `rollback confirm`.
+## Contents
 
-**Experimental boot prototype.** [Build and test the VDI](BOOT.md) in disposable VirtualBox machines only. A first-party EFI loader enters a small kernel with its own page tables, a guarded stack, a local APIC timer, a ring-3 shell with a framebuffer console and PS/2 keyboard input, a persistent [home volume](BOOT.md#home-volume-ms5fs003) for folders and files and a small one for 32 settings files. Type directly in the VirtualBox window or connect through COM1. Use `display` for console dimensions. Select `layout uk`, `layout dvorak` or `layout us`. Press F1 to restore US input. To insert a euro sign, press F2, type 20AC and press Enter. [The console](BOOT.md#keyboard-layouts-and-display-checks) displays Latin-1, modern Hangul and modern Greek (F4 for Korean two-set input, F3 for Greek, F1 for US) and keeps supported accents with their letters during Backspace. Files retain the original UTF-8 bytes. Use `shutdown` to flush the disk and power off the tested VirtualBox guest. Use `apps` to list the disk programs. Try `calc 6 * 7`, `wc NAME` or `grep NAME TEXT`. Run `pair calc 6 * 7 | wc NAME` to launch two independent programs. A timer schedules the shell and up to four children with private address spaces. Run `irqs` to check keyboard and serial interrupts, input queue overflows and SATA command completions. Use `mem` to show the free 4 KiB frame count in hexadecimal. Run `probe` to test private memory and fault recovery. Try `pair vmem tls A | vmem tls B` to check thread-local storage across task switches. Use `run vmem` to check demand paging and copy-on-write from the shared zero page. [Add native programs](BOOT.md#adding-a-native-program) to a fresh VDI without rebuilding the kernel. There is no general program loader or application compatibility yet.
+- [What works today](#what-works-today)
+- [Start in five minutes](#start-in-five-minutes)
+- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
+- [Shell manual](#shell-manual): [first steps](#first-steps), [folders](#folders-and-files), [text](#text-and-pipelines), [trash and checks](#trash-find-and-checks), [programs](#programs), [settings files](#settings-files), [text console](#text-console)
+- [Keyboard reference](#keyboard-reference)
+- [Disks, backups and recovery](#disks-backups-and-recovery)
+- [How the system works](#how-the-system-works)
+- [Speed](#speed)
+- [Linux, Windows and macOS programs](#linux-windows-and-macos-programs)
+- [Build and test](#build-and-test)
+- [Map of the repository](#map-of-the-repository)
+- [Troubleshooting](#troubleshooting)
+- [Limits](#limits)
+- [Reference](#reference)
 
-**Guest MS5P inspector.** [Plan a new message](BOOT.md#plan-an-ms5p-message) with `run ms5p NAME plan LIMIT` to see fragment counts and encoded sizes. Use [`run ms5p NAME`](BOOT.md#inspect-an-ms5p-frame) to check one hex-encoded datagram or serial record in a text file. The native program reports frame type, fragment index and count, payload length, hops and lifetime. Use [`run ms5p NAME relay 1001 5`](BOOT.md#preview-an-ms5p-relay) to preview one hop after 1,001 ms with a five-byte payload limit. Networking and receipt authentication remain open.
+## What works today
 
-**Build verification.** [Rebuild unsigned images in a clean directory](BOOT.md#pinned-clean-rebuild) and compare the tool versions, source hashes, link maps and generated files with another build. The verifier traces source and embedded files for all eleven standard guest executables, recompiles each object and relinks it independently. Run `python tools/reproduce.py --local` after building.
+- **A graphical desktop** with overlapping windows, a taskbar, live previews, snapping, a launch menu with search, and eight applications. Everything works with the mouse or with the keyboard alone.
+- **Folders and files** in a crash-safe filesystem. A change is on the disk completely or not at all, and every block carries a checksum.
+- **A shell** with pipelines, wildcards, name completion and more than 50 commands.
+- **Three ways to run it**: a live ISO that keeps everything in memory, a ready disk that keeps your files, and an installer for an empty virtual disk.
+- **Recovery** with a rescue ISO and with tools on the host that read, check and repair a stopped disk.
+- **Virtual machine plans** that you create and review in the guest and turn into stopped machines on the host.
 
-**[VirtualBox playtest](BOOT.md#package-a-live-playtest).** Run `python tools/build.py` followed by `python tools/deploy.py`. Open the generated `.vbox` file in `deploy/ms5linux-live-<hash>/` and click **Start**. Keep the folder together. The desktop appears after a few seconds and the mouse works without capturing it. Follow the short tour in `PLAYTEST.txt`. The live machine uses RAM only. The second one in `with-disk` keeps your files on a virtual disk.
+Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and programs made for other systems. [Limits](#limits) has the full list.
 
-**[Live ISO](BOOT.md#live-iso).** Boot build/ms5linux-x86_64.iso in a disposable EFI64 VirtualBox machine without a hard disk. Try the desktop, the shell and five native programs offline. Files disappear on restart.
+## Start in five minutes
 
-**[Experimental installer](BOOT.md#experimental-installer-iso).** A separate installer ISO writes a persistent guest to a new 64 GiB test VDI created with tools/prepare_target.py. Use disposable VirtualBox machines only. Check the target ID and the counts of matching and pending sectors before confirming. A changed set of pending sectors invalidates the review. Use the [recovery ISO](BOOT.md#recovery-iso) on a disposable clone to compare file counts and text sizes. Press L to preview filenames before loading either valid generation into RAM. For a damaged installed disk, [restore a settings snapshot to a new VDI](BOOT.md#offline-file-recovery). The home volume moves along unchanged. [Inspect an interrupted installation](BOOT.md#inspect-an-interrupted-installation) with `python tools/prepare_target.py --inspect build/target.vdi` before retrying. When the marker and existing plan data match, [resume on an independent clone](BOOT.md#resume-on-an-independent-clone) to preserve the interrupted source. This prototype supports a fixed partition layout and has no account setup or general recovery tools.
+You need a 64-bit PC with VirtualBox 7.2 and 2 GB of free memory.
 
-**Offline disk editor.** In the guest, [`vm media view 1 0`](BOOT.md#view-a-ram-disk-sector) shows a RAM disk sector in hex and ASCII. Press N or P to skip empty pages. [`vm media diff 2 1`](BOOT.md#inspect-changes-between-ram-disks) shows changed bytes between two detached disks. [Create, inspect, validate and clone standalone VDIs](BOOT.md#offline-disk-editor) on the development host using Python. Fixed and dynamic disks work without a running hypervisor. [Exchange saved RAM disks with standalone VDIs](BOOT.md#exchange-guest-archives-with-standalone-vdis) using `tools/ramdisk.py`. Import builds a new guest and accepts up to 64 nonzero sectors when the encoded archive fits the free guest file slots. Run `python tools/vdi.py inspect DISK.vdi --scan` to check host allocation, remaining growth and potential savings from a compact copy. [Grow a data disk during cloning](BOOT.md#grow-a-disk-while-cloning) with `--size-mib`. [Preview a compact copy](BOOT.md#preview-and-compact-a-standalone-vdi) with `clone SOURCE TARGET --dynamic --review`. [Compare stopped disks](BOOT.md#compare-stopped-virtual-disks) by path or managed UUID to locate changed sectors. [Verify a larger clone](BOOT.md#verify-an-expanded-disk) with `--verify-growth` before changing its partitions. [Create or clone a managed disk](BOOT.md#standalone-managed-disks) without a VM and attach it later by UUID. [Read, write and recover individual sectors](BOOT.md#journaled-sector-writes) on a stopped test disk. Running guests from the desktop remains planned.
+1. Build the system and the playtest folder. If `deploy/` already contains one, skip this step.
 
-**[Shell executable layout](BOOT.md#user-tasks-and-prototype-abi-1).** The shell and scheduler test workers support up to 16 KiB of executable code. The current shell uses two pages. Catalog applications retain their existing one-page code limit.
+   ~~~powershell
+   python tools/build.py
+   python tools/deploy.py
+   ~~~
 
-**[Tab completion](BOOT.md#complete-a-name-with-tab).** Complete commands, installed program names, source filenames and saved VM plans. Ambiguous matches stop at their shared prefix. Press Enter to run the line.
+2. Open `deploy/ms5linux-live-HASH/ms5linux-live-HASH.vbox` in VirtualBox and click **Start**. The desktop appears after a few seconds. Your mouse moves in and out of the window freely.
+3. Follow `PLAYTEST.txt` in the same folder. The tour takes about ten minutes.
 
-**[Command editing](BOOT.md#edit-a-command-line).** Move with Left, Right, Home and End. Insert text or use Backspace and Delete on the guest keyboard or over COM1.
+The folder holds two machines with the same system:
 
-**[Shell history](BOOT.md#recall-shell-commands).** Use Up and Down on the guest keyboard or Ctrl-P and Ctrl-N over COM1 to recall and edit the last seven commands. Press Enter to run the displayed line.
+| Machine | Behavior |
+| --- | --- |
+| `ms5linux-live-HASH.vbox` | Boots the ISO. Files live in memory and are gone after shutdown. |
+| `with-disk\ms5linux-disk-HASH.vbox` | Installed on a 64 GiB virtual disk that starts at about 10 MB. Your files stay. |
 
-The following paragraphs up to **Guest file recovery** describe commands for the 32 settings files at `/`, where virtual machine plans live. Type `cd /` first. The same filters work on files under `/home` without the 240-byte limit.
+Keep the folder together. Windows may keep the Windows key and Alt+Tab for itself. Click inside the machine first, or use VirtualBox's **Input > Keyboard** menu.
 
-**[Guest storage](BOOT.md#inspect-guest-storage).** Use `df` to check free file slots and append space, `du` to list text sizes and `stat NAME` to compare current and previous file lengths.
+## Desktop manual
 
-**[Shell pipelines](BOOT.md#sort-and-limit-guest-output).** Try `ls | sort | head -n 5` or combine files with `cat first second | sort -u`. Use `previous | sort` to inspect names in the prior snapshot.
+### Windows, taskbar and launch menu
 
-**[Field selection and totals](BOOT.md#select-fields-and-calculate-totals).** Run `ls | xargs du | awk '{sum += $1} END {print sum}'` to total stored bytes or use `awk '{print $NF}'` to select each row's last field.
+![The launch menu](docs/images/menu.png)
 
-**[Read selected files](BOOT.md#read-files-selected-by-a-pipeline).** Try `ls | grep note | xargs du` to see matching file sizes or `cat names | xargs cat` to read the files in a saved list.
+- Open the **launch menu** with the dragon button, the Super key (the Windows key) or Ctrl+Esc. Type a few letters to search and press Enter.
+- **Move** a window by its title. **Resize** it at any edge. Double-click the title to maximize.
+- **Snap** by dragging a title to the left, right or top edge, or with Super and an arrow key.
+- **Switch** with Alt+Tab or the taskbar. Hover over a taskbar icon to see a live preview.
+- **Super+D** or the right corner of the taskbar shows the desktop. Right-click the desktop for shortcuts.
 
-**[Pipeline substitution](BOOT.md#substitute-text-in-a-pipeline).** Preview a literal edit with `cat note | sed s/old/new/g`. Add `> note` to save it.
+![Two windows side by side](docs/images/snapped.png)
 
-**[Pipeline filters](BOOT.md#match-extract-and-count-pipeline-rows).** Use `ls | grep log | wc -l` to count matching names or `cat first second | cut -f 1 | sort -u` to list distinct first fields.
+![Switching windows with live previews](docs/images/switcher.png)
 
-**[Save pipeline output](BOOT.md#save-pipeline-output).** Try `ls | sort | paste -s -d , > names`. Use `>>` to append without adding a separator.
+### Files
 
-**[Extract text](BOOT.md#extract-characters-and-fields).** Use `cut note -c 1-5` for the first five Unicode code points or `cut note -f 2 -d ,` for the second comma-separated field.
+![Files with folders and a text preview](docs/images/files.png)
 
-**Restore missing files together.** Run `recover` to list missing names from the previous snapshot. Check the list, then run `recover confirm` to restore them in a single save. Existing files keep their current contents. A rename can leave both names after recovery.
+Files browses your home folder, the trash and the system's settings files. Select an item to see its size, date and the beginning of its text on the right.
 
-**Recover a removed note.** Run `deleted` immediately after `rm NAME`. Enter opens a draft under the missing name. Enter again saves it. Esc cancels. Only the previous filesystem snapshot is available, so recover before making another change.
+| To do this | Use |
+| --- | --- |
+| Open a folder or file | Double-click or Enter |
+| Go back, forward, up | Alt+Left, Alt+Right, Backspace |
+| New folder, new note | Ctrl+Shift+N, Ctrl+N |
+| Select several items | Ctrl or Shift while clicking, Ctrl+A |
+| Move | Drag onto a folder, or Ctrl+X and Ctrl+V |
+| Copy | Drag with Ctrl held, or Ctrl+C and Ctrl+V |
+| Duplicate | Ctrl+D |
+| Rename | F2 |
+| Move to the trash, delete for good | Delete, Shift+Delete |
+| Undo the last move, rename or delete | Ctrl+Z |
+| Type a path | Ctrl+L |
+| Show or hide the details | Ctrl+I |
 
-**[Browse settings files](BOOT.md#browse-settings-files).** Press F6 at an empty prompt or type `files`. Use `files Hello` to search names and contents for that exact capitalization. Use Up and Down to preview files, Left and Right to move five entries, and Enter to edit. Press Space to read the entire file and Tab to check the same name in the previous filesystem snapshot. Press Space again to return to the list. Press C to copy the selected version or R to rename a current file. Enter a new filename and press Enter. Esc cancels the prompt or closes the browser. Press D to review a deletion and Y to confirm. Run `deleted` before the next save if you need the file back. Live files disappear on shutdown.
+![The menu of a file](docs/images/files-menu.png)
 
-**Edit a note.** Run `new note`, type your text and press Enter. Reopen it with `edit note`. Use the arrow keys to move, Enter to save and Esc to cancel. Check the result with `cat note` and the prior version with `previous note`. The editor accepts one nonempty line up to 240 UTF-8 bytes. Canceling a new note leaves no file.
+**Search** with Ctrl+F. It looks at names and inside text files, from the current folder down. Press Down to go to the results and Esc to clear the search.
 
-**[Guest text editing](BOOT.md#find-and-replace-text-in-the-shell).** Search filenames and contents with `find TEXT`. Check a literal edit with `preview NAME /old/new/` and save it with `replace NAME /old/new/`.
+![Searching names and contents](docs/images/search.png)
 
-**[Guest file recovery](BOOT.md#recover-a-file-in-the-shell).** Use `previous` to list files from the last snapshot, `previous NAME` to read one and `restore NAME DEST` to copy it to an unused name. Run `changes` to see what changed. On a full volume, `revert NAME` previews an in-place replacement and shows how to confirm. The next file change replaces this volume-wide history.
+**The trash** remembers where each item came from. Select it and click **Restore**. **Empty trash** deletes everything for good.
 
-**[Selective file recovery](BOOT.md#recover-selected-older-files).** Compare saved generations with `python tools/rescue.py DISK.vdi --compare`. Use `--copy-file` to recover older versions alongside the latest files on a new VDI.
+![An item in the trash](docs/images/trash.png)
 
-**[Offline system verification](BOOT.md#offline-system-verification).** Run `python tools/rescue.py DISK.vdi --verify-system` to compare the boot records, EFI partition and built-in programs with the local build after guest file changes.
+If a name is already taken, Files asks whether to keep both, replace, skip or cancel, for one item or for all of them. Folders are never replaced.
 
-**Guest VM plans.** Start with [`vm wizard Lab`](BOOT.md#create-a-vm-plan-with-the-keyboard) to choose a preset. Use C for CPUs, M for RAM and D for dynamic or fixed disk capacity. Use [`vm registry`](BOOT.md#browse-saved-vm-plans) to browse saved plans and press A for current disks or P to compare and open a previous disk in a stopped handle. Run [`vm caps`](BOOT.md#check-virtualization-features) to see which CPU virtualization features are visible to ms5linux. [Open a stopped VM handle](BOOT.md#open-a-stopped-vm-handle) with `vm open NAME`, inspect it with `vm handles` and release it with `vm close ID`. [Manage private pages](BOOT.md#manage-private-guest-pages) with `vm map`, `vm pages` and `vm unmap`. Each stopped handle supports up to 72 KiB of backed memory. Use `vm sector` to [transfer 512-byte sectors](BOOT.md#transfer-a-virtual-sector) to a volatile RAM disk with room for 64 nonzero sectors. Saving supports up to 64 nonzero sectors when the data fits the 32-file guest root. Use `vm media create 8` to [create, inspect, clone and compare detached RAM disks](BOOT.md#edit-detached-ram-disks) without a VM. Grow a copy with `vm media clone DISK MiB` and check it with `vm media compare SOURCE COPY extended`. Use `vm media patch` and `vm media verify` to copy and check a file within a sector. Use `vm media zero` to clear a sector. Open a plan with a private copy of a saved disk using `vm open NAME ARCHIVE [previous]`. Save changes before closing with `vm media save attached ID NEWNAME` or review an existing archive replacement with `vm media update attached ID NAME`. Use `vm media` to [move a RAM disk between stopped handles](BOOT.md#move-a-ram-disk-between-stopped-handles) before closing its source. On persistent boots, [save and restore a detached disk](BOOT.md#save-and-restore-a-ram-disk) across restarts with `vm media save DISK NAME [compact]` and `vm media restore NAME`. Check space with `vm media preview DISK NAME [compact]`. [Compact an existing archive](BOOT.md#compact-a-saved-ram-disk) even when the filesystem is full. [Preview an archive update](BOOT.md#update-a-saved-ram-disk) with `vm media update DISK NAME` and recover the previous version with `vm media restore NAME previous`. [List and remove saved archives](BOOT.md#list-and-remove-saved-ram-disks) with `vm media archives` and `vm media remove NAME`. [Copy a stopped handle](BOOT.md#copy-a-stopped-vm-handle) with `vm copy ID` to experiment on independent pages. [Compare stopped VM memory](BOOT.md#compare-stopped-vm-memory) with `vm diff LEFT_ID RIGHT_ID` to locate changed pages and permissions. [Copy and compare guest files](BOOT.md#load-a-file-into-stopped-vm-memory) with `vm load` and `vm verify`. [Protect loaded pages](BOOT.md#protect-stopped-vm-pages) with `vm protect`. Use the preinstalled `vm` shell command to preview, save and update machine plans on a persistent guest disk. Run `vm plan Demo 1 1024 dynamic 8192` to see how a proposed change affects total CPU, RAM and disk requirements before saving. Use [`vm budget 4 8192 65536`](BOOT.md#check-a-vm-resource-budget) to check saved plans against a chosen vCPU, RAM and disk budget. Use `vm fit 4 8192 65536` when 8192 MiB is available before host and video reserves. Append one or more plan names to check a group. Repeat [`--select NAME`](BOOT.md#compare-selected-plans-on-the-host) on the host to check the same group against available resources. Use `vm create Demo 1 1024 live 0` for a diskless plan and supply `--iso` on host import. Run [`vm audit`](BOOT.md#audit-saved-vm-plans) to find malformed plans and case-insensitive name conflicts before import. Use `vm space` to total virtual capacity and estimated initial and maximum VDI file sizes. Run `vm plan` with an existing name to compare settings before `vm update`. After shutdown, run `python tools/machine.py guest-plans build/working.vdi` to check saved plans against host limits and available storage. Then [review and import the plan](BOOT.md#guest-vm-plans) on the development host to create a stopped profile. Choose a host name with `--host-name` and optionally reuse a matching detached VDI with `--disk-id` for fixed or dynamic plans. Use [`--iso` and `--boot-first`](BOOT.md#select-a-boot-iso-during-import) to review a host-selected read-only ISO and boot order during import. [Test virtual COM1 output](BOOT.md#test-virtual-serial-output) with a bounded software interpreter on a stopped handle. [Initialize virtual COM1](BOOT.md#initialize-virtual-com1) with the kernel's polling sequence. [Check virtual COM1 loopback](BOOT.md#test-virtual-com1-loopback) with a binary probe. [Run a diagnostic from a saved sector](BOOT.md#run-a-serial-diagnostic-from-a-saved-disk) using `vm serial ID disk LBA OFFSET COUNT`. [Pause after a chosen instruction count](BOOT.md#pause-and-resume-the-serial-diagnostic), then use `vm resume` or `vm stop`. Use [`vm input ID TEXT`](BOOT.md#send-input-to-virtual-com1) to queue printable text for a paused diagnostic. [Poll virtual COM1](BOOT.md#poll-virtual-com1) to check for input without consuming it. Use [`vm exits`](BOOT.md#inspect-serial-diagnostic-exits) to review recent halts, faults and cancelled runs. Running a full VM still requires an external hypervisor.
+**System** on the left shows up to 32 small settings files. **Earlier versions** there brings back what the last change replaced.
 
-**[Check registered VMs together](BOOT.md#check-registered-machines-together).** Run `python tools/machine.py check-group Work Lab` to verify media, preview boot choices and compare combined CPU, RAM and disk growth with available host resources.
+### Notepad
 
-**Machine profiles.** [Rename a stopped VM](BOOT.md#rename-a-stopped-machine) with `python tools/machine.py configure Lab --rename Work` while keeping its ID and attachments. [Clone a stopped machine](BOOT.md#clone-a-stopped-machine) with `python tools/machine.py clone-profile Lab Copy --review`. Omit `--review` to save the independent copy. [Create and review stopped machines](BOOT.md#offline-machine-profiles) with persistent CPU, RAM, disk, read-only ISO and boot settings. The host-side CLI keeps [firmware test variables](BOOT.md#profile-firmware-variables) separate for each machine. It checks resources and media and supports [one-time disk or ISO boot selection](BOOT.md#one-time-boot-selection) during creation, import and later configuration. Its [installation and recovery presets](BOOT.md#installation-and-recovery-presets) prepare a new installer target or an independent recovery clone. The [disk inventory](BOOT.md#managed-disk-inventory-and-removal) keeps manager-created disks available after unregistering and supports separate confirmed removal on Windows. [Inspect host allocation and estimate dynamic clone size](BOOT.md#managed-disk-space) with `disk-space DISK_UUID --scan`. [Recover an interrupted editor write](BOOT.md#recover-an-interrupted-managed-disk-write) by disk UUID after reviewing its pending sector. [Interrupted profile changes](BOOT.md#interrupted-profile-changes) reconcile on the next manager command. For interruptions before the first creation record, [review and copy an unregistered stage](BOOT.md#copy-an-unregistered-staged-disk) into a detached VDI. A verified staged disk can be reattached by UUID. Deletion is never replayed. Native execution remains open.
+![Find and replace in Notepad](docs/images/notepad.png)
 
-- [OS requirements](requirements.md) list proposed hardware profiles and acceptance criteria.
-- [System design](design.md) explains boot, storage, application execution and the preinstalled Virtual Machine Manager.
-- [Implementation tasks](tasks.md) break the work into milestones M0 through M6.
-- [Limitations and remediation plan](REMEDIATIONS.md) tracks open decisions, practical fallbacks and evidence needed for each milestone.
-- [Implementation specification](SPEC.md) covers the kernel, applications, package management, installer and release plan.
-- [MS5P framing prototype](MS5P.md#framing-prototype) includes a Rust library and Python reference. Run `python tools/ms5p_outage.py` for a [three-node outage drill](MS5P.md#three-node-outage-drill) with abrupt relay and recipient exits, delivery times, retry costs and expiry. Run `python tools/test_ms5p.py` on the host. Inspect a saved [delivery status snapshot](MS5P.md#delivery-status-snapshot) with `python tools/ms5p_store.py PATH_TO_DATABASE`. Use `Store.enqueue` to [queue a complete synthetic message](MS5P.md#queue-a-complete-local-message) atomically. Use `Store.set_quotas` to change [shared custody limits](MS5P.md#shared-custody-quotas) across connections. Pass `contact=` to preview or dispatch to skip expired or retired IDs and messages blocked by the peer's storage or admission limits before spending route credit. A `peer_rate_limited` result includes an estimated wait in `retry_after_ns`. Set the simulated [relay payload limit](MS5P.md#relay-payload-limit) before accepting custody. Test [offline custody](MS5P.md#offline-custody-simulation), [replay after deletion](MS5P.md#replay-after-deletion), [per-origin rate limits](MS5P.md#per-origin-admission-rates), [outgoing bandwidth](MS5P.md#outgoing-bandwidth), fragment recovery, retry scheduling and the shared offline switch with `python tools/test_ms5p_store.py -v`. Run `python tools/test_ms5p_routes.py -v` for [read-only route previews](MS5P.md#preview-a-simulated-route), [missing fragment previews](MS5P.md#preview-a-resumed-transfer), [simulated route selection](MS5P.md#simulated-route-selection), [resuming partial transfers](MS5P.md#resume-a-simulated-contact) and [cumulative route budgets](MS5P.md#cumulative-route-budget). Guest networking remains open.
-- [Verification and VirtualBox plan](TESTING.md) defines the evidence required to ship and how to test future images.
+Notepad edits text files of up to 4 MB.
 
-The full M1 target is an x86-64 UEFI guest that boots from a VDI, opens a shell and preserves a file across a cold restart. The desktop and application compatibility milestones follow separately.
+| To do this | Use |
+| --- | --- |
+| Save, save as | Ctrl+S, Ctrl+Shift+S |
+| New note, open | Ctrl+N, Ctrl+O |
+| Find, find and replace | Ctrl+F, Ctrl+H |
+| Next match, previous match | Enter, Shift+Enter in the search field |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Leave the text with the keyboard | Esc, then Tab |
+
+- Unsaved text goes to a draft every few seconds. After a crash or power cut Notepad offers it again.
+- If another program changed the file, Notepad asks before it replaces those changes.
+- Windows line endings and byte order marks stay as they were.
+- **Fixed** and **Text** switch between letters of equal and of natural width.
+
+### Terminal
+
+![The shell in a window](docs/images/terminal.png)
+
+Terminal shows the same shell session as the full-screen text console. The [shell manual](#shell-manual) explains the commands. `open NAME` shows a file or folder in its window. Ctrl+V pastes the first line of the clipboard. Lines that leave the top are gone, so make the window larger for long output.
+
+### Virtual Machines
+
+![A machine plan](docs/images/machines.png)
+
+Create, edit and delete plans for virtual machines: name, processors, memory, and a dynamic, fixed or installer disk or a live ISO. The window checks limits and shows how much space a disk needs at first and at most.
+
+**Start** is not available yet, because ms5linux cannot run guests by itself. The [host tools](BOOT.md#guest-vm-plans) turn a plan into a stopped machine.
+
+### Calculator
+
+![An exact decimal result](docs/images/calculator.png)
+
+**Standard** computes in decimal with 32 digits, so `0.1 + 0.2` is exactly `0.3`. **Programmer** works with 64-bit numbers in hexadecimal, decimal, octal and binary. Type on the keyboard or click.
+
+### Settings and accessibility
+
+![Appearance settings](docs/images/settings.png)
+
+- **Appearance** has the wallpapers, an interface size from 100 to 200 percent, high contrast, desktop icons and seconds in the clock.
+- **Pointer** has speed and swapped buttons. **Keyboard** has US, UK, Dvorak, Greek and Korean layouts.
+- **Storage** shows the space under `/home`. **Check every file** compares all contents with their checksums.
+- On an installed disk, **Start with the desktop** opens the desktop at every boot.
+- Changes apply at once. **Save settings** keeps them in `desktop.cfg`.
+
+High contrast at 150 percent:
+
+![High contrast at a larger size](docs/images/contrast.png)
+
+![Storage after a check of every file](docs/images/storage.png)
+
+Tab, Shift+Tab, Enter, Space and Esc reach and use every control. Focus always has a visible ring.
+
+### System Monitor
+
+![Processor, memory, tasks and devices](docs/images/monitor.png)
+
+System Monitor draws processor and memory use, and lists tasks, uptime, device interrupts and lost input events.
+
+### When something crashes
+
+A crash of the desktop does not take the system down. The text console returns, your files stay, and `desktop` or F7 starts the desktop again. Notepad then offers the draft.
+
+![Notepad offers unsaved text after a crash](docs/images/recover.png)
+
+Try it: type something into a new note, wait ten seconds and run `probe-desktop` in Terminal. That command crashes the desktop on purpose.
+
+## Shell manual
+
+### First steps
+
+The prompt shows the current folder. A tilde stands for `/home`, where your files live.
+
+- Press **Tab** to complete a command or name.
+- **Up** and **Down** bring back earlier commands. Left, Right, Home, End and Delete edit the line. Ctrl+U clears it.
+- Put names with spaces in quotes, or write a backslash before each space.
+- `*` and `?` match any names, except hidden ones that start with a dot.
+- `help` lists every command.
+
+### Folders and files
+
+~~~text
+~ ms5> mkdir -p Work/2027
+~ ms5> cd Work/2027
+~/Work/2027 ms5> write "first note.txt" Rent 900
+~/Work/2027 ms5> append "first note.txt" Food 300
+~/Work/2027 ms5> append "first note.txt" Books 45
+~/Work/2027 ms5> cat "first note.txt" | sort > sorted.txt
+~/Work/2027 ms5> ls -l
+2026-12-23 01:54            27  first note.txt
+2026-12-23 01:54            27  sorted.txt
+~/Work/2027 ms5> cd
+~ ms5> tree Work
+/home/Work
+  2027/
+    first note.txt
+    sorted.txt
+~~~
+
+| Command | What it does |
+| --- | --- |
+| `pwd`, `cd FOLDER`, `cd` | Show the current folder, enter one, go home |
+| `ls`, `ls -l`, `ls -a` | List names, with sizes and dates, with hidden files |
+| `tree`, `tree FOLDER` | Show folders inside folders |
+| `mkdir -p A/B`, `rmdir A` | Create folders, remove an empty one |
+| `touch FILE` | Create an empty file |
+| `cp FROM TO`, `mv FROM TO` | Copy, move or rename. `-f` replaces an existing file |
+| `rm FILE`, `rm -r FOLDER` | Delete for good |
+| `write FILE TEXT`, `append FILE TEXT` | Save one line, add a line |
+| `open NAME` | Show a file or folder on the desktop |
+
+### Text and pipelines
+
+Connect commands with `|` and save their output with `>` or `>>`.
+
+~~~text
+~/Work/2027 ms5> cat "first note.txt" | awk '{sum += $2} END {print sum}'
+1245
+~/Work/2027 ms5> wc sorted.txt
+3 lines, 6 words, 27 bytes
+~~~
+
+| Command | What it does |
+| --- | --- |
+| `cat FILE ...`, `head -n 5 FILE`, `tail -n 5 FILE` | Print files, their first or last lines |
+| `wc FILE` or `wc -l`, `-w`, `-c`, `-m` | Count lines, words, bytes and characters |
+| `grep TEXT FILE`, `grep -v TEXT`, `grep -x TEXT` | Matching lines, other lines, whole-line matches |
+| `sort`, `sort -n`, `-r`, `-u` | Sort by text or number, reversed, without repeats |
+| `uniq`, `uniq -c`, `-d`, `-u` | Join equal neighbors, count them, only repeated, only single |
+| `cut -c 1-5`, `cut -f 2 -d ,` | Take characters or fields |
+| `sed s/old/new/g` | Replace text |
+| `paste -s -d ,` | Join all lines into one |
+| `awk '{print $1,$NF}'`, `awk -F, '{print $2}'` | Print fields |
+| `awk '{sum += $1} END {print sum}'` | Add up a column |
+| `ls \| xargs cat`, `xargs sort`, `xargs du` | Run a command on the listed names |
+
+A pipeline handles up to 4 MB of text and any number of lines.
+
+### Trash, find and checks
+
+~~~text
+~ ms5> find rent
+Documents/Shell commands.txt
+Work/2027/first note.txt
+Work/2027/sorted.txt
+~ ms5> trash Work/2027/sorted.txt
+~ ms5> trash
+9  /home/Work/2027/sorted.txt
+~ ms5> trash restore 9
+~ ms5> check
+every checksum matches
+~~~
+
+- `find TEXT` searches names and contents from the current folder down. `find FOLDER TEXT` starts elsewhere.
+- `trash NAME` moves an item to the trash, `trash` lists it, `trash restore NUMBER` brings one back and `trash empty` deletes them for good. `rm` skips the trash.
+- `stat NAME`, `du` and `df` show details, folder sizes and free space.
+- `check` reads every file and names the first damaged one.
+
+### Programs
+
+~~~text
+~ ms5> apps
+calc
+wc
+grep
+vmem
+ms5p
+~ ms5> calc 6 * 7
+42
+~~~
+
+`pair PROGRAM ... | PROGRAM ...` runs two programs side by side in separate address spaces. `mem`, `irqs` and `ticks` show free memory, interrupts and the timer. [Add your own program](BOOT.md#adding-a-native-program) to a new disk without rebuilding the kernel.
+
+### Settings files
+
+The top folder `/` keeps up to 32 files of 240 bytes each, such as `desktop.cfg` and machine plans. Type `cd /` to work with them. They have their own small tools:
+
+- `new NAME`, `edit NAME` edit one line. F6 or `files` opens a browser with search.
+- `previous NAME`, `changes`, `restore`, `revert` and `rollback` compare with and return to the state before the last change.
+- `vm wizard NAME` and `vm registry` create and browse machine plans.
+
+The [reference](#reference) links to a detailed page for each.
+
+### Text console
+
+![The full-screen text console](docs/images/console.png)
+
+Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back.
+
+- `menu` or F5 opens a menu with numbered shortcuts.
+- `display large` doubles the letters, `display contrast` turns on white on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk.
+- `layout uk`, `dvorak`, `greek` or `korean` changes the keyboard. F1 always returns to US.
+- F2, a hexadecimal number and Enter type any character, for example `20AC` for the euro sign.
+- `shutdown` writes everything to the disk and turns the machine off.
+
+## Keyboard reference
+
+| Keys | Action |
+| --- | --- |
+| Super or Ctrl+Esc | Launch menu |
+| Alt+Tab, Shift+Alt+Tab | Next, previous window |
+| Alt+F4 | Close the window |
+| Super+Left, Right, Up, Down | Snap, maximize, restore |
+| Super+D | Show the desktop |
+| Super+E, N, T, I | Files, Notepad, Terminal, Settings |
+| Tab, Shift+Tab | Next, previous control |
+| Enter, Space | Use a control |
+| Esc | Close a menu or dialog without a change |
+| Menu key or right click | Menu of the selected item |
+| F1, F3, F4 | US, Greek, Korean keyboard |
+| Alt+F2 | Type a Unicode number |
+| F5, F6, F7 in the text console | Shortcuts, settings files, desktop |
+
+## Disks, backups and recovery
+
+**Power loss.** You can turn the machine off at any moment. A change is on the disk completely or not at all. That holds for moving a folder, replacing a file and emptying a large trash. If the newest state turns out to be damaged, the system goes back by one change and says so.
+
+**Copy files out.** Shut the machine down first. These commands run on the host and never write to the disk.
+
+~~~powershell
+python tools/home.py DISK.vdi list
+python tools/home.py DISK.vdi check
+python tools/home.py DISK.vdi get "Documents/first note.txt" note.txt
+~~~
+
+**Install on an empty virtual disk.** The [installer ISO](BOOT.md#experimental-installer-iso) writes the system to a new 64 GiB disk that you prepare on the host. It shows the target and asks for its number before it writes anything.
+
+**Rescue.** The [recovery ISO](BOOT.md#recovery-iso) reads the settings of an installed disk without changing it. `python tools/rescue.py` [builds a new disk](BOOT.md#offline-file-recovery) from a damaged one and brings `/home` along.
+
+**Verify the system.** `python tools/rescue.py DISK.vdi --verify-system` [compares](BOOT.md#offline-system-verification) boot files and programs with your build.
+
+## How the system works
+
+~~~text
+UEFI firmware
+  └─ boot loader          memory map, framebuffer, then leaves the firmware
+      └─ kernel           own page tables, timer, interrupts, drivers, files
+          ├─ shell        its own memory, checked kernel calls
+          ├─ desktop      its own memory, 17 checked kernel calls
+          └─ programs     up to four at a time, each with its own memory
+~~~
+
+- **Boot.** One EFI program loads the kernel, checks the hardware it needs and takes over the screen.
+- **Isolation.** The shell, the desktop and every program run in user mode with their own memory. Code is never writable and data never runs. A fault ends only the task that caused it.
+- **Desktop.** One task draws everything into its own buffer: shapes, letters, icons, wallpaper and shadows. The kernel copies finished parts to the screen and checks every request.
+- **Files.** `/home` is a tree of 4 KiB blocks. A change writes new blocks and then switches one header, so nothing that is still needed is ever overwritten. Each pointer holds the checksum of its target.
+- **Drivers.** SATA, PS/2 keyboard and mouse, serial port, framebuffer, clock and the power switch of VirtualBox.
+- **No panics.** All guest code links without any library. A possible panic in it becomes a link error, so it cannot ship.
+
+[The design](design.md) explains each part, its limits and the alternatives.
+
+## Speed
+
+Measured in VirtualBox on a Ryzen 5 5600X with 1 GB for the machine:
+
+| Operation | Live ISO | Disk on NVMe | Disk on a slow USB drive |
+| --- | --- | --- | --- |
+| Copy a file | 190 to 380 MB/s | 87 MB/s | 9 MB/s |
+| Check every checksum | 1,600 MB/s | 170 MB/s | 28 MB/s |
+| Save a small file | 2 ms | 3 ms | 5 to 9 ms |
+
+Moving a folder takes the same time whatever it contains. Sorting n lines takes on the order of n log n steps.
+
+## Linux, Windows and macOS programs
+
+This is the long-term goal of [milestone M5](SPEC.md#3-application-compatibility). Today only programs written for ms5linux run. The plan starts with small command-line programs of each format, moves on to real applications and reports each result separately. Running a whole foreign system in a virtual machine does not count as compatibility.
+
+## Build and test
+
+You need Windows with Python 3.13 and Rust 1.100 for `x86_64-pc-windows-gnu`. Nothing else is downloaded. VirtualBox is only needed for the tests that start machines.
+
+~~~powershell
+python tools/build.py              # four images and the first disk, about a minute
+python tools/test_desktop.py       # every window with real key codes and pointer events
+python tools/test_volume.py        # the filesystem against a model, with replayed power cuts
+python tools/run_suites.py         # every VirtualBox suite, 20 to 30 minutes
+python tools/tour.py               # follow PLAYTEST.txt word for word in VirtualBox
+python tools/reproduce.py --local  # rebuild in an empty folder and compare every byte
+~~~
+
+The tests are part of the design:
+
+- **Twin.** VirtualBox and a copy of the desktop on the host get the same keys and clicks. Their screens must match pixel by pixel.
+- **Power cuts.** The filesystem's kernel code runs over a simulated disk that loses, reorders and tears writes at every point. Virtual machines lose power for real at 16 selected moments.
+- **Second reader.** `tools/home.py` implements the disk format again, so the two check each other.
+
+`python tools/tour.py --pictures docs/images` also takes the pictures on this page. [The build guide](BOOT.md#reproduce-on-windows) and [the test plan](TESTING.md) have the details.
+
+## Map of the repository
+
+| Path | Contents |
+| --- | --- |
+| `boot/` | Boot loader, kernel, drivers, filesystem and shell commands |
+| `desktop/` | Desktop, window toolkit, fonts, icons, wallpapers and applications |
+| `user/` | The shell's input line and the small programs |
+| `seed/` | First files of `/home` |
+| `protocol/` | Library for the MS5P message format |
+| `tools/` | Build, packaging, recovery, machine manager and all tests |
+| `docs/images/` | Pictures of this manual |
+| `build/`, `deploy/` | Generated images and playtest folders, not in Git |
+
+## Troubleshooting
+
+- **The machine does not start.** Turn on EFI and I/O APIC, use SATA, VMSVGA and at least 1 GB of memory. The packaged machines are set up this way.
+- **The pointer jumps or sticks.** Turn off **Input > Mouse Integration** and click inside. The right Ctrl key releases the pointer.
+- **The Windows key opens the host's menu.** Use Ctrl+Esc, or turn on **Input > Keyboard > Auto Capture Keyboard**.
+- **Everything is too small.** Open **Settings** and choose a larger interface size.
+- **The screen shows text instead of the desktop.** Type `desktop` or press F7. On an installed disk, turn on **Start with the desktop** in Settings.
+- **A red notice says the files were repaired.** The last change before a crash or power cut may be missing. Everything else was checked and is intact.
+- **"Everything is read-only".** Shut down and make a copy of the disk. Then see [offline recovery](BOOT.md#offline-file-recovery).
+
+## Limits
+
+- One user, no login, permissions, encryption, links, quotas or older versions of files under `/home`.
+- One window per application. All windows share one process, so a crash closes them all.
+- No sound, network, printing, screen reader or animations that can be reduced.
+- Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
+- Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.
+- A very large copy keeps the rest of the system waiting until it is done.
+- The checksums find accidental damage, not deliberate changes.
+- Only the devices of a VirtualBox machine are supported, and only one host has been tested.
+
+## Reference
+
+**Desktop and files:** [graphical desktop](BOOT.md#graphical-desktop) · [folders and files](BOOT.md#folders-and-files) · [disk format](BOOT.md#home-volume-ms5fs003)
+
+**Installing and recovering:** [live ISO](BOOT.md#live-iso) · [playtest package](BOOT.md#package-a-live-playtest) · [installer](BOOT.md#experimental-installer-iso) · [interrupted installation](BOOT.md#inspect-an-interrupted-installation) · [resume on a clone](BOOT.md#resume-on-an-independent-clone) · [recovery ISO](BOOT.md#recovery-iso) · [offline recovery](BOOT.md#offline-file-recovery) · [selected older files](BOOT.md#recover-selected-older-files) · [damaged snapshot](BOOT.md#repair-a-damaged-snapshot) · [system verification](BOOT.md#offline-system-verification)
+
+**Shell:** [completion](BOOT.md#complete-a-name-with-tab) · [line editing](BOOT.md#edit-a-command-line) · [history](BOOT.md#recall-shell-commands) · [console and keyboards](BOOT.md#keyboard-layouts-and-display-checks) · [executable layout](BOOT.md#user-tasks-and-prototype-abi-1)
+
+**Pipelines on settings files:** [storage](BOOT.md#inspect-guest-storage) · [sort and limit](BOOT.md#sort-and-limit-guest-output) · [fields and totals](BOOT.md#select-fields-and-calculate-totals) · [read selected files](BOOT.md#read-files-selected-by-a-pipeline) · [substitute](BOOT.md#substitute-text-in-a-pipeline) · [match and count](BOOT.md#match-extract-and-count-pipeline-rows) · [save output](BOOT.md#save-pipeline-output) · [extract](BOOT.md#extract-characters-and-fields)
+
+**Editing settings files:** [browser](BOOT.md#browse-settings-files) · [editor](BOOT.md#edit-a-note) · [find and replace](BOOT.md#find-and-replace-text-in-the-shell) · [recover a file](BOOT.md#recover-a-file-in-the-shell) · [recover missing files](BOOT.md#recover-a-missing-file) · [roll back](BOOT.md#roll-back-the-guest-file-table)
+
+**Machine plans in the guest:** [wizard](BOOT.md#create-a-vm-plan-with-the-keyboard) · [registry](BOOT.md#browse-saved-vm-plans) · [budget](BOOT.md#check-a-vm-resource-budget) · [audit](BOOT.md#audit-saved-vm-plans) · [virtualization features](BOOT.md#check-virtualization-features) · [stopped handles](BOOT.md#open-a-stopped-vm-handle) · [private pages](BOOT.md#manage-private-guest-pages) · [load files](BOOT.md#load-a-file-into-stopped-vm-memory) · [protect pages](BOOT.md#protect-stopped-vm-pages) · [copy](BOOT.md#copy-a-stopped-vm-handle) · [compare](BOOT.md#compare-stopped-vm-memory)
+
+**RAM disks in the guest:** [edit](BOOT.md#edit-detached-ram-disks) · [view sectors](BOOT.md#view-a-ram-disk-sector) · [compare](BOOT.md#inspect-changes-between-ram-disks) · [transfer](BOOT.md#transfer-a-virtual-sector) · [move](BOOT.md#move-a-ram-disk-between-stopped-handles) · [save and restore](BOOT.md#save-and-restore-a-ram-disk) · [compact](BOOT.md#compact-a-saved-ram-disk) · [update](BOOT.md#update-a-saved-ram-disk) · [list and remove](BOOT.md#list-and-remove-saved-ram-disks) · [exchange with the host](BOOT.md#exchange-guest-archives-with-standalone-vdis)
+
+**Virtual serial port:** [output](BOOT.md#test-virtual-serial-output) · [initialize](BOOT.md#initialize-virtual-com1) · [loopback](BOOT.md#test-virtual-com1-loopback) · [run from a disk](BOOT.md#run-a-serial-diagnostic-from-a-saved-disk) · [pause and resume](BOOT.md#pause-and-resume-the-serial-diagnostic) · [input](BOOT.md#send-input-to-virtual-com1) · [poll](BOOT.md#poll-virtual-com1) · [exits](BOOT.md#inspect-serial-diagnostic-exits)
+
+**Machine manager on the host:** [profiles](BOOT.md#offline-machine-profiles) · [import a plan](BOOT.md#guest-vm-plans) · [choose an ISO](BOOT.md#select-a-boot-iso-during-import) · [presets](BOOT.md#installation-and-recovery-presets) · [rename](BOOT.md#rename-a-stopped-machine) · [clone](BOOT.md#clone-a-stopped-machine) · [firmware variables](BOOT.md#profile-firmware-variables) · [one-time boot](BOOT.md#one-time-boot-selection) · [check machines together](BOOT.md#check-registered-machines-together) · [compare plans](BOOT.md#compare-selected-plans-on-the-host) · [disk inventory](BOOT.md#managed-disk-inventory-and-removal) · [disk space](BOOT.md#managed-disk-space) · [interrupted changes](BOOT.md#interrupted-profile-changes) · [interrupted writes](BOOT.md#recover-an-interrupted-managed-disk-write) · [staged disks](BOOT.md#copy-an-unregistered-staged-disk)
+
+**Disk editor on the host:** [create, inspect and clone](BOOT.md#offline-disk-editor) · [standalone disks](BOOT.md#standalone-managed-disks) · [compact](BOOT.md#preview-and-compact-a-standalone-vdi) · [grow](BOOT.md#grow-a-disk-while-cloning) · [verify a larger copy](BOOT.md#verify-an-expanded-disk) · [compare](BOOT.md#compare-stopped-virtual-disks) · [write sectors safely](BOOT.md#journaled-sector-writes)
+
+**Messages without the Internet (MS5P):** [prototype](MS5P.md#framing-prototype) · [three-node drill](MS5P.md#three-node-outage-drill) · [inspect a frame](BOOT.md#inspect-an-ms5p-frame) · [plan a message](BOOT.md#plan-an-ms5p-message) · [preview a relay](BOOT.md#preview-an-ms5p-relay) · [offline custody](MS5P.md#offline-custody-simulation) · [delivery status](MS5P.md#delivery-status-snapshot) · [queue a message](MS5P.md#queue-a-complete-local-message) · [quotas](MS5P.md#shared-custody-quotas) · [relay limits](MS5P.md#relay-payload-limit) · [replay after deletion](MS5P.md#replay-after-deletion) · [rate limits](MS5P.md#per-origin-admission-rates) · [bandwidth](MS5P.md#outgoing-bandwidth) · [route preview](MS5P.md#preview-a-simulated-route) · [route selection](MS5P.md#simulated-route-selection) · [resumed transfers](MS5P.md#preview-a-resumed-transfer) · [resume](MS5P.md#resume-a-simulated-contact) · [route budget](MS5P.md#cumulative-route-budget)
+
+**Project documents:** [specification](SPEC.md) · [requirements](requirements.md) · [design](design.md) · [tasks](tasks.md) · [open decisions](REMEDIATIONS.md) · [boot prototype and evidence](BOOT.md) · [test plan](TESTING.md) · [pinned clean rebuild](BOOT.md#pinned-clean-rebuild)

@@ -35,7 +35,7 @@ pub struct About {
 pub const APPS: [About; APP_COUNT] = [
     About { app: App::Files, name: "Files", hint: "Browse, search and organize your files", icon: Icon::Files, size: (900, 540), least: (560, 330) },
     About { app: App::Notes, name: "Notepad", hint: "Write notes and edit text files", icon: Icon::Notes, size: (680, 480), least: (480, 280) },
-    About { app: App::Terminal, name: "Terminal", hint: "The full ms5linux command shell", icon: Icon::Terminal, size: (742, 456), least: (380, 200) },
+    About { app: App::Terminal, name: "Terminal", hint: "The full ms5linux command shell", icon: Icon::Terminal, size: (742, 556), least: (380, 200) },
     About { app: App::Machines, name: "Virtual Machines", hint: "Plan machines and check resources", icon: Icon::Machines, size: (780, 480), least: (620, 400) },
     About { app: App::Calculator, name: "Calculator", hint: "Exact decimals and programmer mode", icon: Icon::Calculator, size: (340, 470), least: (320, 430) },
     About { app: App::Settings, name: "Settings", hint: "Wallpaper, text size, pointer, keyboard", icon: Icon::Settings, size: (700, 480), least: (560, 380) },
@@ -76,8 +76,8 @@ pub enum Request {
     Close(App),
     /// Open a file in Notepad.
     Edit(Path),
-    /// Start a note that will be saved in this folder.
-    Compose(Path),
+    /// Start an empty note for this folder, or for the documents.
+    Compose(Option<Path>),
     /// Show a folder in Files, or the folder of a file.
     Show(Path),
     /// Show one plan in Virtual Machines.

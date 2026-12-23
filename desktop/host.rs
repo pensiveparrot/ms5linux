@@ -437,6 +437,8 @@ fn main() {
                 kernel().lines = items;
             }
             "event" => desk.event(rest.parse().unwrap(), &mut layers),
+            // The kernel handles F1, F3 and F4 itself.
+            "layout" => kernel().info.layout = rest.parse().unwrap(),
             "wait" => {
                 let ticks: u64 = rest.parse().unwrap();
                 let mut kernel = kernel();

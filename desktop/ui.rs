@@ -329,7 +329,7 @@ impl<'a, 'b> Ui<'a, 'b> {
             ..Reply::default()
         };
         match self.input {
-            Input::Move if inside => self.hot = id,
+            Input::Move | Input::Idle if inside && !self.frozen => self.hot = id,
             Input::Press { double } if inside && !self.handled => {
                 self.handled = true;
                 self.mem.held = id;
@@ -358,7 +358,7 @@ impl<'a, 'b> Ui<'a, 'b> {
 
     /// Finish an input pass: update hover and move focus with Tab.
     pub fn finish(&mut self) {
-        if self.input == Input::Move && self.mem.hot != self.hot {
+        if matches!(self.input, Input::Move | Input::Idle) && self.mem.hot != self.hot {
             self.mem.hot = self.hot;
             self.touch();
         }

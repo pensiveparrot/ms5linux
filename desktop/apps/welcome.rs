@@ -41,7 +41,7 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
     for (label, icon, request) in [
         ("Read the guide", Icon::Document, Request::Edit(guide)),
         ("Files", Icon::Folder, Request::Open(App::Files)),
-        ("New note", Icon::Pencil, Request::Open(App::Notes)),
+        ("New note", Icon::Pencil, Request::Compose(None)),
         ("Terminal", Icon::Prompt, Request::Open(App::Terminal)),
     ] {
         let kind = if matches!(request, Request::Edit(_)) { Kind::Primary } else { Kind::Plain };

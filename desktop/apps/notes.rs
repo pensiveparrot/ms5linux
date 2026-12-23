@@ -19,8 +19,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     Close,
-    /// Start a new note for this folder.
-    New(Path),
+    /// Start a new note for this folder, or for the documents.
+    New(Option<Path>),
     Load(Path),
 }
 
@@ -155,16 +155,22 @@ impl Notes {
     // --- Files -----------------------------------------------------------
 
     /// Start a new note. The folder is where it will be saved.
-    pub fn compose(&mut self, folder: Path) {
+    pub fn compose(&mut self, folder: Option<Path>) {
+        if self.dialog == Dialog::Recover {
+            return; // new text would replace the draft, so this comes first
+        }
         if self.doc.dirty() {
             self.dialog = Dialog::Unsaved(Next::New(folder));
         } else {
             self.reset();
-            self.folder = Some(folder);
+            self.folder = folder;
         }
     }
 
     pub fn load(&mut self, path: Path, shared: &mut Shared) {
+        if self.dialog == Dialog::Recover {
+            return;
+        }
         if self.doc.dirty() {
             self.dialog = Dialog::Unsaved(Next::Load(path));
             return;
@@ -495,7 +501,7 @@ impl Notes {
                     }
                     Some(_) => {
                         self.dialog = Dialog::None;
-                        shared.toast(Tone::Good, &["The draft stays until you save another note."]);
+                        shared.toast(Tone::Good, &["The draft stays until you write something new."]);
                     }
                     None => {}
                 }
@@ -535,8 +541,7 @@ impl Notes {
         } else if press.ctrl(b's') {
             self.save(shared, None);
         } else if press.ctrl(b'n') {
-            let folder = self.folder.unwrap_or_else(|| shared.documents());
-            self.compose(folder);
+            self.compose(self.folder);
         } else if press.ctrl(b'o') {
             self.choose(shared);
         } else if press.ctrl(b'z') && !shift {
@@ -733,10 +738,7 @@ impl Notes {
             let kind = if action == 2 { Kind::Primary } else { Kind::Plain };
             if ui.button(bar.cut_left(look.u(wide)), Some(icon), label, kind, enabled) {
                 match action {
-                    0 => {
-                        let folder = self.folder.unwrap_or_else(|| shared.documents());
-                        self.compose(folder);
-                    }
+                    0 => self.compose(self.folder),
                     1 => self.choose(shared),
                     2 => self.save(shared, None),
                     3 => self.save_as(shared, None),

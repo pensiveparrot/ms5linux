@@ -20,7 +20,13 @@ VBOX = Path("C:/Program Files/Oracle/VirtualBox/VBoxManage.exe")
 
 
 def vbox(*args, check=True):
-    return subprocess.run([VBOX, *args], check=check, capture_output=True, text=True)
+    for attempt in range(3):
+        try:
+            return subprocess.run([VBOX, *args], check=check, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            # A query can hang inside VirtualBox while other machines change.
+            if args[0] != "showvminfo" or attempt == 2:
+                raise
 
 
 def shared(action, *args, **options):
@@ -171,10 +177,9 @@ def history_checks(conn, receive, vm):
 
 
 def exercise(conn, log, phase, token, vm):
-    deadline = time.monotonic() + 60
-
     def receive(end, expected):
         data = bytearray()
+        deadline = time.monotonic() + 45  # for this reply, however many came before
         while not data.endswith(end):
             conn.settimeout(max(0.1, deadline - time.monotonic()))
             chunk = conn.recv(4096)

@@ -729,12 +729,11 @@ impl Files {
                         }
                         self.once(job, rule, shared);
                     }
-                    Some(None) => self.finish(job, shared),
+                    Some(None) => {
+                        self.dialog = Dialog::None;
+                        self.finish(job, shared);
+                    }
                     None => {}
-                }
-                if ui.input != Input::Paint && matches!(self.dialog, Dialog::Clash(..)) && escaped(ui) {
-                    self.finish(job, shared);
-                    self.dialog = Dialog::None;
                 }
             }
         }
@@ -777,7 +776,7 @@ impl Files {
             // Settings files cannot be empty, so the first save creates them.
             Dialog::Note(_) => {
                 self.dialog = Dialog::None;
-                return shared.ask(Request::Compose(self.place));
+                return shared.ask(Request::Compose(Some(self.place)));
             }
             _ => match from {
                 Some(from) if from == path => abi::OK,
