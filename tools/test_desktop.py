@@ -1232,6 +1232,14 @@ class Windows(unittest.TestCase):
             d.key("enter")
             self.assertEqual(d.log[-2:], ["log shut down", "exit 0"])
 
+    def test_menu_finds_windows_by_name_and_description(self):
+        with Desk() as d:
+            for typed, name in (("task", "Task Manager"), ("monitor", "Task Manager"), ("MEMORY", "Task Manager"),
+                                ("calc", "Calculator"), ("wallpaper", "Settings"), ("shell", "Terminal")):
+                d.key("super")
+                d.type(typed + "\n")
+                self.assertEqual(d.log[-1], f"log open {name}", typed)
+
     def test_context_menu_and_console(self):
         with Desk() as d:
             for entry, log in (("New note", "Notepad"), ("Browse files", "Files"), ("Open terminal", "Terminal"),

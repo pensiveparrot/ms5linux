@@ -2,7 +2,12 @@
 
 Suites of one stage run side by side, or one after another while other programs
 need the memory. One that already passed on the current build is skipped, so an
-interrupted run can simply be started again."""
+interrupted run can simply be started again.
+
+--reserve says how much memory stays free for other programs. With less than
+the default the machines may push other programs into the page file, which is
+slow but works. A suite that waits longer than --wait seconds for its memory
+counts as failed."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
@@ -14,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT/"build/suites"
 RESERVE = 4096
+WAIT = 900
 # The numbers are what the machines of a suite reserve at one time, in MiB.
 STAGES = (
     ((2048, "folder_smoke"), (2048, "desktop_smoke")),
@@ -48,7 +54,7 @@ def run(entry):
     passed.unlink(missing_ok=True)
     start = time.monotonic()
     while spare() < need + RESERVE:
-        if time.monotonic() - start > 900:
+        if time.monotonic() - start > WAIT:
             print(f"{name}: FAILED, other programs left only {spare()} MiB of memory", flush=True)
             return False
         time.sleep(5)
@@ -65,7 +71,11 @@ def run(entry):
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--reserve", type=int, default=RESERVE, metavar="MiB", help="memory left to other programs (default: %(default)s)")
+    parser.add_argument("--wait", type=int, default=WAIT, metavar="SECONDS", help="patience for memory, per suite (default: %(default)s)")
+    options = parser.parse_args()
+    RESERVE, WAIT = options.reserve, options.wait
     LOGS.mkdir(parents=True, exist_ok=True)
     results = []
     for stage in STAGES:

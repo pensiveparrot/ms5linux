@@ -104,7 +104,7 @@ def evidence_files():
         yield OUT/f"{name}.png"
     for mode in MODES:
         for name in ("layout", "composed", "decomposed", "scroll", "clear", "cleared-again",
-                     "contrast", "repaint", "restored"):
+                     "contrast", "repaint", "restored", "tinted", "tinted-again"):
             yield OUT/f"{mode}-{name}.png"
 
 

@@ -44,8 +44,35 @@ const IVORY: u32 = 0xefe8e1;
 const MUTED: u32 = 0xa39ca5;
 /// High contrast keeps the colorway: white and a bright crimson on black.
 const BRIGHT: u32 = 0xff5c75;
+/// Failures and notices of the kernel, as the terminal of the desktop tints them.
+const FAULT: u32 = 0xff7b88;
+const NOTE: u32 = 0xa3978b;
 const WIDTH: usize = 12;
 const HEIGHT: usize = 20;
+
+/// How a row is tinted. The rules are those of the terminal on the desktop,
+/// so a prompt or a failure looks the same in both places.
+#[derive(Clone, Copy, PartialEq)]
+struct Tone {
+    /// Cells of the current folder in front of a prompt.
+    folder: usize,
+    /// Cells from the left that carry the tint.
+    cells: usize,
+    tint: u32,
+}
+const PLAIN: Tone = Tone { folder: 0, cells: 0, tint: FG };
+
+impl Tone {
+    fn color(self, x: usize) -> u32 {
+        if x < self.folder {
+            GOLD
+        } else if x < self.cells {
+            self.tint
+        } else {
+            FG
+        }
+    }
+}
 
 struct Screen {
     base: *mut u32,
@@ -141,14 +168,72 @@ impl Screen {
 
     fn repaint(&self) {
         self.frame();
-        let cells = unsafe { &*addr_of_mut!(CELLS) };
-        for (y, row) in cells.chunks_exact(160).take(self.rows).enumerate() {
-            for (x, cell) in row.iter().take(self.cols).enumerate() {
-                if cell.glyph != BLANK.glyph {
-                    self.paint(x, y, cell.glyph);
-                }
-            }
+        for y in 0..self.rows {
+            self.row(y, self.tone(y));
         }
+    }
+
+    /// The visible cells of one row.
+    fn cells(&self, y: usize) -> &'static [Cell] {
+        let cells = unsafe { &*addr_of_mut!(CELLS) };
+        let from = y.wrapping_mul(160);
+        cells.get(from..from.wrapping_add(self.cols.min(160))).unwrap_or_default()
+    }
+
+    /// Prompts, notices and failures are known by how their row begins. The
+    /// current folder may stand in front of a prompt.
+    fn tone(&self, y: usize) -> Tone {
+        let row = self.cells(y);
+        let same = |cells: &[Cell], text: &[u8]| {
+            cells.len() >= text.len() && cells.iter().zip(text).all(|(cell, &byte)| cell.glyph == byte as u16)
+        };
+        if same(row, b"~") || same(row, b"/") {
+            let mut at = 0usize;
+            while at < row.len() {
+                if same(row.get(at..).unwrap_or_default(), b" ms5> ") {
+                    return Tone { folder: at.wrapping_add(1), cells: at.wrapping_add(6), tint: MARK };
+                }
+                at = at.wrapping_add(1);
+            }
+            return PLAIN;
+        }
+        if same(row, b"ms5> ") || same(row, b"edit> ") {
+            Tone { folder: 0, cells: 5, tint: MARK }
+        } else if same(row, b"error:") || same(row, b"FAIL") || same(row, b"usage:") {
+            Tone { folder: 0, cells: usize::MAX, tint: FAULT }
+        } else if same(row, b"MS5 ") {
+            Tone { folder: 0, cells: usize::MAX, tint: NOTE }
+        } else {
+            PLAIN
+        }
+    }
+
+    /// Paint what stands in a row again, after its tint changed.
+    fn row(&self, y: usize, tone: Tone) {
+        let mut x = 0usize;
+        for cell in self.cells(y) {
+            if cell.glyph != BLANK.glyph {
+                self.paint(x, y, cell.glyph, tone);
+            }
+            x = x.wrapping_add(1);
+        }
+    }
+
+    /// Keep a cell and show it. One character can complete the beginning that
+    /// tints its row, or break it.
+    fn put(&self, x: usize, y: usize, cell: Cell) {
+        let place = unsafe { addr_of_mut!(CELLS).cast::<Cell>().add(y.wrapping_mul(160).wrapping_add(x)) };
+        if self.hidden {
+            // The desktop draws the grid itself.
+            return unsafe { *place = cell };
+        }
+        let before = self.tone(y);
+        unsafe { *place = cell };
+        let tone = self.tone(y);
+        if tone != before {
+            self.row(y, tone);
+        }
+        self.paint(x, y, cell.glyph, tone);
     }
 
     fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -269,13 +354,16 @@ impl Screen {
         );
     }
 
-    fn paint(&self, x: usize, y: usize, ch: u16) {
+    fn paint(&self, x: usize, y: usize, ch: u16, tone: Tone) {
+        if self.hidden {
+            return;
+        }
         let width = WIDTH.saturating_mul(self.scale);
         let height = HEIGHT.saturating_mul(self.scale);
         let left = x.saturating_mul(width).saturating_add(24);
         let top = y.saturating_mul(height).saturating_add(72);
         self.rect(left, top, width, height, BG);
-        self.glyph(left, top, ch, FG, self.scale);
+        self.glyph(left, top, ch, tone.color(x), self.scale);
     }
 
     fn newline(&mut self) {
@@ -288,17 +376,21 @@ impl Screen {
         unsafe {
             let cells = addr_of_mut!(CELLS).cast::<Cell>();
             for y in 0..self.rows {
+                // A row keeps its tint on the way up. The row below is still whole.
+                let below = y.saturating_add(1) < self.rows;
+                let (old, new) = if self.hidden {
+                    (PLAIN, PLAIN)
+                } else {
+                    (self.tone(y), if below { self.tone(y.saturating_add(1)) } else { PLAIN })
+                };
                 for x in 0..self.cols {
                     let cell = cells.add(y.wrapping_mul(160).wrapping_add(x));
-                    let next = if y.saturating_add(1) < self.rows {
-                        *cell.add(160)
-                    } else {
-                        BLANK
-                    };
-                    let redraw = (*cell).glyph != next.glyph;
+                    let next = if below { *cell.add(160) } else { BLANK };
+                    let redraw = (*cell).glyph != next.glyph
+                        || next.glyph != BLANK.glyph && old.color(x) != new.color(x);
                     *cell = next;
                     if redraw {
-                        self.paint(x, y, next.glyph);
+                        self.paint(x, y, next.glyph, new);
                     }
                 }
             }
@@ -324,9 +416,7 @@ impl Screen {
                     let cell = cells.add(self.y.wrapping_mul(160).wrapping_add(x));
                     groups = (*cell).groups;
                     if !groups.starts(scalar) {
-                        (*cell).groups = groups;
-                        (*cell).glyph = font::combine((*cell).glyph, scalar);
-                        self.paint(x, self.y, (*cell).glyph);
+                        self.put(x, self.y, Cell { glyph: font::combine((*cell).glyph, scalar), groups });
                         continue;
                     }
                 }
@@ -353,11 +443,7 @@ impl Screen {
                     if self.x == self.cols {
                         self.newline();
                     }
-                    unsafe {
-                        *cells.add(self.y.wrapping_mul(160).wrapping_add(self.x)) =
-                            Cell { glyph: ch, groups };
-                    }
-                    self.paint(self.x, self.y, ch);
+                    self.put(self.x, self.y, Cell { glyph: ch, groups });
                     self.x = self.x.saturating_add(1);
                 }
                 _ => {}

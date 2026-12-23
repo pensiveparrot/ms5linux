@@ -81,8 +81,11 @@ impl Terminal {
         if !ui.painting() {
             return;
         }
+        // White on black, when the shell or the desktop asks for high contrast.
+        // The mark of the prompt keeps its crimson, as in the text console.
         let plain = self.state.contrast != 0 || look.contrast;
         let paper = if plain { rgb(0) } else { rgb(0x0a090c) };
+        let (mark, ink) = if plain { (crate::ui::CONTRAST.accent, crate::ui::CONTRAST.text) } else { (c.accent, c.text) };
         ui.g.fill(area, paper);
         let (w, h) = cell(look, self.state.scale);
         let face = if self.state.scale == 2 { &look.mono_large } else { &look.mono };
@@ -103,27 +106,33 @@ impl Terminal {
                 None
             };
             let folder = prompt.map_or(0, |at| at + 1);
-            let (tint, cells) = if plain {
-                (c.text, 0)
-            } else if folder != 0 {
-                (c.accent, folder + 5)
+            let (tint, cells) = if folder != 0 {
+                (mark, folder + 5)
             } else if starts(b"ms5> ") || starts(b"edit> ") {
-                (c.accent, 5)
+                (mark, 5)
+            } else if plain {
+                (ink, 0)
             } else if starts(b"error:") || starts(b"FAIL") || starts(b"usage:") {
                 (rgb(0xff7b88), row.len())
             } else if starts(b"MS5 ") {
                 (blend(paper, c.gold, 190), row.len())
             } else {
-                (c.text, 0)
+                (ink, 0)
             };
             for (x, &id) in row.iter().enumerate() {
                 if id != b' ' as u16 && id != 0 {
-                    let color = if x < folder && !plain { c.gold } else if x < cells { tint } else { c.text };
+                    let color = if x < folder {
+                        if plain { ink } else { c.gold }
+                    } else if x < cells {
+                        tint
+                    } else {
+                        ink
+                    };
                     face.glyph(ui.g, &look.ink, left + x as i32 * w, line_y, id, color);
                 }
             }
         }
         let caret = rect(left + self.state.x as i32 * w, top + self.state.y as i32 * h + h - look.u(4), w - 1, look.u(3).max(2));
-        ui.g.fill(caret, if ui.front { c.accent } else { c.muted });
+        ui.g.fill(caret, if ui.front { mark } else { c.muted });
     }
 }

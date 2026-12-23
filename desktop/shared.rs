@@ -39,7 +39,7 @@ pub const APPS: [About; APP_COUNT] = [
     About { app: App::Machines, name: "Virtual Machines", hint: "Plan machines and check resources", icon: Icon::Machines, size: (780, 480), least: (620, 400) },
     About { app: App::Calculator, name: "Calculator", hint: "Exact decimals and programmer mode", icon: Icon::Calculator, size: (340, 470), least: (320, 430) },
     About { app: App::Settings, name: "Settings", hint: "Wallpaper, text size, pointer, keyboard", icon: Icon::Settings, size: (760, 560), least: (560, 380) },
-    About { app: App::Monitor, name: "Task Manager", hint: "Programs, processor and memory", icon: Icon::Monitor, size: (620, 460), least: (500, 380) },
+    About { app: App::Monitor, name: "Task Manager", hint: "Monitor programs, processor and memory", icon: Icon::Monitor, size: (620, 460), least: (500, 380) },
     About { app: App::Welcome, name: "Welcome", hint: "Tour and keyboard shortcuts", icon: Icon::Dragon, size: (640, 470), least: (560, 430) },
 ];
 

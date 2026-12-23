@@ -17,8 +17,9 @@ ZIGZAG = sorted(range(64), key=lambda i: (i//8 + i%8, (i//8 if (i//8 + i%8) % 2 
 NIGHT = (11, 10, 13)
 
 
-def load(data):
-    """Width, height and one row of bytes per line of an 8-bit PNG."""
+def load(data, most=None):
+    """Width, height and one row of bytes per line of an 8-bit PNG, or of its
+    first lines only."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG picture")
     at, packed = 8, b""
@@ -35,7 +36,7 @@ def load(data):
         raise ValueError("expected plain 8-bit colors")
     raw, stride = decompress(packed), width*step
     rows, above = [], bytearray(stride)
-    for y in range(height):
+    for y in range(height if most is None else min(height, most)):
         kind, row = raw[y*(stride+1)], bytearray(raw[y*(stride+1)+1:(y+1)*(stride+1)])
         for x in range(stride):
             left, up, corner = (row[x-step] if x >= step else 0), above[x], (above[x-step] if x >= step else 0)

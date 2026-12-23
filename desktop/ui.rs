@@ -56,7 +56,7 @@ const NIGHT: Colors = Colors {
 /// High contrast keeps the colorway and leaves out everything in between: white
 /// text and lines on pure black, and a crimson bright enough to read. Each pair
 /// of text and background differs at least seven to one.
-const CONTRAST: Colors = Colors {
+pub const CONTRAST: Colors = Colors {
     base: rgb(0x000000),
     side: rgb(0x000000),
     raised: rgb(0x000000),

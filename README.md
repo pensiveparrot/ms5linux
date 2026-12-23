@@ -392,10 +392,10 @@ The [reference](#reference) links to a detailed page for each.
 
 ![The full-screen text console](docs/images/console.png)
 
-Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop.
+Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop, and it tints its lines as the Terminal window does: the folder of a prompt in pale gold, its mark in crimson, a failure in light red and a notice of the kernel in a dimmer gold.
 
 - `menu` or F5 opens a menu with numbered shortcuts.
-- `display large` doubles the letters, `display contrast` turns on white and bright crimson on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk.
+- `display large` doubles the letters, `display contrast` turns on white and bright crimson on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk. In high contrast only the mark of the prompt and the cursor are crimson. Everything else is white, in the console and in the Terminal window.
 - `layout uk`, `dvorak`, `greek` or `korean` changes the keyboard. F1 always returns to US.
 - F2, a hexadecimal number and Enter type any character, for example `20AC` for the euro sign.
 - `shutdown` writes everything to the disk and turns the machine off.

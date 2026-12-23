@@ -1,6 +1,7 @@
 """Exercise the actual serial shell on an isolated disposable VM."""
 from pathlib import Path
 from build import HOME, ROOT_SECTORS, SNAPSHOT
+from picture import load
 import re
 from shutil import rmtree
 import socket
@@ -422,6 +423,29 @@ def exercise(conn, log, phase, token, vm):
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         wait_screen(vm, reference, f"{phase}-restored.png")
+
+        def tinted(suffix):
+            """The pixels of the first three rows of text, and their colors."""
+            _, _, step, lines = load((OUT/capture(suffix)).read_bytes(), 132)
+            part = [bytes(line) for line in lines[72:]]
+            return part, {line[at:at+3].hex() for line in part for at in range(0, len(line), step)}
+
+        # Prompts and a failure have the tints of the terminal on the desktop:
+        # the folder in gold, the mark in crimson, the failure in light red.
+        command(b"cd", b"cd")
+        command(b"display invalid", b"usage: display [normal|large|contrast|color|save|load]")
+        direct, colors = tinted("tinted")
+        if colors != {"0b0a0d", "d9c9b8", "bf2e43", "eae6e9", "ff7b88"}:
+            raise RuntimeError(f"tints of the console: {sorted(colors)}")
+        # Painting every cell again, twice, must give what drawing them one by one gave.
+        command(b"display contrast", b"text: normal, contrast\r\n" + normal)
+        command(b"display color", b"text: normal, color\r\n" + normal)
+        if tinted("tinted-again")[0] != direct:
+            raise RuntimeError("repainting changed the tints of the console")
+        conn.sendall(b"cd /\r")
+        receive(b"\r\nms5> ", b"cd /\r\n")
+        conn.sendall(b"clear\r")
+        receive(b"ms5> ", b"\x1b[2J\x1b[H")
         for _ in range(rows//2 + 1):
             command(b"help", b"halt shutdown")
         after_scroll = capture("scroll")
