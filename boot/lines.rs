@@ -1,4 +1,5 @@
-//! Bounded filters over a mounted file table, with optional single-record output.
+//! Filters over rows of text. Settings files hold one row each. Files under
+//! /home bring their own memory and any number of rows.
 use super::{number, print, unpack, valid_name, Cut, Root, Snapshot, Substitution, TEXT_BYTES};
 
 #[path = "awk.rs"]
@@ -35,7 +36,7 @@ fn grep(rows: &mut [&[u8]], args: &[u8]) -> Option<usize> {
 }
 
 // Count one logical LF per row, independent of the console's CRLF encoding.
-fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 4]) -> Option<&'a [u8]> {
+fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 20]) -> Option<&'a [u8]> {
     if !matches!(mode, b"-l" | b"-w" | b"-m" | b"-c") {
         return None;
     }
@@ -62,7 +63,6 @@ fn count<'a>(rows: &[&[u8]], mode: &[u8], digits: &'a mut [u8; 4]) -> Option<&'a
             }
         }
     }
-    // At most 32 * (240 + 1) bytes.
     decimal(n, digits)
 }
 
@@ -123,8 +123,37 @@ fn compare(a: &[u8], b: &[u8], numbers: bool) -> core::cmp::Ordering {
     }
 }
 
+// Merge neighboring runs of doubling width. Equal keys keep their order.
+pub(crate) fn merge<'b>(rows: &mut [&'b [u8]], spare: &mut [&'b [u8]], after: impl Fn(&[u8], &[u8]) -> bool) {
+    let count = rows.len().min(spare.len());
+    let mut width = 1usize;
+    while width < count {
+        let mut start = 0;
+        while start < count {
+            let middle = start.wrapping_add(width).min(count);
+            let end = middle.wrapping_add(width).min(count);
+            let (mut left, mut right) = (start, middle);
+            for slot in spare.get_mut(start..end).unwrap_or_default() {
+                let (a, b) = (rows.get(left).filter(|_| left < middle), rows.get(right).filter(|_| right < end));
+                let from = match (a, b) {
+                    (Some(a), Some(b)) if after(a, b) => &mut right,
+                    (Some(_), _) => &mut left,
+                    _ => &mut right,
+                };
+                *slot = rows.get(*from).copied().unwrap_or_default();
+                *from = from.wrapping_add(1);
+            }
+            start = end;
+        }
+        for (row, sorted) in rows.iter_mut().zip(&*spare).take(count) {
+            *row = sorted;
+        }
+        width = width.wrapping_mul(2);
+    }
+}
+
 // Move only references. Equal keys keep their original relative order.
-fn sort(rows: &mut [&[u8]], args: Option<&[u8]>) -> Option<usize> {
+fn sort<'b>(rows: &mut [&'b [u8]], spare: &mut [&'b [u8]], args: Option<&[u8]>) -> Option<usize> {
     let mut reverse = false;
     let mut unique = false;
     let mut numbers = false;
@@ -142,23 +171,10 @@ fn sort(rows: &mut [&[u8]], args: Option<&[u8]>) -> Option<usize> {
             }
         }
     }
-    for i in 1..rows.len() {
-        let mut end = i.checked_add(1)?;
-        while end > 1 {
-            let [a, b] = rows.get_mut(..end)?.last_chunk_mut::<2>()?;
-            let order = compare(a, b, numbers);
-            let ordered = if reverse {
-                !order.is_lt()
-            } else {
-                !order.is_gt()
-            };
-            if ordered {
-                break;
-            }
-            core::mem::swap(a, b);
-            end = end.checked_sub(1)?;
-        }
-    }
+    merge(rows, spare, |a, b| {
+        let order = compare(a, b, numbers);
+        if reverse { order.is_lt() } else { order.is_gt() }
+    });
     if !unique {
         return Some(rows.len());
     }
@@ -173,42 +189,6 @@ fn sort(rows: &mut [&[u8]], args: Option<&[u8]>) -> Option<usize> {
         }
     }
     Some(count)
-}
-
-fn filter<'a, 'b>(rows: &'a mut [&'b [u8]], stage: &[u8]) -> Option<&'a mut [&'b [u8]]> {
-    let mut words = stage.splitn(2, |&c| c == b' ');
-    let op = words.next()?;
-    let args = words.next();
-    let len = rows.len();
-    match op {
-        b"grep" => {
-            let n = grep(rows, args?)?;
-            rows.get_mut(..n)
-        }
-        b"cut" => {
-            let cut = Cut::parse(args?)?;
-            for row in rows.iter_mut() {
-                *row = cut.select(row)?;
-            }
-            Some(rows)
-        }
-        b"sort" => {
-            let n = sort(rows, args)?;
-            rows.get_mut(..n)
-        }
-        b"head" | b"tail" => {
-            let n = match args {
-                None => 10,
-                Some(arg) => number(arg.strip_prefix(b"-n ")?)?,
-            };
-            if op == b"head" {
-                rows.get_mut(..n.min(len))
-            } else {
-                rows.get_mut(len.saturating_sub(n)..)
-            }
-        }
-        _ => None,
-    }
 }
 
 // Materialize before committing. The input may borrow the destination itself
@@ -261,6 +241,7 @@ fn uniq<'a>(
     rows: &mut [&'a [u8]],
     stage: &[u8],
     free: &mut &'a mut [u8],
+    buffer: &mut [u8],
 ) -> Result<usize, &'static [u8]> {
     if !matches!(stage, b"uniq" | b"uniq -d" | b"uniq -u" | b"uniq -c") {
         return Err(USAGE);
@@ -275,14 +256,14 @@ fn uniq<'a>(
             continue;
         }
         let value = if stage == b"uniq -c" {
-            let mut digits = [0; 2];
+            let mut digits = [0; 20];
             let count = decimal(n, &mut digits).ok_or(USAGE)?;
-            let mut buffer = [0; TEXT_BYTES];
+            let room = buffer.len();
             let mut bytes = buffer.iter_mut();
             for &byte in count.iter().chain(b" ").chain(row) {
                 *bytes.next().ok_or(&b"error: too long\r\n"[..])? = byte;
             }
-            let len = TEXT_BYTES.saturating_sub(bytes.len());
+            let len = room.saturating_sub(bytes.len());
             save_row(free, buffer.get(..len).ok_or(USAGE)?)?
         } else {
             row
@@ -328,6 +309,107 @@ fn expand<'a>(
     Ok(output.len().saturating_sub(remaining))
 }
 
+/// Rows on their way through a pipeline. Filters move references. Rows that
+/// need new text take it from the free part of the workspace.
+pub(crate) struct Work<'a, 'b> {
+    pub rows: &'a mut [&'b [u8]],
+    pub count: usize,
+    pub spare: &'a mut [&'b [u8]],
+    pub free: &'b mut [u8],
+    /// Its size limits the rows that a filter can build.
+    pub scratch: &'a mut [u8],
+    pub separator: Option<u8>,
+    pub counted: bool,
+}
+
+impl<'b> Work<'_, 'b> {
+    pub fn apply(&mut self, stage: &[u8]) -> Result<(), &'static [u8]> {
+        if self.separator.is_some() {
+            return Err(b"error: paste must be last\r\n");
+        }
+        if self.counted {
+            return Err(b"error: wc must be last\r\n");
+        }
+        let Self { count, spare, free, scratch, .. } = self;
+        let rows = self.rows.get_mut(..*count).unwrap_or_default();
+        let mut words = stage.splitn(2, |&c| c == b' ');
+        let op = words.next().unwrap_or_default();
+        let args = words.next();
+        match (op, args) {
+            (b"uniq", _) => *count = uniq(rows, stage, free, scratch)?,
+            (b"awk", Some(args)) => {
+                if let Some(total) = awk::apply(args, rows, free, scratch)? {
+                    *self.rows.first_mut().ok_or(USAGE)? = total;
+                    *count = 1;
+                }
+            }
+            (b"sed", Some(expression)) => {
+                let body = expression.strip_prefix(b"s").unwrap_or_default();
+                let (body, global) = match body.strip_suffix(b"g") {
+                    Some(body) => (body, true),
+                    None => (body, false),
+                };
+                let edit = Substitution::parse(body, global).ok_or(&b"usage: sed s/old/new/[g]\r\n"[..])?;
+                // Only changed rows need backing storage. Earlier slices stay
+                // valid while later filters reorder or narrow them.
+                for row in rows {
+                    let Some(n) = edit.apply(row, scratch)? else { continue };
+                    let value = scratch.get(..n).unwrap_or_default();
+                    if value != *row {
+                        *row = save_row(free, value)?;
+                    }
+                }
+            }
+            (b"wc", Some(mode)) => {
+                let mut digits = [0; 20];
+                let value = save_row(free, super::lines::count(rows, mode, &mut digits).ok_or(USAGE)?)?;
+                *self.rows.first_mut().ok_or(USAGE)? = value;
+                (*count, self.counted) = (1, true);
+            }
+            (b"paste", Some(b"-s")) => self.separator = Some(b' '),
+            (b"paste", Some([b'-', b's', b' ', b'-', b'd', b' ', d])) if d.is_ascii_graphic() => self.separator = Some(*d),
+            (b"grep", Some(args)) => *count = grep(rows, args).ok_or(USAGE)?,
+            (b"cut", Some(args)) => {
+                let cut = Cut::parse(args).ok_or(USAGE)?;
+                for row in rows {
+                    *row = cut.select(row).ok_or(USAGE)?;
+                }
+            }
+            (b"sort", args) => *count = sort(rows, spare, args).ok_or(USAGE)?,
+            (b"head" | b"tail", args) => {
+                let n = match args {
+                    None => 10,
+                    Some(arg) => number(arg.strip_prefix(b"-n ").ok_or(USAGE)?).ok_or(USAGE)?,
+                }
+                .min(*count);
+                if op == b"tail" {
+                    let skipped = count.saturating_sub(n);
+                    for i in 0..n {
+                        let row = rows.get(skipped.wrapping_add(i)).copied().unwrap_or_default();
+                        if let Some(slot) = rows.get_mut(i) {
+                            *slot = row;
+                        }
+                    }
+                }
+                *count = n;
+            }
+            _ => return Err(USAGE),
+        }
+        Ok(())
+    }
+
+    /// Replace names with the contents of settings files.
+    fn expand(&mut self, source: &'b Snapshot, stage: &[u8]) -> Result<(), &'static [u8]> {
+        if self.separator.is_some() || self.counted {
+            return self.apply(stage);
+        }
+        let rows = self.rows.get(..self.count).unwrap_or_default();
+        self.count = expand(source, rows, stage, self.spare, &mut self.free)?;
+        core::mem::swap(&mut self.rows, &mut self.spare);
+        if stage == b"xargs sort" { self.apply(b"sort") } else { Ok(()) }
+    }
+}
+
 pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     let source = if history {
         &*root.previous
@@ -349,7 +431,6 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
     let mut stages = line.split(|&c| c == b'|').map(<[u8]>::trim_ascii);
     let mut words = stages.next().unwrap_or_default().split(|&c| c == b' ');
     let op = words.next().unwrap_or_default();
-    let mut free = &mut *root.pipeline;
     let mut storage: [&[u8]; 32] = [&[]; 32];
     let capacity = storage.len();
     let mut slots = storage.iter_mut();
@@ -380,113 +461,30 @@ pub(super) fn run(root: &mut Root, history: bool, line: &[u8]) {
             return print(b"usage: cat|sort NAME [NAME ...]\r\n");
         }
     }
-    let n = capacity.saturating_sub(slots.len());
-    let Some(mut rows) = storage.get_mut(..n) else {
-        return;
+    let count = capacity.saturating_sub(slots.len());
+    let mut spare: [&[u8]; 32] = [&[]; 32];
+    let mut work = Work {
+        rows: &mut storage,
+        count,
+        spare: &mut spare,
+        free: &mut *root.pipeline,
+        scratch: &mut [0; TEXT_BYTES],
+        separator: None,
+        counted: false,
     };
-    // Validate the whole pipeline before emitting even the first record.
-    let initial = (op == b"sort").then_some(&b"sort"[..]);
-    let mut separator = None;
-    let mut digits = [0; 4];
-    let mut counted;
-    let mut pipeline = initial.into_iter().chain(stages);
-    while let Some(stage) = pipeline.next() {
-        if separator.is_some() {
-            return print(b"error: paste must be last\r\n");
-        }
-        if stage == b"uniq" || stage.starts_with(b"uniq ") {
-            let n = match uniq(rows, stage, &mut free) {
-                Ok(n) => n,
-                Err(message) => return print(message),
-            };
-            let Some(result) = rows.get_mut(..n) else {
-                return;
-            };
-            rows = result;
-            continue;
-        }
-        if let Some(args) = stage.strip_prefix(b"awk ") {
-            match awk::apply(args, rows, &mut free) {
-                Ok(Some(value)) => {
-                    storage[0] = value;
-                    rows = &mut storage[..1];
-                }
-                Ok(None) => {}
-                Err(message) => return print(message),
-            }
-            continue;
-        }
-        if stage == b"xargs" || stage.starts_with(b"xargs ") {
-            // A single input row can expand into several output rows.
-            let mut expanded: [&[u8]; 32] = [&[]; 32];
-            let n = match expand(source, rows, stage, &mut expanded, &mut free) {
-                Ok(n) => n,
-                Err(message) => return print(message),
-            };
-            storage = expanded;
-            let Some(result) = storage.get_mut(..n) else {
-                return;
-            };
-            rows = result;
-            if stage == b"xargs sort" && sort(rows, None).is_none() {
-                return print(USAGE);
-            }
-            continue;
-        }
-        if let Some(expr) = stage.strip_prefix(b"sed s") {
-            let (body, global) = match expr.strip_suffix(b"g") {
-                Some(body) => (body, true),
-                None => (expr, false),
-            };
-            let Some(edit) = Substitution::parse(body, global) else {
-                return print(b"usage: sed s/old/new/[g]\r\n");
-            };
-            // Only changed rows need backing storage. Preserve earlier slices
-            // while later filters reorder or narrow them.
-            let mut buffer = [0u8; TEXT_BYTES];
-            for row in rows.iter_mut() {
-                let n = match edit.apply(row, &mut buffer) {
-                    Ok(Some(n)) => n,
-                    Ok(None) => continue,
-                    Err(message) => return print(message),
-                };
-                let Some(value) = buffer.get(..n) else { return };
-                if value == *row {
-                    continue;
-                }
-                *row = match save_row(&mut free, value) {
-                    Ok(saved) => saved,
-                    Err(message) => return print(message),
-                };
-            }
-            continue;
-        }
-        if let Some(mode) = stage.strip_prefix(b"wc ") {
-            if pipeline.next().is_some() {
-                return print(b"error: wc must be last\r\n");
-            }
-            let Some(value) = count(rows, mode, &mut digits) else {
-                return print(USAGE);
-            };
-            counted = [value];
-            rows = &mut counted;
-            break;
-        }
-        if stage == b"paste -s" {
-            separator = Some(b' ');
-            continue;
-        }
-        if let Some([d]) = stage.strip_prefix(b"paste -s -d ") {
-            if d.is_ascii_graphic() {
-                separator = Some(*d);
-                continue;
-            }
-        }
-        let Some(result) = filter(rows, stage) else {
-            return print(USAGE);
+    // Run the whole pipeline before printing even the first record.
+    for stage in (op == b"sort").then_some(&b"sort"[..]).into_iter().chain(stages) {
+        let result = if stage == b"xargs" || stage.starts_with(b"xargs ") {
+            work.expand(source, stage)
+        } else {
+            work.apply(stage)
         };
-        rows = result;
+        if let Err(message) = result {
+            return print(message);
+        }
     }
+    let separator = work.separator;
+    let rows = work.rows.get(..work.count).unwrap_or_default();
     if destination.is_none() && separator.is_none() {
         for row in rows {
             print(row);

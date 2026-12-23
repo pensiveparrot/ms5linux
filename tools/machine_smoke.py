@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from uuid import uuid4
 
 from build import ESP, LENGTH, ROOT_SECTORS
@@ -29,6 +30,8 @@ def exercise(conn, log, phase, token, vm):
 
     conn.settimeout(45)
     receive(b"ms5> ", b"MS5 user-shell abi=1 bounds=ok")
+    conn.sendall(b"cd /\r")
+    receive(b"\r\nms5> ", b"cd /")
     if phase in ("machine-write", "installed-write"):
         smoke.inspect_ms5p(conn, receive)
     if phase == "machine-write":
@@ -141,7 +144,15 @@ def exercise(conn, log, phase, token, vm):
 
 def run_manager(root, *args):
     command = [sys.executable, machine.__file__, "--root", root, *args]
-    return json.loads(subprocess.check_output(command, timeout=30))
+    for _ in range(24):
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        # The manager refuses while other programs hold the memory. Wait for them.
+        if b"insufficient host memory" not in result.stderr:
+            break
+        time.sleep(5)
+    sys.stderr.write(result.stderr.decode(errors="replace"))
+    result.check_returncode()
+    return json.loads(result.stdout)
 
 
 def preset(root, name, *args):
@@ -291,7 +302,7 @@ def run():
                        for r in edited["ranges"])):
             raise RuntimeError("expected changes only in the clone's guest file table")
         from test_vdi import interrupt_write
-        sector = 110 * 2048  # Unpartitioned space on this disposable developer image.
+        sector = 110 * 2048  # Free space of the home volume, which this session never writes.
         path = Path(dynamic["path"])
         if vdi.read_sector(path, sector) != bytes(512):
             raise RuntimeError("expected an unused test sector")

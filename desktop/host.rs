@@ -3,8 +3,12 @@
 #![allow(dead_code)]
 mod abi;
 mod apps;
+#[path = "../boot/crc.rs"]
+mod crc;
+mod date;
 mod decimal;
 mod desk;
+mod document;
 mod dragon;
 mod edit;
 #[path = "../boot/font.rs"]
@@ -17,23 +21,82 @@ mod icons;
 mod keys;
 #[path = "../user/korean.rs"]
 mod korean;
+mod listing;
+mod path;
 mod rt;
 mod shared;
 mod typeface;
 mod ui;
 #[path = "../boot/text.rs"]
 mod utf8;
+#[path = "../boot/vfs.rs"]
+mod vfs;
+#[path = "../boot/volume.rs"]
+mod volume;
 mod wallpaper;
 
-/// Same interface as sys.rs. Keep the file rules in step with boot/fs.rs.
+use utf8 as text;
+
+/// Pages of the storage code come from the host's memory.
+mod page {
+    pub struct Page(Box<[u8; 4096]>);
+    impl Page {
+        pub fn new() -> Option<Self> { Some(Self(Box::new([0; 4096]))) }
+    }
+    impl std::ops::Deref for Page {
+        type Target = [u8; 4096];
+        fn deref(&self) -> &[u8; 4096] { &self.0 }
+    }
+    impl std::ops::DerefMut for Page {
+        fn deref_mut(&mut self) -> &mut [u8; 4096] { &mut self.0 }
+    }
+}
+
+/// Same interface as sys.rs. Folders use the kernel's own storage code. Keep
+/// the rules for settings files in step with boot/fs.rs.
 mod sys {
     use crate::{
-        abi::{self, File, Info, FILE_COUNT},
+        abi::{self, File, Info, Request, FILE_COUNT},
         gfx::Rect,
         grid::{refit, Shape, CELLS},
+        path::Path,
         shared::{name_of, text_bytes, valid_name},
+        vfs::{System, Tree},
+        volume::{Block, Device, Volume},
     };
     use std::sync::{Mutex, MutexGuard};
+
+    /// Home volume in memory, starting with the files of a new system.
+    pub struct Store(std::collections::HashMap<u32, Box<Block>>);
+    impl Device for Store {
+        fn read(&mut self, block: u32, data: &mut Block) -> bool {
+            *data = self.0.get(&block).map_or([0; 4096], |b| **b);
+            true
+        }
+        fn write(&mut self, block: u32, data: &Block) -> bool {
+            self.0.insert(block, Box::new(*data));
+            true
+        }
+        fn flush(&mut self) -> bool { true }
+        fn discard(&mut self, block: u32) { self.0.remove(&block); }
+    }
+
+    impl Store {
+        pub fn flip(&mut self, block: u32) { self.0.get_mut(&block).unwrap()[80] ^= 1 }
+        pub fn flip_all(&mut self) {
+            self.0.iter_mut().filter(|(block, _)| !matches!(block, 0 | 256)).for_each(|(_, data)| data[80] ^= 1);
+        }
+    }
+
+    pub fn volume() -> Box<Volume<Store>> {
+        let mut blocks = std::collections::HashMap::new();
+        for record in include_bytes!("../build/home.bin").chunks_exact(4100) {
+            blocks.insert(u32::from_le_bytes(record[..4].try_into().unwrap()), Box::new(record[4..].try_into().unwrap()));
+        }
+        let mut volume = Box::new(Volume::new(Store(blocks)));
+        volume.mount(65_536).unwrap();
+        volume
+    }
 
     pub const PREVIEW: (i32, i32) = (320, 210);
     pub const PREVIEWS: usize = 8;
@@ -43,7 +106,7 @@ mod sys {
         clock: 9 | 5 << 8 | 14 << 16 | 22 << 24 | 12 << 32 | 2026 << 40,
         free_frames: 180_000, total_frames: 250_000, arena_bytes: 25_000_000,
         keyboard_irqs: 12, pointer_irqs: 345, serial_irqs: 6, storage_irqs: 0,
-        lost_events: 0, children: 0, pointer: 2, reserved: 0,
+        lost_events: 0, children: 0, pointer: 2, reserved: 0, home: 0,
     };
     const NO_FILE: File = File { name: [0; 16], text: [0; 240] };
 
@@ -59,7 +122,10 @@ mod sys {
         pub shown: Vec<Rect>,
         pub lines: Vec<String>,
         pub labels: Option<Vec<(Rect, String)>>,
+        pub home: Option<Box<Volume<Store>>>,
+        pub wanted: Option<Path>,
     }
+    unsafe impl Send for Kernel {}
     static KERNEL: Mutex<Kernel> = Mutex::new(Kernel {
         info: NO_INFO,
         files: [NO_FILE; FILE_COUNT],
@@ -72,6 +138,8 @@ mod sys {
         shown: Vec::new(),
         lines: Vec::new(),
         labels: None,
+        home: None,
+        wanted: None,
     });
 
     pub fn kernel() -> MutexGuard<'static, Kernel> {
@@ -117,7 +185,37 @@ mod sys {
         }
     }
 
-    pub fn info() -> Info { kernel().info }
+    impl System for Kernel {
+        fn each(&self, older: bool, visit: &mut dyn FnMut(&[u8], &[u8])) {
+            let source = if older { &self.previous } else { &self.files };
+            for file in source.iter().filter(|f| f.name[0] != 0) {
+                visit(name_of(&file.name).as_bytes(), text_bytes(file));
+            }
+        }
+        fn change(&mut self, op: usize, arg: usize, record: &[u8; 256]) -> usize {
+            let (name, body) = (name_of(&record[..16]), &record[16..]);
+            match op {
+                abi::SAVE => self.save(name, &body[..arg & 0xffff], arg & abi::CREATE != 0),
+                abi::DELETE => self.delete(name),
+                _ => self.rename(name, name_of(&body[..16])),
+            }
+        }
+    }
+
+    pub fn tree(op: usize, request: &mut Request, buffer: &mut [u8]) -> usize {
+        let mut kernel = kernel();
+        let mut home = kernel.home.take().expect("the home volume is mounted");
+        home.now = crate::date::seconds(kernel.info.clock) + kernel.info.ticks / 62;
+        let result = Tree { system: &mut *kernel, home: &mut home }.serve(op, request, buffer);
+        kernel.home = Some(home);
+        result
+    }
+    pub fn opened() -> Option<Path> { kernel().wanted.take() }
+    pub fn info() -> Info {
+        let mut kernel = kernel();
+        kernel.info.home = kernel.home.as_ref().map_or(0, |home| home.generation());
+        kernel.info
+    }
     pub fn ticks() -> u64 { kernel().info.ticks }
     pub fn present(area: Rect) { kernel().shown.push(area) }
     pub fn drawn(area: Rect, text: &str) {
@@ -157,29 +255,31 @@ mod sys {
         out[..bytes.len()].copy_from_slice(bytes);
         out
     }
-    pub fn save(name: &str, text: &[u8], create: bool) -> usize {
-        let mut kernel = kernel();
-        let clean = std::str::from_utf8(text).is_ok_and(|t| t.chars().all(|c| c == '\u{2028}' || crate::utf8::printable(c)));
-        let found = kernel.at(name);
-        if !valid_name(name) { return abi::BAD_NAME }
-        if text.is_empty() || text.len() > abi::TEXT_BYTES || !clean { return abi::BAD_TEXT }
-        if create && found.is_some() { return abi::EXISTS }
-        let Some(slot) = found.or_else(|| kernel.files.iter().position(|f| f.name[0] == 0)) else { return abi::FULL };
-        let file = File { name: packed(name.as_bytes()), text: packed(text) };
-        kernel.commit(|files| files[slot] = file)
+    impl Kernel {
+        fn save(&mut self, name: &str, text: &[u8], create: bool) -> usize {
+            let clean = std::str::from_utf8(text).is_ok_and(|t| t.chars().all(|c| c == '\u{2028}' || crate::utf8::printable(c)));
+            let found = self.at(name);
+            if !valid_name(name) { return abi::BAD_NAME }
+            if text.is_empty() || text.len() > abi::TEXT_BYTES || !clean { return abi::BAD_TEXT }
+            if create && found.is_some() { return abi::EXISTS }
+            let Some(slot) = found.or_else(|| self.files.iter().position(|f| f.name[0] == 0)) else { return abi::FULL };
+            let file = File { name: packed(name.as_bytes()), text: packed(text) };
+            self.commit(|files| files[slot] = file)
+        }
+        fn delete(&mut self, name: &str) -> usize {
+            let Some(slot) = self.at(name) else { return abi::ABSENT };
+            self.commit(|files| files[slot] = NO_FILE)
+        }
+        fn rename(&mut self, old: &str, new: &str) -> usize {
+            if !valid_name(new) { return abi::BAD_NAME }
+            let Some(slot) = self.at(old) else { return abi::ABSENT };
+            if self.at(new).is_some() { return abi::EXISTS }
+            self.commit(|files| files[slot].name = packed(new.as_bytes()))
+        }
     }
-    pub fn delete(name: &str) -> usize {
-        let mut kernel = kernel();
-        let Some(slot) = kernel.at(name) else { return abi::ABSENT };
-        kernel.commit(|files| files[slot] = NO_FILE)
-    }
-    pub fn rename(old: &str, new: &str) -> usize {
-        let mut kernel = kernel();
-        if !valid_name(new) { return abi::BAD_NAME }
-        let Some(slot) = kernel.at(old) else { return abi::ABSENT };
-        if kernel.at(new).is_some() { return abi::EXISTS }
-        kernel.commit(|files| files[slot].name = packed(new.as_bytes()))
-    }
+    pub fn save(name: &str, text: &[u8], create: bool) -> usize { kernel().save(name, text, create) }
+    pub fn delete(name: &str) -> usize { kernel().delete(name) }
+    pub fn rename(old: &str, new: &str) -> usize { kernel().rename(old, new) }
     pub fn exit(kind: usize) { kernel().lines.push(format!("exit {kind}")) }
     pub fn layout(index: usize) { kernel().info.layout = index as u32 }
     pub fn log(text: &str) { kernel().lines.push(format!("log {text}")) }
@@ -210,7 +310,32 @@ fn show(layers: &desk::Layers, display: &mut [u32], width: usize) -> usize {
     pixels
 }
 
+/// Every item under /home with its text, or folder.
+fn home_items(path: path::Path, out: &mut Vec<String>) {
+    let mut buffer = vec![0; 1 << 20];
+    let mut request = abi::Request { path, ..abi::NO_REQUEST };
+    assert_eq!(sys::tree(abi::LIST, &mut request, &mut buffer), abi::OK);
+    let mut rest = &buffer[..request.size as usize];
+    while let Some((item, name, note, later)) = abi::Item::unpack(rest) {
+        let child = path.join(name).unwrap();
+        let shown = String::from_utf8_lossy(child.as_bytes()).into_owned();
+        if item.kind == abi::DIRECTORY {
+            out.push(format!("item {shown}\t{}", String::from_utf8_lossy(note)));
+            home_items(child, out);
+        } else {
+            let mut data = vec![0; item.size as usize + 1];
+            let mut request = abi::Request { path: child, ..abi::NO_REQUEST };
+            assert_eq!(sys::tree(abi::READ, &mut request, &mut data), abi::OK);
+            data.truncate(request.length as usize);
+            let text = String::from_utf8_lossy(&data).replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r");
+            out.push(format!("item {shown}\t{}\t{text}", String::from_utf8_lossy(note)));
+        }
+        rest = later;
+    }
+}
+
 fn main() {
+    kernel().home = Some(sys::volume());
     let size: Vec<u32> = std::env::args().skip(1).map(|a| a.parse().unwrap()).collect();
     let (w, h) = (size[0], size[1]);
     (kernel().info.width, kernel().info.height) = (w, h);
@@ -233,8 +358,8 @@ fn main() {
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let desk = started.get_or_insert_with(|| {
             let desk = Box::leak(Box::new(desk::Desk::new()));
-            if command != "seed" {
-                desk.start(&mut layers, leak(0, 4 << 20));
+            if !command.starts_with("seed") {
+                desk.start(&mut layers, leak(0, 4 << 20), desk::Documents::new(&mut |bytes| leak(0, bytes)));
                 desk.flush(&mut layers);
                 show(&layers, &mut display, w as usize);
             }
@@ -254,6 +379,63 @@ fn main() {
                 kernel().print("");
             }
             "start" => {}
+            // One operation on the file tree, as a shell command would do it.
+            "seedtree" | "tree" => {
+                let parts: Vec<&str> = rest.split('\t').collect();
+                let path = |i: usize| parts.get(i).map_or(path::Path::TOP, |p| path::Path::from(p.as_bytes()));
+                let mut data = parts.get(2).unwrap_or(&"").replace("\\n", "\n").replace("\\r", "\r").into_bytes();
+                let mut request = abi::Request { path: path(1), other: path(2), ..abi::NO_REQUEST };
+                let op = match parts[0] {
+                    "write" => abi::WRITE,
+                    "bytes" => {
+                        data = parts[2].split(' ').map(|n| n.parse().unwrap()).collect();
+                        abi::WRITE
+                    }
+                    "fill" => {
+                        data = vec![b'x'; parts[2].parse().unwrap()];
+                        abi::WRITE
+                    }
+                    "folder" => abi::FOLDER,
+                    "move" => abi::MOVE,
+                    "remove" => abi::REMOVE,
+                    other => panic!("{other}"),
+                };
+                assert_eq!(sys::tree(op, &mut request, &mut data), abi::OK, "{rest}");
+                if command == "seedtree" {
+                    started = None;
+                    println!("ok");
+                    continue;
+                }
+                kernel().print("");
+            }
+            // Flip one bit of each block and mount again, as after damage on a disk.
+            "damage" => {
+                let mut home = kernel().home.take().unwrap();
+                match rest.parse() {
+                    Ok(block) => home.device.flip(block),
+                    Err(_) => home.device.flip_all(), // both headers stay whole
+                }
+                home.mount(65_536).unwrap();
+                kernel().home = Some(home);
+                started = None;
+                println!("ok");
+                continue;
+            }
+            // A crashed desktop starts again over the same files.
+            "restart" => {
+                started = None;
+                println!("ok");
+                continue;
+            }
+            "open" => {
+                kernel().wanted = Some(path::Path::from(rest.as_bytes()));
+                desk.event(abi::OPEN, &mut layers);
+            }
+            "home" => {
+                let mut items = Vec::new();
+                home_items(path::Path::from(b"/home"), &mut items);
+                kernel().lines = items;
+            }
             "event" => desk.event(rest.parse().unwrap(), &mut layers),
             "wait" => {
                 let ticks: u64 = rest.parse().unwrap();

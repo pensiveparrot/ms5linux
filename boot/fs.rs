@@ -1,9 +1,9 @@
 //! Flat text filesystem. Two independent 17-sector snapshots.
 //! Publish only after the inactive snapshot has been written and flushed.
-use crate::{desktop::abi, disk::Disk, keyboard::Layout, serial::print};
+use crate::{abi, disk::Disk, keyboard::Layout, path::Path, serial::print};
 
 #[path = "lines.rs"]
-mod lines;
+pub(crate) mod lines;
 #[path = "profile.rs"]
 mod profile;
 #[path = "vm_serial.rs"]
@@ -11,15 +11,7 @@ mod serial;
 #[path = "vm_handles.rs"]
 pub(crate) mod handles;
 
-pub fn crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 };
-        }
-    }
-    crc
-}
+pub use crate::crc::update as crc_update;
 
 const MAGIC: &[u8; 8] = b"MS5FS002";
 const TEXT_BYTES: usize = 240;
@@ -229,8 +221,8 @@ static mut HANDLES: handles::Table = handles::Table::new();
 static mut FIRST: Image = [[0; 512]; 17];
 static mut SECOND: Image = [[0; 512]; 17];
 // The single mounted root owns this workspace alongside the two snapshots.
-// It is never included in an on-disk image.
-static mut PIPELINE: [u8; 32 * TEXT_BYTES] = [0; 32 * TEXT_BYTES];
+// It is never included in an on-disk image. The last 20 bytes hold one count.
+static mut PIPELINE: [u8; 32 * TEXT_BYTES + 20] = [0; 32 * TEXT_BYTES + 20];
 
 impl Snapshot {
     fn bytes(&self) -> &Image {
@@ -346,6 +338,8 @@ enum Review {
 
 pub struct Root {
     pub(crate) disk: Disk,
+    /// Folder where the shell looks up names.
+    pub(crate) folder: Path,
     current: &'static mut Snapshot,
     previous: &'static mut Snapshot,
     pipeline: &'static mut [u8],
@@ -387,7 +381,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help desktop console menu files deleted recover clear pwd ls df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-desktop probe-restart halt shutdown";
+            let commands = b"help desktop console menu files deleted recover clear pwd cd ls mkdir rmdir touch tree trash open check head tail df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks probe probe-desktop probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();
@@ -503,6 +497,7 @@ impl Root {
         let previous = &mut *core::ptr::addr_of_mut!(SECOND).cast::<Snapshot>();
         Some(Self {
             disk,
+            folder: Path::TOP,
             current,
             previous,
             handles: &mut *core::ptr::addr_of_mut!(HANDLES),
@@ -539,6 +534,7 @@ impl Root {
         let (current, previous) = if second { (b, a) } else { (a, b) };
         Some(Self {
             disk,
+            folder: Path::TOP,
             handles: &mut *core::ptr::addr_of_mut!(HANDLES),
             degraded: valid != (true, true),
             has_previous: valid == (true, true) && current.version() != previous.version(),
@@ -868,7 +864,7 @@ impl Root {
             print(if deleted {
                 b"No missing files in the previous snapshot.\r\n"
             } else if query.is_empty() {
-                b"No files yet. Use new NAME to create one.\r\n"
+                b"No settings files yet. For your files under /home use ls.\r\n"
             } else {
                 b"No matching files.\r\n"
             });
@@ -924,7 +920,7 @@ impl Root {
             });
             return count;
         }
-        print(b"  LOCAL FILES     ");
+        print(b"  SETTINGS FILES  ");
         decimal(selected.saturating_add(1) as u32);
         print(b" / ");
         decimal(count as u32);
@@ -1233,6 +1229,20 @@ impl Root {
         self.commit(target, key, value);
     }
 
+    /// Text of the settings file that a program names, or of a short file in
+    /// the current folder.
+    pub fn argument(&mut self, name: &[u8], out: &mut [u8; TEXT_BYTES]) -> usize {
+        if self.folder.is_top() && !name.iter().any(|&b| b == b'/') {
+            let text = self.read(name).unwrap_or_default();
+            store(out, text);
+            return text.len();
+        }
+        let Some(path) = Path::resolve(&self.folder, name) else { return 0 };
+        let mut tree = self.tree();
+        let fits = tree.stat(&path).is_ok_and(|item| item.size <= TEXT_BYTES as u64);
+        if fits { tree.read(&path, 0, out).unwrap_or(0) } else { 0 }
+    }
+
     /// Copy both file tables for the desktop. Names and text are zero padded.
     pub fn tables(&self, exchange: &mut abi::Exchange) {
         exchange.generation = self.current.version();
@@ -1302,6 +1312,11 @@ impl Root {
         abi::OK
     }
 
+    /// Settings and the home volume as one file tree.
+    pub fn tree(&mut self) -> crate::vfs::Tree<'_, crate::home::Store> {
+        crate::vfs::Tree { system: self, home: unsafe { crate::home::volume() } }
+    }
+
     fn quietly(&mut self, target: Option<usize>, key: &[u8], value: &[u8]) {
         self.quiet = true;
         self.commit(target, key, value);
@@ -1352,5 +1367,21 @@ impl Root {
                 print(b"flushed\r\n");
             }
         }
+    }
+}
+
+impl crate::vfs::System for Root {
+    fn each(&self, older: bool, visit: &mut dyn FnMut(&[u8], &[u8])) {
+        if older && !self.has_previous {
+            return;
+        }
+        let source = if older { &*self.previous } else { &*self.current };
+        for file in source.files.iter().filter(|f| f.name[0] != 0) {
+            visit(unpack(&file.name), unpack(&file.text));
+        }
+    }
+
+    fn change(&mut self, op: usize, arg: usize, record: &[u8; 256]) -> usize {
+        self.update(op, arg, record)
     }
 }

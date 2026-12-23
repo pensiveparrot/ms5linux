@@ -2,6 +2,7 @@
 use crate::{
     gfx::{rect, rgb, Rect},
     icons::Icon,
+    path::Path,
     shared::{App, Request, Shared},
     typeface::Align,
     ui::{Kind, Ui},
@@ -26,7 +27,7 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
     let text = if shared.info.live != 0 {
         "You are running ms5linux live. Nothing touches a disk, and files disappear at shutdown."
     } else {
-        "This installation keeps your files on disk in two checksummed snapshots."
+        "Your files are on this disk under /home. Every change is saved completely or not at all."
     };
     ui.paragraph(rect(room.x, room.y + look.u(46), room.w, look.u(38)), text, c.text);
 
@@ -36,15 +37,16 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
     ui.strong(body.cut_top(look.u(28)), "Try these first", c.text);
     let mut row = body.cut_top(look.u(40));
     let wide = (row.w - look.u(24)) / 4;
-    for (label, icon, app) in [
-        ("New note", Icon::Pencil, App::Notes),
-        ("Files", Icon::Search, App::Files),
-        ("Terminal", Icon::Prompt, App::Terminal),
-        ("Machines", Icon::Play, App::Machines),
+    let guide = Path::from(b"/home/Documents/Getting started.txt");
+    for (label, icon, request) in [
+        ("Read the guide", Icon::Document, Request::Edit(guide)),
+        ("Files", Icon::Folder, Request::Open(App::Files)),
+        ("New note", Icon::Pencil, Request::Open(App::Notes)),
+        ("Terminal", Icon::Prompt, Request::Open(App::Terminal)),
     ] {
-        let kind = if app == App::Notes { Kind::Primary } else { Kind::Plain };
+        let kind = if matches!(request, Request::Edit(_)) { Kind::Primary } else { Kind::Plain };
         if ui.button(row.cut_left(wide), Some(icon), label, kind, true) {
-            shared.ask(Request::Open(app));
+            shared.ask(request);
         }
         row.cut_left(look.u(8));
     }

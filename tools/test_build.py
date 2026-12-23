@@ -11,7 +11,7 @@ from migrate import migrate, root_offset
 from build import Disk, ESP, LENGTH, SNAPSHOT, snapshot_v2
 from zlib import crc32
 
-from build import DESKTOP_BASE, OUT, PROGRAMS, audit, desktop_image, source_files, toolchain, user_image
+from build import DESKTOP_BASE, HOME, OUT, PROGRAMS, audit, desktop_image, identity, source_files, toolchain, user_image
 
 
 class VmCapabilities(unittest.TestCase):
@@ -87,23 +87,21 @@ class DesktopEvidence(unittest.TestCase):
     def test_workflow_and_media_are_required(self):
         from hashlib import sha256
         import json
-        from evidence import verify_desktop
+        from evidence import DESKTOP_FRAMES, DESKTOP_STEPS as steps, verify_desktop
         images = {"ms5linux-x86_64.iso": b"iso", "ms5linux-x86_64.vdi": b"vdi"}
-        steps = [b"MS5 desktop: ready\r\n", b"MS5 desktop: saved list.txt\r\n", b"Eggs & \"tea\"\r\n",
-                 b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\nms5> ",
-                 b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n",
-                 b"MS5 desktop: shut down\r\nMS5 shutdown discarding RAM files\r\n"]
         report = {"media": {k: sha256(v).hexdigest() for k, v in images.items()},
-                  "frames": [f"frame{i}" for i in range(19)]}
+                  "frames": [f"frame{i}" for i in range(DESKTOP_FRAMES)]}
         files = {f"build/{k}": v for k, v in images.items()} | {
             "build/desktop.json": json.dumps(report).encode(),
             "build/desktop-main.log": b"".join(steps),
-            "build/desktop-start.log": b"MS5 desktop: ready\r\ncat disk.txt\r\nWritten in a window\r\n"}
+            "build/desktop-start.log": b"MS5 desktop: ready\r\ncat disk.txt\r\nWritten in a window\r\n"
+                                       b"check\r\nevery checksum matches\r\n"}
         verify_desktop(files)
         for key, invalid in (("build/ms5linux-x86_64.iso", b"other"),
-                             ("build/desktop-main.log", b"".join(steps[:3] + steps[4:])),
+                             ("build/desktop-main.log", b"".join(steps[:11] + steps[12:])),
                              ("build/desktop-main.log", b"".join(reversed(steps))),
                              ("build/desktop-start.log", b"Written in a window\r\nMS5 desktop: ready\r\n"),
+                             ("build/desktop-start.log", b"MS5 desktop: ready\r\nWritten in a window\r\n"),
                              ("build/desktop.json", json.dumps(dict(report, frames=[])).encode())):
             with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
                 verify_desktop({**files, key: invalid})
@@ -159,6 +157,28 @@ class PowerEvidence(unittest.TestCase):
                     check.replace(b"unchanged", b"changed")):
             with self.assertRaises(ValueError):
                 verify_trial("fault-data", cut, bad)
+
+
+    def test_home_trial_rejects_mixed_states(self):
+        from power_test import MOVE, STAGES, outcomes, verify_trial
+        token = b"a"*32
+        self.assertEqual(outcomes("home-header-pending", token), ((4, b"old"), (5, token)))
+        cuts = b"".join(b"CUT home-" + stage.encode() + b"\r\n" for stage in STAGES)
+        cut = b"".join(b"~ ms5> write " + line + b"\r\n" + cuts + b"flushed\r\n"
+                       for line in (b"Documents/marker.txt old", b"draft.txt " + token))
+        cut += b"~ ms5> " + MOVE + b"\r\nCUT home-data-pending\r\n"
+        check = (b"~ ms5> cat Documents/marker.txt\r\nold\r\n~ ms5> cat draft.txt\r\n" + token +
+                 b"\r\n~ ms5> df\r\nMS5FS003 disk generation=4 items=8\r\nKiB total=1024 free=900\r\n"
+                 b"~ ms5> check\r\nevery checksum matches\r\n~ ms5> halt\r\nMS5 halted\r\n")
+        verify_trial("home-data-pending", cut, check)
+        with self.assertRaises(ValueError):
+            verify_trial("home-data-pending", cut.replace(MOVE, b"mv draft.txt other"), check)
+        for bad in (check.replace(b"draft.txt\r\n" + token, b"draft.txt\r\nerror: absent"),
+                    check.replace(b"marker.txt\r\nold", b"marker.txt\r\n" + token),
+                    check.replace(b"generation=4", b"generation=5"), check.replace(b"items=8", b"items=7"),
+                    check.replace(b"every checksum matches", b"damaged items=1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_trial("home-data-pending", cut, bad)
 
 
 class Shutdown(unittest.TestCase):
@@ -320,7 +340,8 @@ class Installer(unittest.TestCase):
                             OUT.parent/"boot/main.rs", "-o", obj], check=True)
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
-            subprocess.run([exe], check=True, timeout=30)
+            # Every write and flush fails in six ways. Allow for a busy host.
+            subprocess.run([exe], check=True, timeout=180)
 
     def test_target_creation_is_exclusive(self):
         from prepare_target import prepare
@@ -423,6 +444,14 @@ class Installer(unittest.TestCase):
         first = 2048 + 32 + 2*1536 + 3
         image = b"".join(sectors[first+i] for i in range((len(efi)+511)//512))
         self.assertEqual(image[:len(efi)], efi)
+        # The home partition fills the rest up to the last MiB.
+        self.assertEqual(sectors[2][384:400], identity(b"ms5-home"))
+        self.assertEqual(unpack_from("<QQ", sectors[2], 416), (HOME, (64 << 21)-2049))
+        records = (OUT/"home.bin").read_bytes()
+        self.assertEqual(len(records) % 4100, 0)
+        for at in range(0, len(records), 4100):
+            start = HOME + unpack_from("<I", records, at)[0]*8
+            self.assertEqual(b"".join(sectors[start+i] for i in range(8)), records[at+4:at+4100])
 
 
 class LiveOptical(unittest.TestCase):
@@ -1040,26 +1069,68 @@ class Rescue(unittest.TestCase):
             rescue(self.source, self.target)
         self.assertEqual(self.source.read_bytes(), before)
 
-    def test_four_program_catalog_upgrade(self):
+    def test_earlier_layouts_upgrade(self):
         from rescue import rescue
         from vdi import read_sector
-        for size in (128, 65536):
-            with self.subTest(size=size):
+        for size, programs in ((128, 4), (65536, 4), (128, len(PROGRAMS)), (65536, len(PROGRAMS))):
+            with self.subTest(size=size, programs=programs):
                 old = Disk(size)
-                old.gpt(bytes(4*17*512))
+                old.gpt(bytes(programs*17*512), home=False)
                 old.put(1, bytes(512))
                 saved = snapshot_v2([(b"saved", b"before upgrade")])
                 old.put(ESP+LENGTH, saved*2)
                 old.write(self.source)
-                target = self.target.with_name(f"new-{size}.vdi")
+                target = self.target.with_name(f"new-{size}-{programs}.vdi")
                 before = self.source.read_bytes()
                 result = rescue(self.source, target)
-                self.assertTrue(result["previous_catalog"])
+                self.assertTrue(result["previous_layout"])
+                self.assertNotIn("home", result)
                 self.assertFalse(result["primary_gpt"])
                 self.assertEqual(before, self.source.read_bytes())
-                self.assertNotIn("previous_catalog", rescue(target))
+                upgraded = rescue(target)
+                self.assertNotIn("previous_layout", upgraded)
+                self.assertEqual((upgraded["home"]["generation"], upgraded["home"]["items"]), (2, 6))
                 self.assertEqual(read_sector(target, ESP+LENGTH+1), saved[512:1024])
                 self.assertEqual(read_sector(target, ESP+LENGTH+34+4*17)[12:16], b"ms5p")
+
+    def test_home_volume_survives_offline_repairs(self):
+        import home
+        from ramdisk import exchange
+        from rescue import layout, rescue
+        from vdi import create, locked, parse, read_sector, write_sector
+        disk = layout(128)
+        disk.put(ESP+LENGTH, self.snapshot(3, [(b"note", b"new")]) + self.snapshot(2, [(b"note", b"old")]))
+        disk.blocks.pop(HOME//2048)
+        blocks = home.Writer(7).image({"Work": {"plan.txt": b"Ship it"}}, bytes(16))
+        for block, data in blocks.items():
+            disk.put(HOME + block*8, data)
+        far = HOME + 20*2048
+        disk.put(far, b"kept as well".ljust(512, b"\0"))
+        disk.put(1, bytes(512))  # only the backup partition table is left
+        disk.write(self.source)
+        data = self.source.with_name("data.vdi")
+        create(data, 1)
+        write_sector(data, 5, b"x"*512)
+
+        def outputs(name):
+            for action in (lambda target: rescue(self.source, target, 2),
+                           lambda target: exchange(self.source, "disk", target, source=data)):
+                target = self.target.with_name(f"{name}-{action.__code__.co_firstlineno}.vdi")
+                action(target)
+                self.assertEqual(read_sector(target, far)[:12], b"kept as well")
+                yield target
+        self.assertEqual(rescue(self.source)["home"], dict(generation=2, items=2, used_bytes=3*4096))
+        for target in outputs("whole"):
+            with locked(target) as stream:
+                volume = home.open_disk(stream, parse(stream))
+                self.assertEqual(volume.data(volume.items["Work/plan.txt"]), b"Ship it")
+        # A damaged volume is reported, and copied as it is for a later repair.
+        sector = HOME + 8*max(blocks.keys() - {0, 256})
+        torn = bytes([read_sector(self.source, sector)[0] ^ 1]) + read_sector(self.source, sector)[1:]
+        write_sector(self.source, sector, torn)
+        self.assertIn("checksum", rescue(self.source)["home"]["damaged"][0])
+        for target in outputs("torn"):
+            self.assertEqual(read_sector(target, sector), torn)
 
     def test_single_survivor_and_exhausted_generation(self):
         from rescue import rescue

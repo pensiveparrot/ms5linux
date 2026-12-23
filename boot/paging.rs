@@ -100,6 +100,7 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
     };
     let text = text_range()?;
     let guard = addr_of_mut!(STACK.0) as usize;
+    let calls = addr_of_mut!(crate::task::CALL_STACK) as usize;
     let top = guard.checked_add(17 * PAGE)?;
     if top > LIMIT {
         return None;
@@ -116,7 +117,7 @@ pub unsafe fn enter(map: &[u8], stride: usize) -> Option<()> {
             let pt = frames.table()?;
             *region = link(pt);
             for leaf in pt {
-                *leaf = if address == 0 || address == guard {
+                *leaf = if address == 0 || address == guard || address == calls {
                     0
                 } else if address == zero {
                     address as u64 | 1 | NX

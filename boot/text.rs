@@ -47,6 +47,12 @@ impl Decoder {
     }
 }
 
+/// First character of valid text.
+pub fn first(bytes: &[u8]) -> Option<char> {
+    let mut decoder = Decoder::EMPTY;
+    bytes.iter().find_map(|&byte| decoder.feed(byte).ok().flatten())
+}
+
 pub fn printable(ch: char) -> bool {
     matches!(ch as u32, 32..=126 | 160..=0x10ffff)
 }

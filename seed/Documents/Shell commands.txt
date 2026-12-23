@@ -1,0 +1,48 @@
+Shell commands for folders and text
+
+The prompt shows the current folder. A tilde stands for /home.
+Press Tab to complete a name. Put names with spaces in quotes, or
+write a backslash before each space.
+
+
+Folders and files
+
+  pwd                        show the current folder
+  cd Documents               go into a folder, cd alone goes home
+  ls -l                      list names, sizes and dates, -a for all
+  tree                       show folders inside folders
+  mkdir -p Work/2027         create folders
+  cp notes.txt Work          copy, -f replaces an existing file
+  mv notes.txt Work/old.txt  move or rename
+  rm old.txt                 delete for good, -r for folders
+  trash old.txt              move to the trash
+  trash                      list the trash, every item has a number
+  trash restore 12           bring item 12 back
+  find budget                search names and contents from here on
+  stat, du, df               details, folder sizes, free space
+  check                      compare every file with its checksum
+  open notes.txt             show a file or folder on the desktop
+
+
+Text
+
+  cat notes.txt              print a file
+  write list.txt Milk        save one line
+  append list.txt Bread      add a line
+  head -n 5 log.txt          first lines, tail for the last ones
+  wc notes.txt               count lines, words and bytes
+
+Commands connect with | and save their output with > or >>.
+
+  cat list.txt | sort -u > sorted.txt
+  grep -v done tasks.txt | head -n 3
+  ls | grep .txt | wc -l
+  cat log.txt | cut -f 1 | sort | uniq -c | sort -rn
+
+
+Settings files
+
+The top folder / holds up to 32 settings files of 240 bytes each,
+such as desktop.cfg and virtual machine plans. Go there with  cd /
+to use the older commands edit, preview, replace, changes, restore
+and rollback.

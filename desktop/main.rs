@@ -6,8 +6,11 @@
 #[allow(dead_code)] // the kernel uses the rest
 mod abi;
 mod apps;
+#[allow(dead_code)] // the kernel converts its clock
+mod date;
 mod decimal;
 mod desk;
+mod document;
 mod dragon;
 mod edit;
 #[path = "../boot/font.rs"]
@@ -18,8 +21,10 @@ mod icons;
 mod keys;
 #[path = "../user/korean.rs"]
 mod korean;
+mod listing;
 #[path = "../boot/memory.rs"]
 mod memory;
+mod path;
 mod rt;
 mod shared;
 mod sys;
@@ -30,49 +35,21 @@ mod ui;
 mod utf8;
 mod wallpaper;
 
-use core::{
-    arch::{asm, global_asm},
-    ptr::addr_of_mut,
-};
+use core::{arch::asm, ptr::addr_of_mut};
+use utf8 as text;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { asm!("ud2", options(noreturn)) }
 }
 
-// The compiler calls this before it reserves RAX bytes of stack, when that is
-// a page or more. Reading every page in order makes an overflow hit the
-// unmapped guard page. All registers keep their values.
-global_asm!(
-    r#"
-.globl ___chkstk_ms
-___chkstk_ms:
-    push rcx
-    push rax
-    lea rcx, [rsp + 24]
-1:
-    cmp rax, 4096
-    jb 2f
-    sub rcx, 4096
-    test byte ptr [rcx], 0
-    sub rax, 4096
-    jmp 1b
-2:
-    sub rcx, rax
-    test byte ptr [rcx], 0
-    pop rax
-    pop rcx
-    ret
-"#
-);
-
 static mut DESK: desk::Desk = desk::Desk::new();
 
 #[no_mangle]
 pub extern "win64" fn desktop() -> ! {
     let desk = unsafe { &mut *addr_of_mut!(DESK) };
-    let (mut layers, ink) = unsafe { sys::memory(&sys::info()) };
-    desk.start(&mut layers, ink);
+    let (mut layers, ink, documents) = unsafe { sys::memory(&sys::info()) };
+    desk.start(&mut layers, ink, documents);
     desk.flush(&mut layers);
     sys::log("ready");
     loop {

@@ -1,14 +1,21 @@
 #![no_std]
 #![no_main]
 
+#[cfg(not(live))]
+mod buffer;
 mod clock;
 mod console;
+mod crc;
+#[path = "../desktop/date.rs"]
+mod date;
 mod desktop;
 mod disk;
+mod folders;
 mod font;
 mod frames;
 mod fs;
 mod grid;
+mod home;
 mod input;
 #[cfg(any(installer, recovery))]
 mod install;
@@ -19,7 +26,10 @@ mod kernel;
 mod keyboard;
 mod memory;
 mod mouse;
+mod page;
 mod paging;
+#[path = "../desktop/path.rs"]
+mod path;
 mod power;
 mod process;
 mod schedule;
@@ -27,9 +37,12 @@ mod serial;
 mod task;
 mod text;
 mod traps;
+mod vfs;
 mod vmmdev;
+mod volume;
 
 use core::{arch::asm, panic::PanicInfo};
+use desktop::abi;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {

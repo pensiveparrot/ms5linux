@@ -77,7 +77,14 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Test named text files, overwrite, deletion, full volume and single-snapshot recovery through the ring-3 shell.
 - [x] Repair a single damaged guest snapshot after confirmation. Verify byte identity and cold boot from the repaired slot at full capacity.
 - [x] Preview and confirm a complete guest file-table rollback. Test undo, shell restart, full storage, damaged history, cold boot and RAM-only operation.
-- [ ] Implement durable general filesystem writes and multi-session shutdown. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
+- [x] Keep folders and large files under `/home` in a checksummed copy-on-write volume, on disk and in RAM. Replay each write of random change histories with lost, reordered and torn sectors. Fill, damage and starve volumes, and read each volume with a second implementation in `tools/test_volume.py`.
+- [x] Run every folder command on the live ISO and on a disk. Restart, fill the disk, flip bits in a file and in a header, boot a disk without a home partition and compare the files on the host in `tools/folder_smoke.py`.
+- [x] Cut VirtualBox power around both flushes while a file replaces another one in a different folder. Require the state before or after the move.
+- [x] Carry the home volume through settings recovery and archive imports, report its condition and copy files out of a stopped disk with `tools/home.py`, including intact files next to damaged ones.
+- [x] Run shell pipelines over files with any number of rows up to 4 MiB, with quoted names, wildcards and path completion.
+- [x] Leave an unmapped page below the kernel call stack. Measure its use with folders nested 32 levels deep.
+- [ ] Add owners, permissions, links, quotas, encryption and user-visible snapshots to the home volume. Move large copies out of the kernel call.
+- [ ] Shut down with several sessions open. Repeat [R02](REMEDIATIONS.md) with an isolated shell and second host.
 - [x] Package local experimental VDIs, revision, manifests, serial logs, display captures and file hashes.
 - [ ] Publish the experimental VDI with exact VirtualBox settings and serial logs.
 
@@ -98,7 +105,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Inject host block I/O errors at every planned write and flush. Reread the payload and both GPT headers before consuming the preparation marker.
 - [x] Cut VirtualBox power at all four installer flushes, detect a simulated missing EFI sector and verify recovery with an unchanged control VDI.
 - [x] Inspect prepared and interrupted targets offline. Simulate partial writes and cache loss at installer I/O boundaries. Boot the regular installer against torn payload, GPT and MBR fixtures and a partially retained payload. Compare the control disk after each attached boot.
-- [x] Cut VirtualBox power at five individual sector writes before the first flush. Compare the target and unrelated control disk after each interruption and resume with the ordinary installer.
+- [x] Cut VirtualBox power at six individual sector writes before the first flush, one of them in the home volume. Compare the target and unrelated control disk after each interruption and resume with the ordinary installer.
 - [ ] Qualify real device cache behavior and power loss separately.
 
 ## M3 · Desktop and disk images — OS-03, VM-01, VM-02
@@ -107,15 +114,19 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Compose damaged rectangles with glass title bars, shadows, taskbar, launch menu with search, live previews, Alt+Tab, edge snapping, resizing and show desktop. Test pointer and keyboard paths in `tools/test_desktop.py`.
 - [x] Draw an original dragon emblem, four procedural wallpapers, application icons and an antialiased font at 100, 125, 150 and 200 percent. Check color contrast and reach every Settings control with Tab.
 - [x] Edit notes with selection, clipboard, undo and unsaved-change prompts. Browse, search, copy, rename, delete and restore files. Cover full volumes, name conflicts and 240-byte limits.
+- [x] Browse folders with multiple selection, drag and drop, clipboard, context menus, search in names and contents, trash, undo and a choice for every name clash.
+- [x] Edit text files of up to 4 MB with find and replace. Keep line endings and byte order marks, refuse binary files and detect changes by other programs before saving.
+- [x] Save a draft of unsaved text every few seconds and offer it after a crash. Verify with `probe-desktop` in VirtualBox.
+- [x] Tell the user on the desktop when a volume was repaired or is damaged, and check every file from Settings.
 - [x] Calculate in decimal with 32 significant digits and on 64-bit values in four bases. Compare 60 random expressions with Python's decimal module.
 - [x] Create, edit, rename and delete VM plans in a window using the shell's limits and record format. Explain missing virtualization and keep Start disabled.
 - [x] Share the shell between COM1, the text console and a resizable Terminal window. Pass the live command suite with the desktop open.
 - [x] Decode a PS/2 wheel mouse and follow the uncaptured host pointer under VirtualBox. Reach the first and last pixel of each edge.
 - [x] Save desktop settings and optionally open the desktop at startup on an installed disk. Verify both after a cold boot.
-- [x] Send identical input to VirtualBox and to the same desktop on the build host. Require 19 frames at four display sizes to match pixel for pixel outside the clock and host CPU text.
+- [x] Send identical input to VirtualBox and to the same desktop on the build host. Require 27 frames at four display sizes to match pixel for pixel outside the clock, dates, free space and host CPU text.
 - [ ] Complete OS-03. Add offline login and lock, screen reader output, magnifier, reduced motion, sticky keys and sound. Try the workflows with people who use assistive technology.
-- [ ] Run each application in its own task and recover unsaved text after a crash.
-- [ ] Add licensed wallpapers with recorded sources, user imports, several windows per application, drag and drop and more scripts.
+- [ ] Run each application in its own task, so a crash closes only one window.
+- [ ] Add licensed wallpapers with recorded sources, user imports, several windows per application, drag and drop between applications and more scripts.
 - [x] Share a host-side fixed and dynamic VDI codec across builds and offline editing. Test zero reads, corrupt maps, alias locking, independent clones, publication failures and VirtualBox boots.
 - [x] Journal offline 512-byte writes, allocate dynamic blocks and recover interrupted host editor writes on fixed and dynamic VDIs. Verify replay, alias exclusion and VirtualBox marker persistence.
 - [x] Create and clone managed VDIs without a VM. Preview host allocation, convert between fixed and dynamic storage, omit allocated zero blocks and verify independent cold boots after attaching by UUID.

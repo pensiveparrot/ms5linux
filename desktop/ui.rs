@@ -2,10 +2,10 @@
 //! input: the same code runs once to paint and once per input event, so what
 //! the user sees and what reacts can never disagree.
 use crate::{
-    edit::Editor,
+    edit::{Clip, Editor},
     gfx::{blend, rect, rgb, rgba, Canvas, Rect},
     icons::{self, Icon},
-    keys::{Key, Press},
+    keys::{Key, Mods, Press},
     rt::limit,
     typeface::{Align, Face, Ink},
 };
@@ -182,7 +182,10 @@ pub struct Ui<'a, 'b> {
     pub g: &'a mut Canvas<'b>,
     pub look: &'a Look,
     pub mem: &'a mut Memory,
+    pub clip: &'a mut Clip,
     pub input: Input,
+    /// Modifier keys held during a pointer event.
+    pub mods: Mods,
     pub x: i32,
     pub y: i32,
     pub front: bool,
@@ -198,10 +201,10 @@ pub struct Ui<'a, 'b> {
 }
 
 impl<'a, 'b> Ui<'a, 'b> {
-    pub fn new(g: &'a mut Canvas<'b>, look: &'a Look, mem: &'a mut Memory, input: Input, at: (i32, i32), front: bool) -> Self {
+    pub fn new(g: &'a mut Canvas<'b>, look: &'a Look, mem: &'a mut Memory, clip: &'a mut Clip, input: Input, at: (i32, i32), front: bool) -> Self {
         let port = rect(-10_000, -10_000, 30_000, 30_000);
         Self {
-            g, look, mem, input, x: at.0, y: at.1, front, handled: false,
+            g, look, mem, clip, input, mods: Mods::default(), x: at.0, y: at.1, front, handled: false,
             next: 0, hot: 0, stops: [(0, Rect::EMPTY); 80], stop_count: 0, port, frozen: false,
         }
     }
@@ -271,6 +274,17 @@ impl<'a, 'b> Ui<'a, 'b> {
         if self.mem.focus == 0 {
             self.mem.focus = self.next + 1;
         }
+    }
+
+    /// Move the focus to the next control.
+    pub fn focus_next(&mut self) {
+        self.mem.focus = self.next + 1;
+        self.mem.keys = true;
+    }
+
+    /// Like focus_next, without showing the keyboard ring.
+    pub fn take_focus(&mut self) {
+        self.mem.focus = self.next + 1;
     }
 
     /// Leave numbers unused where controls are absent or disabled. The focus
@@ -403,6 +417,9 @@ impl<'a, 'b> Ui<'a, 'b> {
         let face = &self.look.body;
         let mut y = area.y;
         let mut rest = text.trim_ascii_start();
+        if self.painting() {
+            crate::sys::drawn(area, rest);
+        }
         while !rest.is_empty() && y + face.height <= area.bottom().max(area.y + face.height) {
             let line = wrap(face, rest, area.w);
             if self.painting() {
@@ -628,7 +645,7 @@ impl<'a, 'b> Ui<'a, 'b> {
                 if press.key == Key::Enter {
                     done = true;
                     self.handled = true;
-                } else if edit_key(editor, press, false) {
+                } else if self.clip_key(editor, press) || edit_key(editor, press, false) {
                     self.handled = true;
                 }
             }
@@ -658,6 +675,24 @@ impl<'a, 'b> Ui<'a, 'b> {
             self.g.clip = saved;
         }
         done && reply.focused
+    }
+
+    /// Copy, cut and paste in a text field. Only one line is pasted.
+    fn clip_key(&mut self, editor: &mut Editor, press: Press) -> bool {
+        if press.ctrl(b'c') || press.ctrl(b'x') {
+            if !editor.selected().is_empty() {
+                self.clip.set(editor.selected());
+                if press.ctrl(b'x') {
+                    editor.insert("");
+                }
+            }
+        } else if press.ctrl(b'v') {
+            let line = first_line(self.clip.as_str());
+            editor.insert(line);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Scroll a page so the control that Tab reached becomes visible.
@@ -703,6 +738,11 @@ impl<'a, 'b> Ui<'a, 'b> {
         }
         next
     }
+}
+
+pub fn first_line(text: &str) -> &str {
+    let end = text.bytes().position(|b| b == b'\n').unwrap_or(text.len());
+    text.get(..end).unwrap_or_default()
 }
 
 /// Longest run of whole words that fits. A single long word is split.

@@ -7,7 +7,7 @@ use crate::{
     rt::limit,
     shared::Shared,
     sys,
-    ui::{Input, Look, Ui},
+    ui::{first_line, Input, Look, Ui},
 };
 
 pub struct Terminal {
@@ -46,12 +46,12 @@ impl Terminal {
         }
     }
 
-    fn send(&self, press: Press, shared: &mut Shared) {
+    fn send(&self, press: Press, clip: &str) {
         if press.mods.ctrl && !press.mods.alt {
             if press.letter == b'v' {
                 // Paste as typing. Line breaks become separate commands, so
                 // send only the first line.
-                for ch in shared.clip.as_str().chars().take_while(|&ch| ch != '\n') {
+                for ch in first_line(clip).chars().take(240) {
                     let mut bytes = [0; 4];
                     ch.encode_utf8(&mut bytes);
                     sys::send_key(u32::from_le_bytes(bytes));
@@ -70,13 +70,13 @@ impl Terminal {
         }
     }
 
-    pub fn run(&mut self, ui: &mut Ui, shared: &mut Shared, area: Rect) {
+    pub fn run(&mut self, ui: &mut Ui, _: &mut Shared, area: Rect) {
         let look = ui.look;
         let c = look.c;
         if let Input::Key(press) = ui.input {
             // Every key belongs to the shell here, including Tab and Enter.
             ui.handled = true;
-            return self.send(press, shared);
+            return self.send(press, ui.clip.as_str());
         }
         if !ui.painting() {
             return;
@@ -95,9 +95,18 @@ impl Terminal {
             let from = y as usize * CELL_STRIDE;
             let row = self.cells.get(from..from + self.state.cols as usize).unwrap_or_default();
             let starts = |text: &[u8]| row.len() >= text.len() && row.iter().zip(text).all(|(&a, &b)| a == b as u16);
-            // Tint prompts, notices and failures by their fixed prefixes.
+            // Tint prompts, notices and failures by their fixed prefixes. The
+            // current folder may stand in front of a prompt.
+            let prompt = if starts(b"~") || starts(b"/") {
+                row.windows(6).position(|w| w.iter().zip(b" ms5> ").all(|(&a, &b)| a == b as u16))
+            } else {
+                None
+            };
+            let folder = prompt.map_or(0, |at| at + 1);
             let (tint, cells) = if plain {
                 (c.text, 0)
+            } else if folder != 0 {
+                (c.accent, folder + 5)
             } else if starts(b"ms5> ") || starts(b"edit> ") {
                 (c.accent, 5)
             } else if starts(b"error:") || starts(b"FAIL") || starts(b"usage:") {
@@ -109,7 +118,7 @@ impl Terminal {
             };
             for (x, &id) in row.iter().enumerate() {
                 if id != b' ' as u16 && id != 0 {
-                    let color = if x < cells { tint } else { c.text };
+                    let color = if x < folder && !plain { c.gold } else if x < cells { tint } else { c.text };
                     face.glyph(ui.g, &look.ink, left + x as i32 * w, line_y, id, color);
                 }
             }

@@ -7,6 +7,7 @@ use crate::{
     fs::Root,
     keyboard::Layout,
     mouse::Motion,
+    path::Path,
     schedule, serial,
 };
 use core::ptr::{addr_of_mut, copy_nonoverlapping};
@@ -107,9 +108,9 @@ impl Space {
     }
 }
 
-/// Exchange block, four screen-size layers and 8 MiB of drawing storage.
+/// Exchange block, four screen-size layers, drawing storage and documents.
 fn arena(pixels: usize) -> Option<usize> {
-    pixels.checked_mul(16)?.checked_add(abi::PIXELS - abi::ARENA)?.checked_add(8 << 20)
+    pixels.checked_mul(16)?.checked_add(abi::PIXELS - abi::ARENA)?.checked_add(abi::DRAWING + abi::DOCUMENTS)
 }
 
 impl Drop for Space {
@@ -146,6 +147,8 @@ struct Seat {
     watch: bool,
     size: (usize, usize),
 }
+/// Item that the shell asked to show, until the desktop fetches it.
+static mut WANTED: Option<Path> = None;
 static mut SEAT: Seat = Seat { events: [0; QUEUE], head: 0, used: 0, lost: 0, seen: 0, watch: false, size: (0, 0) };
 
 pub unsafe fn active() -> bool {
@@ -204,6 +207,11 @@ pub unsafe fn key(scan: u8, extended: bool, code: u32) {
     let kind = if scan & 0x80 == 0 { abi::KEY_DOWN } else { abi::KEY_UP };
     push(kind | u64::from(scan & 0x7f) << 8
         | if extended { abi::KEY_EXTENDED } else { 0 } | u64::from(code) << 32);
+}
+
+pub unsafe fn reveal(path: Path) {
+    WANTED = Some(path);
+    push(abi::OPEN);
 }
 
 /// Bits describing why the desktop should run now. Zero keeps it asleep.
@@ -269,7 +277,7 @@ unsafe fn describe(info: &mut abi::Info) {
         clock: crate::clock::now(),
         free_frames: crate::frames::free() as u64,
         total_frames: crate::frames::total() as u64,
-        arena_bytes: arena(seat.size.0.saturating_mul(seat.size.1)).unwrap_or(0) as u64,
+        arena_bytes: arena(seat_pixels()).unwrap_or(0) as u64,
         keyboard_irqs: keyboard,
         pointer_irqs: pointer,
         serial_irqs: uart,
@@ -278,6 +286,7 @@ unsafe fn describe(info: &mut abi::Info) {
         children: schedule::children(),
         pointer: if crate::vmmdev::tracking() { 3 } else { crate::mouse::kind() },
         reserved: 0,
+        home: crate::home::generation(),
     };
 }
 
@@ -363,6 +372,34 @@ pub unsafe fn dispatch(root: &mut Root, op: usize, arg: usize) -> usize {
             }
             None => abi::DENIED,
         },
+        abi::TREE => {
+            // Work on a copy, so the desktop cannot change a checked request.
+            let mut request = exchange.request;
+            let (start, length) = (request.buffer as usize, request.length as usize);
+            let last = arena(seat_pixels()).and_then(|size| size.checked_add(abi::ARENA)).unwrap_or(0);
+            let buffer = if length == 0 {
+                &mut [][..]
+            } else if start >= abi::PIXELS && start.checked_add(length).is_some_and(|end| end <= last) {
+                core::slice::from_raw_parts_mut(start as *mut u8, length)
+            } else {
+                return abi::DENIED;
+            };
+            let result = root.tree().serve(arg, &mut request, buffer);
+            exchange.request = request;
+            result
+        }
+        abi::OPENED => match (*addr_of_mut!(WANTED)).take() {
+            Some(path) => {
+                exchange.request.path = path;
+                abi::OK
+            }
+            None => abi::ABSENT,
+        },
         _ => abi::DENIED,
     }
+}
+
+unsafe fn seat_pixels() -> usize {
+    let seat = &*addr_of_mut!(SEAT);
+    seat.size.0.saturating_mul(seat.size.1)
 }

@@ -3,6 +3,7 @@ use crate::{
     abi::{self, File, Info, FILE_COUNT, NAME_BYTES},
     edit::Text,
     icons::Icon,
+    path::Path,
     sys,
     typeface::text_of,
 };
@@ -32,8 +33,8 @@ pub struct About {
 }
 
 pub const APPS: [About; APP_COUNT] = [
-    About { app: App::Files, name: "Files", hint: "Browse, copy and recover local files", icon: Icon::Files, size: (760, 470), least: (560, 330) },
-    About { app: App::Notes, name: "Notepad", hint: "Write and save short notes", icon: Icon::Notes, size: (600, 420), least: (440, 260) },
+    About { app: App::Files, name: "Files", hint: "Browse, search and organize your files", icon: Icon::Files, size: (900, 540), least: (560, 330) },
+    About { app: App::Notes, name: "Notepad", hint: "Write notes and edit text files", icon: Icon::Notes, size: (680, 480), least: (480, 280) },
     About { app: App::Terminal, name: "Terminal", hint: "The full ms5linux command shell", icon: Icon::Terminal, size: (742, 456), least: (380, 200) },
     About { app: App::Machines, name: "Virtual Machines", hint: "Plan machines and check resources", icon: Icon::Machines, size: (780, 480), least: (620, 400) },
     About { app: App::Calculator, name: "Calculator", hint: "Exact decimals and programmer mode", icon: Icon::Calculator, size: (340, 470), least: (320, 430) },
@@ -74,7 +75,11 @@ pub enum Request {
     Open(App),
     Close(App),
     /// Open a file in Notepad.
-    Edit(Name),
+    Edit(Path),
+    /// Start a note that will be saved in this folder.
+    Compose(Path),
+    /// Show a folder in Files, or the folder of a file.
+    Show(Path),
     /// Show one plan in Virtual Machines.
     Plan(Name),
     /// Type a command into the terminal and show it.
@@ -190,6 +195,45 @@ impl Content {
     }
 }
 
+/// Kind of an item under /home, judged by its name.
+pub fn sort_of(folder: bool, name: &str) -> (&'static str, Icon) {
+    if folder {
+        return ("Folder", Icon::Folder);
+    }
+    let dot = name.bytes().rposition(|b| b == b'.').filter(|&i| i != 0);
+    let suffix = dot.and_then(|i| name.get(i + 1..)).unwrap_or_default();
+    let known = |list: &[&str]| list.iter().any(|s| s.eq_ignore_ascii_case(suffix));
+    if dot.is_none() || known(&["txt", "md", "log", "cfg", "csv", "ini", "json", "xml", "html", "rs", "py", "c", "h", "sh"]) {
+        ("Text file", Icon::Document)
+    } else {
+        ("File", Icon::Blank)
+    }
+}
+
+/// What went wrong with a file, in words the user can act on.
+pub fn problem(result: usize) -> &'static str {
+    match result {
+        abi::BAD_NAME => "That name is not allowed. Avoid slashes and spaces at the ends.",
+        abi::EXISTS => "That name is already in use.",
+        abi::ABSENT => "The item no longer exists.",
+        abi::FULL => "There is not enough free space. Empty the trash or delete something.",
+        abi::BAD_TEXT => "A settings file needs 1 to 240 bytes of text.",
+        abi::NOT_FOLDER => "Part of that path is not a folder.",
+        abi::IS_FOLDER => "That name belongs to a folder.",
+        abi::NOT_EMPTY => "The folder is not empty.",
+        abi::INSIDE => "A folder cannot go into itself.",
+        abi::LONG_PATH => "The path would be too long.",
+        abi::TOO_LARGE => "The contents are too large for that place.",
+        abi::READ_ONLY => "The files are read-only right now.",
+        abi::DAMAGED => "The stored data is damaged, so nothing was opened.",
+        abi::NO_MEMORY => "There is not enough free memory.",
+        abi::CHANGED => "Another program changed the file.",
+        abi::SETTINGS_ONLY => "This place only holds settings files of up to 240 bytes.",
+        abi::NO_VOLUME => "This session has no home folder.",
+        _ => "The system refused the request.",
+    }
+}
+
 const NO_FILE: File = File { name: [0; NAME_BYTES], text: [0; abi::TEXT_BYTES] };
 pub const HISTORY: usize = 90;
 
@@ -200,7 +244,6 @@ pub struct Shared {
     pub generation: u32,
     pub has_previous: bool,
     pub settings: Settings,
-    pub clip: Text,
     pub cpu_load: [u8; HISTORY],
     pub memory_load: [u8; HISTORY],
     pub busy: u32,
@@ -217,7 +260,6 @@ impl Shared {
             generation: 0,
             has_previous: false,
             settings: Settings::DEFAULT,
-            clip: Text::EMPTY,
             cpu_load: [0; HISTORY],
             memory_load: [0; HISTORY],
             busy: 0,
@@ -269,16 +311,33 @@ impl Shared {
         if self.info.live != 0 { "Kept in RAM until shutdown" } else { "Written to disk" }
     }
 
-    /// Copy the current file tables.
+    /// Copy the current settings tables and note changes under /home.
     pub fn refresh(&mut self) {
         self.generation = sys::files(&mut self.files, &mut self.previous, &mut self.has_previous);
+        self.info = sys::info();
+    }
+
+    /// Where a new note goes unless the user picks another folder.
+    pub fn documents(&self) -> Path {
+        let folder = Path::from(b"/home/Documents");
+        let mut request = abi::Request { path: folder, ..abi::NO_REQUEST };
+        if sys::tree(abi::STAT, &mut request, &mut []) == abi::OK && request.kind == abi::DIRECTORY {
+            folder
+        } else {
+            Path::from(if self.info.home != 0 { b"/home" } else { b"/" })
+        }
+    }
+
+    /// Report a failed file operation.
+    pub fn complain(&mut self, result: usize) {
+        self.toast(Tone::Bad, &[problem(result)]);
     }
 
     pub fn find(&self, name: &str) -> Option<&File> {
         self.files.iter().find(|f| f.name[0] != 0 && name_of(&f.name) == name)
     }
 
-    pub fn used(&self) -> (u32, u32) {
+    pub fn settings_used(&self) -> (u32, u32) {
         let files = self.files.iter().filter(|f| f.name[0] != 0);
         files.fold((0, 0), |(count, bytes), f| (count + 1, bytes + text_bytes(f).len() as u32))
     }
@@ -286,20 +345,16 @@ impl Shared {
     /// Report a file call to the user. Returns true on success.
     pub fn outcome(&mut self, result: usize, done: &str, name: &str) -> bool {
         self.refresh();
-        let problem = match result {
-            abi::OK => {
-                let kept = self.kept();
-                self.toast(Tone::Good, &[done, " ", name, ". ", kept, "."]);
-                return true;
-            }
+        if result == abi::OK {
+            let kept = self.kept();
+            self.toast(Tone::Good, &[done, " ", name, ". ", kept, "."]);
+            return true;
+        }
+        self.toast(Tone::Bad, &[match result {
             abi::BAD_NAME => "Use 1 to 16 letters, digits, dots, dashes or underscores.",
-            abi::EXISTS => "That name is already in use.",
-            abi::ABSENT => "The file no longer exists.",
-            abi::FULL => "All 32 file slots are in use. Delete a file first.",
-            abi::BAD_TEXT => "A file needs 1 to 240 bytes of text.",
-            _ => "The system refused the request.",
-        };
-        self.toast(Tone::Bad, &[problem]);
+            abi::FULL => "All 32 settings files are in use. Delete one first.",
+            _ => problem(result),
+        }]);
         false
     }
 }
@@ -308,9 +363,12 @@ pub fn text_bytes(file: &File) -> &[u8] {
     file.text.split(|&b| b == 0).next().unwrap_or_default()
 }
 
+/// Names that settings files and machine plans can have.
 pub fn valid_name(name: &str) -> bool {
-    (1..=NAME_BYTES).contains(&name.len())
-        && name != "."
-        && name != ".."
-        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    crate::path::setting_ok(name.as_bytes())
+}
+
+/// Names that a new item in this folder can have.
+pub fn allowed(folder: &Path, name: &str) -> bool {
+    if folder.in_home() { crate::path::name_ok(name.as_bytes()) } else { valid_name(name) }
 }

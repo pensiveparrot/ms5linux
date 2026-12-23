@@ -31,18 +31,19 @@ class Notes(unittest.TestCase):
             d.type("Milk\nEggs & \"tea\"")
             self.assertIn("Notepad  -  untitled *", d.texts())
             d.key("ctrl+s")
-            d.type("list.txt\n")
-            self.assertEqual(d.files(), {"list.txt": f"Milk{BREAK}Eggs & \"tea\""})
+            d.type("list\n")  # typing replaces the name and keeps the suffix
+            self.assertEqual(d.home()["Documents/list.txt"], "Milk\nEggs & \"tea\"")
             texts = d.texts()
             self.assertIn("Notepad  -  list.txt", texts)
             self.assertTrue(any(t.endswith("UTF-8   Saved") for t in texts))
             d.key("alt+f4", "super+e")
-            d.row("list.txt", times=2)
+            d.item("Documents", 2)
+            d.item("list.txt", 2)
             self.assertIn("Notepad  -  list.txt", d.texts())
             d.key("ctrl+end")
             d.type("!")
             d.key("ctrl+s")
-            self.assertEqual(d.files()["list.txt"], f"Milk{BREAK}Eggs & \"tea\"!")
+            self.assertEqual(d.home()["Documents/list.txt"], "Milk\nEggs & \"tea\"!")
 
     def test_undo_redo_and_clipboard(self):
         with Desk() as d:
@@ -51,16 +52,59 @@ class Notes(unittest.TestCase):
             d.key("ctrl+a", "ctrl+c", "end", "ctrl+v", "ctrl+v")
             d.key("ctrl+s")
             d.type("a\n")
-            self.assertEqual(d.files()["a"], "one two"*3)
+            read = lambda: d.home()["Documents/a.txt"]
+            self.assertEqual(read(), "one two"*3)
             d.key("ctrl+z", "ctrl+z", "ctrl+s")
-            self.assertEqual(d.files()["a"], "one two")
+            self.assertEqual(read(), "one two")
             d.key("ctrl+y", "ctrl+s")
-            self.assertEqual(d.files()["a"], "one two"*2)
+            self.assertEqual(read(), "one two"*2)
             d.key("ctrl+a", "ctrl+x", "ctrl+v", "home", "shift+right", "shift+right", "delete", "ctrl+s")
-            self.assertEqual(d.files()["a"], ("one two"*2)[2:])
+            self.assertEqual(read(), ("one two"*2)[2:])
+            for _ in range(12):
+                d.key("ctrl+z")
+            self.assertIn("Notepad  -  a.txt *", d.texts())
+            for _ in range(12):
+                d.key("ctrl+y")
+            # Back at the saved text, the title shows no changes.
+            self.assertIn("Notepad  -  a.txt", d.texts())
+
+    def test_edits_match_a_plain_text_model(self):
+        rng = random.Random(5)
+        with Desk() as d:
+            d.key("super+n")
+            text, at, past = "", 0, []
+            for step in range(260):
+                kind = rng.random()
+                if kind < .5:
+                    piece = "".join(rng.choice("abc \n.") for _ in range(rng.randrange(1, 5)))
+                    d.type(piece)
+                    past.append((text, at))
+                    text, at = text[:at]+piece+text[at:], at+len(piece)
+                elif kind < .7 and at:
+                    d.key("backspace")
+                    text, at = text[:at-1]+text[at:], at-1
+                elif kind < .8 and at < len(text):
+                    d.key("delete")
+                    text = text[:at]+text[at+1:]
+                elif kind < .9:
+                    d.key("left")
+                    at = max(0, at-1)
+                else:
+                    d.key("right")
+                    at = min(len(text), at+1)
+            d.key("ctrl+s")
+            d.type("model\n")
+            self.assertEqual(d.home()["Documents/model.txt"], text)
+            for _ in range(400):
+                d.key("ctrl+z")
+            self.assertTrue(any(t.startswith("0 bytes") for t in d.texts()))
+            for _ in range(400):
+                d.key("ctrl+y")
+            self.assertIn("Notepad  -  model.txt", d.texts())
 
     def test_unsaved_work_is_never_dropped_silently(self):
-        with Desk(files=[NOTE]) as d:
+        with Desk() as d:
+            d.tree("write", "/home/Documents/readme.txt", NOTE[1])
             d.key("super+n")
             d.type("draft")
             d.key("alt+f4")
@@ -68,35 +112,171 @@ class Notes(unittest.TestCase):
             d.key("esc")
             self.assertIn("Notepad  -  untitled *", d.texts())
             # Opening another file asks as well, then continues after saving.
-            d.key("super+e")
-            d.row("readme.txt", times=2)
+            d.ask("open /home/Documents/readme.txt")
             self.assertIn("Save changes to this note?", d.texts())
             d.click("Save")
             d.type("kept\n")
-            self.assertEqual(d.files()["kept"], "draft")
+            self.assertEqual(d.home()["Documents/kept.txt"], "draft")
             self.assertIn("Notepad  -  readme.txt", d.texts())
             d.type("x")
             d.key("alt+f4")
             d.click("Discard")
             self.assertEqual(d.log[-1], "log close Notepad")
-            self.assertEqual(d.files()["readme.txt"], NOTE[1])
+            self.assertEqual(d.home()["Documents/readme.txt"], NOTE[1])
 
-    def test_limits_and_name_checks(self):
+    def test_save_dialog_folders_and_names(self):
         with Desk(files=[NOTE]) as d:
+            d.tree("folder", "/home/Documents/Work")
+            d.tree("write", "/home/Documents/Work/old.txt", "older")
             d.key("super+n")
-            d.type("x"*236 + "\nyyy")  # a line break takes three bytes
-            self.assertTrue(any(t.startswith("240 of 240") for t in d.texts()))
+            d.type("text")
             d.key("ctrl+s")
-            for name in ("two words", "a/b", "..", "a:b"):
+            for name in (" lead", "a/b", "..", "nowhere/x"):  # nothing can be saved there
                 d.key("ctrl+a")
                 d.type(name + "\n")
-                self.assertIn("Save note", d.texts())
+                self.assertIn("Save as", d.texts())
             d.key("ctrl+a")
-            d.type("readme.txt\n")  # another file already has this name
-            self.assertEqual(d.files(), dict([NOTE]))
+            d.type("Work\n")  # a folder opens instead
+            self.assertIn("In /home/Documents/Work", d.texts())
             d.key("ctrl+a")
-            d.type("x"*20 + "\n")  # the field stops at 16 characters
-            self.assertEqual(d.files()["x"*16], "x"*236 + BREAK + "y")
+            d.type("old.txt\n")
+            self.assertIn("Replace old.txt?", d.texts())
+            d.key("esc")
+            self.assertEqual(d.home()["Documents/Work/old.txt"], "older")
+            d.click("Save")
+            d.click("Replace")
+            self.assertEqual(d.home()["Documents/Work/old.txt"], "text")
+            # Settings files keep their own limits, and keep line breaks.
+            d.key("ctrl+shift+s", "ctrl+a")
+            d.type("/readme.txt\n")
+            d.click("Replace")
+            self.assertEqual(d.files()["readme.txt"], "text")
+            d.type("\nmore")
+            d.key("ctrl+s")
+            self.assertIn(BREAK, d.files()["readme.txt"])
+            d.type("y"*240)
+            d.key("ctrl+s")
+            self.assertIn("The contents are too large for that place.", " ".join(d.texts()))
+
+    def test_open_dialog_browses(self):
+        with Desk() as d:
+            d.tree("folder", "/home/Documents/Work")
+            d.tree("write", "/home/Documents/Work/deep.txt", "found it")
+            d.key("super+n", "ctrl+o")
+            self.assertIn("In /home/Documents", d.texts())
+            d.double("Work")
+            d.double("deep.txt")
+            self.assertIn("found it", d.texts())
+            d.key("ctrl+o")
+            d.type("~/Documents/Getting started.txt\n")
+            self.assertIn("Notepad  -  Getting started.txt", d.texts())
+            d.key("ctrl+o")
+            d.type("missing.txt\n")
+            self.assertIn("The item no longer exists.", d.texts())
+            d.key("esc")
+
+    def test_find_and_replace(self):
+        with Desk() as d:
+            d.tree("write", "/home/a.txt", "Red fox, red hen.\nA redder tale of red\n")
+            d.ask("open /home/a.txt")
+            d.key("ctrl+f")
+            d.type("red")
+            self.assertIn("1 of 4", d.texts())
+            d.key("enter", "enter")
+            self.assertIn("3 of 4", d.texts())
+            d.key("shift+enter")
+            self.assertIn("2 of 4", d.texts())
+            d.click("Aa")
+            self.assertIn("1 of 3", d.texts())  # the first word has a capital
+            d.click("Aa")
+            d.key("ctrl+h")
+            d.click("Replace with")
+            d.type("blue")
+            d.click("Replace all")
+            d.key("esc", "ctrl+s")
+            self.assertEqual(d.home()["a.txt"], "blue fox, blue hen.\nA blueder tale of blue\n")
+            d.key("ctrl+z", "ctrl+s")
+            self.assertEqual(d.home()["a.txt"], "Red fox, red hen.\nA redder tale of red\n")
+            d.key("ctrl+f")
+            d.key("ctrl+a")
+            d.type("nothing")
+            self.assertIn("No match", d.texts())
+
+    def test_untouched_bytes_survive(self):
+        with Desk() as d:
+            crlf, mark = "one\r\ntwo\r\n", "\ufeffmarked\n"
+            d.ask("tree bytes\t/home/crlf.txt\t" + " ".join(str(b) for b in crlf.encode()))
+            d.ask("tree bytes\t/home/mark.txt\t" + " ".join(str(b) for b in mark.encode()))
+            d.ask("tree bytes\t/home/mixed.txt\t" + " ".join(str(b) for b in b"a\r\nb\n\tc"))
+            d.ask("tree bytes\t/home/data.bin\t0 1 2 255 254")
+            for name, before in (("crlf", crlf), ("mark", mark), ("mixed", "a\r\nb\n\tc")):
+                d.ask(f"open /home/{name}.txt")
+                d.key("ctrl+end")
+                d.type("z")
+                d.key("ctrl+s")
+                self.assertEqual(d.home()[f"{name}.txt"], before + "z", name)
+            d.ask("open /home/data.bin")
+            self.assertIn("This is not a text file, so Notepad left it alone.", " ".join(d.texts()))
+
+    def test_changes_by_other_programs(self):
+        with Desk() as d:
+            d.tree("write", "/home/a.txt", "first")
+            d.ask("open /home/a.txt")
+            d.tree("write", "/home/a.txt", "second")
+            d.wait(30)
+            self.assertIn("second", d.texts())  # nothing was edited here
+            d.key("end")
+            d.type("+mine")
+            d.tree("write", "/home/a.txt", "third")
+            d.wait(30)
+            d.key("ctrl+s")
+            self.assertIn("a.txt changed on disk", d.texts())
+            d.key("esc")
+            self.assertEqual(d.home()["a.txt"], "third")
+            d.key("ctrl+s")
+            d.click("Replace")
+            self.assertEqual(d.home()["a.txt"], "second+mine")
+            d.type("!")
+            d.tree("remove", "/home/a.txt")
+            d.key("ctrl+s")
+            self.assertIn("a.txt was moved or deleted", d.texts())
+            d.click("Save")
+            self.assertEqual(d.home()["a.txt"], "second+mine!")
+
+    def test_draft_survives_a_crash(self):
+        with Desk() as d:
+            d.tree("write", "/home/a.txt", "saved\r\n")
+            d.ask("open /home/a.txt")
+            d.key("ctrl+home")
+            d.type("typed ")
+            d.wait(1)
+            d.wait(400)
+            self.assertTrue(d.home()[".drafts/notepad"].endswith("typed saved\n"))
+            d.ask("restart")
+            self.assertIn("Recover unsaved text?", d.texts())
+            d.click("Recover")
+            self.assertIn("Notepad  -  a.txt *", d.texts())
+            d.key("ctrl+s")
+            self.assertEqual(d.home()["a.txt"], "typed saved\r\n")
+            self.assertNotIn(".drafts/notepad", d.home())
+            d.ask("restart")
+            self.assertNotIn("Recover unsaved text?", d.texts())
+
+    def test_large_file(self):
+        with Desk() as d:
+            d.ask("tree fill\t/home/big.txt\t3000000")
+            d.ask("open /home/big.txt")
+            self.assertTrue(any(t.startswith("3,000,000 bytes") for t in d.texts()))
+            d.key("ctrl+end")
+            d.type("tail")
+            d.key("ctrl+home")
+            d.type("head")
+            d.key("ctrl+s")
+            text = d.home()["big.txt"]
+            self.assertEqual((len(text), text[:5], text[-5:]), (3_000_008, "headx", "xtail"))
+            d.ask("tree fill\t/home/huge.txt\t5000000")
+            d.ask("open /home/huge.txt")
+            self.assertIn("Notepad opens files of up to 4 MB.", " ".join(d.texts()))
 
     def test_word_selection_and_drag(self):
         with Desk() as d:
@@ -104,16 +284,20 @@ class Notes(unittest.TestCase):
             d.type("alpha beta gamma")
             page = d.find("Line 1, column 17")
             left = page.x - page.w//2
-            top = d.find("Notepad  -  untitled *").y + 36 + 48  # below title and toolbar
+            top = d.find("Notepad  -  untitled *").y + 36 + 46  # below title and toolbar
             d.double((left + 70, top))
             d.type("X")
             d.key("ctrl+s")
             d.type("w\n")
-            self.assertEqual(d.files()["w"], "alpha X gamma")
+            read = lambda: d.home()["Documents/w.txt"]
+            self.assertEqual(read(), "alpha X gamma")
             d.drag((left + 6, top), (left + 400, top))
             d.type("Z")
             d.key("ctrl+s")
-            self.assertEqual(d.files()["w"], "Z")
+            self.assertEqual(read(), "Z")
+            d.type(" one two three")
+            d.key("ctrl+left", "ctrl+backspace", "ctrl+s")
+            self.assertEqual(read(), "Z one three")
 
     def test_greek_and_korean_input(self):
         with Desk() as d:
@@ -124,92 +308,283 @@ class Notes(unittest.TestCase):
                 d.ask(f"event {1 | 0x20 << 8 | (512 + ord(key)) << 32}")
             d.key("ctrl+s")
             d.type("greeting\n")
-            self.assertEqual(d.files()["greeting"], "Καλή안녕")
+            read = lambda: d.home()["Documents/greeting.txt"]
+            self.assertEqual(read(), "Καλή안녕")
             d.key("backspace", "ctrl+s")
-            self.assertEqual(d.files()["greeting"], "Καλή안")
+            self.assertEqual(read(), "Καλή안")
 
 
 class Files(unittest.TestCase):
-    def test_copy_rename_delete_restore(self):
+    def folders(self, d):
+        """A small tree: Work with two files, and one loose file."""
+        d.tree("folder", "/home/Work")
+        d.tree("write", "/home/Work/plan.txt", "Ship it")
+        d.tree("write", "/home/Work/file 10.txt", "ten")
+        d.tree("write", "/home/loose.txt", "alone")
+        d.key("super+e")
+
+    def test_create_rename_and_undo(self):
+        with Desk() as d:
+            self.folders(d)
+            d.key("ctrl+shift+n", "ctrl+a")
+            d.type("Trips 2026\n")
+            self.assertIn("Trips 2026", d.items())
+            d.key("enter")  # the new folder is selected
+            self.assertIn("This folder is empty", d.texts())
+            d.key("ctrl+n", "ctrl+a")
+            d.type("route\n")  # gains the usual suffix and opens in Notepad
+            self.assertIn("Notepad  -  route.txt", d.texts())
+            d.type("North")
+            d.key("ctrl+s", "alt+f4", "f2")
+            d.type("way\n")
+            self.assertEqual(d.home()["Trips 2026/way.txt"], "North")
+            d.key("ctrl+z")
+            self.assertEqual(d.home()["Trips 2026/route.txt"], "North")
+            d.key("backspace", "f2", "ctrl+a")
+            d.type("Work\n")  # taken, so the dialog stays
+            self.assertIn("That name is already in use.", d.texts())
+            d.key("esc")
+            self.assertIn("Trips 2026", d.home())
+
+    def test_copy_cut_paste_and_clashes(self):
+        with Desk() as d:
+            self.folders(d)
+            d.item("Work", 2)
+            self.assertEqual(d.items(), ["file 10.txt", "plan.txt"])
+            d.key("ctrl+a", "ctrl+c", "ctrl+v")  # beside the originals
+            self.assertEqual(d.items(), ["file 10 2.txt", "file 10.txt", "plan 2.txt", "plan.txt"])
+            d.key("backspace", "ctrl+v")
+            self.assertEqual(d.home()["plan.txt"], "Ship it")
+            d.tree("write", "/home/plan.txt", "newer")
+            d.key("ctrl+v")
+            self.assertIn("file 10.txt already exists", d.texts())
+            d.click(d.find("Skip", 0))
+            self.assertIn("plan.txt already exists", d.texts())
+            d.click(d.find("Keep both", 0))
+            home = d.home()
+            self.assertEqual((home["plan.txt"], home["plan 2.txt"]), ("newer", "Ship it"))
+            d.key("ctrl+v")
+            d.click(d.find("Replace", 1))  # for every item
+            self.assertEqual(d.home()["plan.txt"], "Ship it")
+            # Cut moves, and undo moves back.
+            d.item("loose.txt")
+            d.key("ctrl+x")
+            d.item("Work", 2)
+            d.key("ctrl+v")
+            self.assertEqual(d.home()["Work/loose.txt"], "alone")
+            d.key("ctrl+z")
+            self.assertEqual(d.home()["loose.txt"], "alone")
+            self.assertNotIn("Work/loose.txt", d.home())
+
+    def test_trash_restore_and_empty(self):
+        with Desk() as d:
+            self.folders(d)
+            d.item("Work")
+            d.key("delete")
+            self.assertNotIn("Work", d.home())
+            d.key("ctrl+z")
+            self.assertEqual(d.home()["Work/plan.txt"], "Ship it")
+            d.item("loose.txt")
+            d.click("Delete")
+            d.click("Trash")
+            self.assertEqual(d.items(), ["loose.txt"])
+            d.tree("write", "/home/loose.txt", "another")
+            d.item("loose.txt")
+            d.click("Restore")  # the old place is taken
+            self.assertEqual(d.home()["loose 2.txt"], "alone")
+            d.key("alt+left")
+            d.item("Work")
+            d.key("shift+delete")
+            self.assertIn("Delete Work forever?", d.texts())
+            d.key("esc")
+            self.assertIn("Work", d.home())
+            d.key("shift+delete", "enter")
+            self.assertNotIn("Work", d.home())
+            d.item("loose.txt")
+            d.key("delete")
+            d.click("Trash")
+            d.click("Empty trash")
+            d.click("Empty")
+            self.assertIn("The trash is empty", d.texts())
+            self.assertFalse([p for p in d.home() if p.startswith(".trash/")])
+
+    def test_drag_and_drop(self):
+        with Desk() as d:
+            self.folders(d)
+            row = d.find("loose.txt", 0)
+            work = next(x for x in d.labels() if x.text == "Work")
+            d.drag(row, (work.x, work.y))
+            self.assertEqual(d.home()["Work/loose.txt"], "alone")
+            self.assertNotIn("loose.txt", d.home())
+            d.key("ctrl+z")
+            d.press("ctrl")
+            d.drag(d.find("loose.txt", 0), (work.x, work.y))
+            d.press("ctrl", down=False)
+            self.assertEqual((d.home()["Work/loose.txt"], d.home()["loose.txt"]), ("alone", "alone"))
+            side = d.find("Pictures", 0)
+            d.drag(d.find("loose.txt", 0), (side.x, side.y))
+            self.assertEqual(d.home()["Pictures/loose.txt"], "alone")
+            trash = d.find("Trash", 0)
+            d.drag(next(x for x in d.labels() if x.text == "Work"), (trash.x, trash.y))
+            self.assertNotIn("Work", d.home())
+            # A drop outside every target changes nothing.
+            before = d.home()
+            d.drag(next(x for x in d.labels() if x.text == "Documents" and x.y > 200 and x.x > 400), (640, 560))
+            self.assertEqual(d.home(), before)
+
+    def test_navigation(self):
+        with Desk() as d:
+            self.folders(d)
+            d.tree("folder", "/home/Work/Deep")
+            d.tree("folder", "/home/Work/Deep/er")
+            d.item("Work", 2)
+            d.item("Deep", 2)
+            d.item("er", 2)
+            d.click("Work")  # the path bar
+            self.assertIn("plan.txt", d.items())
+            d.key("alt+left")
+            self.assertIn("This folder is empty", d.texts())
+            d.key("alt+left", "alt+left", "alt+left")
+            self.assertIn("loose.txt", d.items())
+            d.key("alt+right", "alt+right")
+            self.assertEqual(d.items(), ["er"])
+            d.key("backspace")
+            self.assertIn("plan.txt", d.items())
+            d.key("ctrl+l", "ctrl+a")
+            d.type("~/Work/file 10.txt\n")
+            self.assertIn("ten", d.texts())  # selected, with a preview
+            d.key("ctrl+l", "ctrl+a")
+            d.type("/nowhere\n")
+            self.assertIn("There is nothing at that path.", d.texts())
+            d.ask("open /home/Work/Deep")
+            self.assertEqual(d.items(), ["er"])
+            # A deleted folder falls back to the closest one that exists.
+            d.tree("remove", "/home/Work")
+            self.assertIn("loose.txt", d.items())
+
+    def test_sort_select_and_status(self):
+        with Desk() as d:
+            for name, size in (("b 10", 1), ("b 9", 3000), ("A", 200)):
+                d.ask(f"tree fill\t/home/Pictures/{name}.txt\t{size}")
+            d.key("super+e")
+            d.item("Pictures", 2)
+            self.assertEqual(d.items(), ["A.txt", "b 9.txt", "b 10.txt"])
+            d.click(d.find("Size", 0))
+            self.assertEqual(d.items(), ["b 10.txt", "A.txt", "b 9.txt"])
+            d.click("Size  ^")
+            self.assertEqual(d.items(), ["b 9.txt", "A.txt", "b 10.txt"])
+            d.click("Name")
+            d.item("A.txt")
+            d.press("ctrl")
+            d.item("b 10.txt")
+            d.press("ctrl", down=False)
+            self.assertIn("2 of 3 items selected, 201 B", d.texts())
+            d.press("shift")
+            d.item("b 9.txt")
+            d.press("shift", down=False)
+            self.assertIn("2 of 3 items selected, 2.9 KB", d.texts())
+            d.key("down", "ctrl+a", "delete")
+            self.assertEqual(d.items(), [])
+
+    def test_search_names_and_contents(self):
+        with Desk() as d:
+            self.folders(d)
+            d.tree("write", "/home/Work/ledger.txt", "Rent and food")
+            d.key("ctrl+f")
+            d.type("LEDGER")
+            self.assertEqual(d.items(), ["Work/ledger.txt"])
+            d.key("ctrl+a")
+            d.type("rent AND")
+            self.assertEqual(d.items(), ["Work/ledger.txt"])
+            d.item("Work/ledger.txt", 2)
+            self.assertIn("Notepad  -  ledger.txt", d.texts())
+            d.key("alt+f4")
+            d.item("Work/ledger.txt")
+            d.key("f2")
+            d.type("costs\n")
+            self.assertIn("Work/costs.txt", d.home())
+            d.key("ctrl+f", "ctrl+a")
+            d.type("zzz")
+            self.assertIn("Nothing matches your search", d.texts())
+
+    def test_settings_and_earlier_versions(self):
         with Desk(files=[NOTE, PLAN]) as d:
             d.key("super+e")
-            d.row("readme.txt")
-            d.click("Copy")
-            d.key("ctrl+a")
-            d.type("copy.txt\n")
-            self.assertEqual(d.files()["copy.txt"], NOTE[1])
-            d.click("Rename")
-            d.key("ctrl+a")
-            d.type("lab\n")  # taken, so the dialog stays
-            self.assertIn("Rename file", d.texts())
-            d.key("ctrl+a")
-            d.type("second.txt\n")
-            self.assertEqual(set(d.files()), {"readme.txt", "lab", "second.txt"})
-            d.row("readme.txt")
-            d.click("Delete")
-            d.key("esc")
-            self.assertIn("readme.txt", d.files())
-            d.click("Delete")
-            d.click("Delete")
-            self.assertNotIn("readme.txt", d.files())
-            d.click("Previous snapshot")
-            d.row("readme.txt")
-            self.assertIn("Missing from current files", d.texts())
+            d.click("System")
+            self.assertEqual(d.items(), ["lab", "readme.txt"])
+            self.assertIn("2 of 32 settings files   51 of 7,680 bytes", d.texts())
+            d.item("readme.txt")
+            d.key("delete")
+            self.assertEqual(set(d.files()), {"lab"})
+            d.click("Earlier versions")
+            d.item("readme.txt")
             d.click("Restore")
             self.assertEqual(d.files()["readme.txt"], NOTE[1])
-            # A name that exists again can only come back as a copy.
-            d.click("Previous snapshot")
-            d.row("lab")
-            d.click("Restore")
-            d.key("enter")
-            self.assertEqual(d.files()["lab.old"], PLAN[1])
+            # Settings and ordinary files copy into each other.
+            d.click("System")
+            d.item("readme.txt")
+            d.key("ctrl+c")
+            d.click("Pictures")
+            d.key("ctrl+v")
+            self.assertEqual(d.home()["Pictures/readme.txt"], NOTE[1])
+            # The break after the last line is no part of a setting.
+            d.tree("write", "/home/Pictures/web", "MS5VM001 2 2048 live 0\r\n")
+            d.click("Pictures")
+            d.item("web")
+            d.key("ctrl+c")
+            d.click("System")
+            d.key("ctrl+v")
+            self.assertEqual(d.files()["web"], "MS5VM001 2 2048 live 0")
+            d.item("lab", 2)
+            self.assertEqual(d.log[-1], "log open Virtual Machines")
+
+    def test_damage_is_announced(self):
+        with Desk() as d:
+            d.tree("write", "/home/a.txt", "one")
+            d.ask("damage 256")
+            self.assertIn("Your files were repaired at startup. The last change may be missing.", " ".join(d.texts()))
+            d.key("super+i")
+            d.click("Storage")
+            self.assertIn("Repaired. The last change may be missing", d.texts())
+            d.ask("damage 256")  # whole again
+            self.assertNotIn("Your files", " ".join(d.texts()))
+            d.ask("damage everything")
+            self.assertIn("Everything is read-only.", " ".join(d.texts()))
+            d.key("super+e")
+            self.assertIn("The stored data is damaged", " ".join(d.texts()))
+            d.key("super+n")
+            d.type("still here")
+            d.key("ctrl+s")
+            d.type("x\n")
+            self.assertIn("Save as", d.texts())  # nothing was lost or closed
 
     def test_keyboard_only(self):
-        with Desk(files=[("a", "1"), ("b", "2"), ("c", "3")]) as d:
-            d.key("super+e")
-            for _ in range(7):  # toolbar, search and tabs come first
-                d.key("tab")
-            d.key("tab", "down", "down", "delete", "enter")
-            self.assertEqual(set(d.files()), {"a", "b"})
-            d.key("up", "enter")
-            self.assertRegex(" ".join(d.texts()), r"Notepad  -  [ab]")
+        with Desk() as d:
+            self.folders(d)
+            d.key("end", "delete", "home")
+            self.assertNotIn("loose.txt", d.home())
+            d.type("w")  # letters jump to a name
+            d.key("enter", "down", "menu", "down", "enter")
+            self.assertIn("Notepad  -  file 10.txt", d.texts())
 
-    def test_search_and_full_volume(self):
-        files = [(f"file{i:02}", f"text {i}") for i in range(32)]
-        with Desk(files=files) as d:
+    def test_many_files(self):
+        with Desk() as d:
+            d.tree("folder", "/home/Pictures/many")
+            for i in range(300):
+                d.tree("write", f"/home/Pictures/many/file{i}", "x")
             d.key("super+e")
-            d.click("Search names and text")
-            d.type("TEXT 17")
-            self.assertEqual(self.rows(d), ["file17"])
-            d.key("super+n")
-            d.type("no room")
-            d.key("ctrl+s")
-            d.type("extra\n")
-            self.assertNotIn("extra", d.files())
-            self.assertIn("Save note", d.texts())
-
-    def rows(self, d):
-        """File names in the list, without the details beside it."""
-        labels = d.labels()
-        side = next(label for label in labels if label.text == "Previous snapshot")
-        return [t.text for t in labels if t.text.startswith("file") and t.x < side.x + side.w//2]
-
-    def test_wheel_and_scrollbar(self):
-        files = [(f"file{i:02}", "x") for i in range(30)]
-        with Desk(files=files) as d:
-            d.key("super+e")
-            first = d.find("file00", 0)
-            for _ in range(20):
+            d.ask("open /home/Pictures/many")
+            self.assertEqual(d.items()[:3], ["file0", "file1", "file2"])
+            self.assertIn("300 items", d.texts())
+            first = d.find("file0", 0)
+            for _ in range(200):
                 d.pointer(first.x, first.y + 60, wheel=1)
-            self.assertNotIn("file00", self.rows(d))
-            self.assertIn("file29", self.rows(d))
-            for _ in range(20):
-                d.pointer(first.x, first.y + 60, wheel=-1)
-            self.assertIn("file00", self.rows(d))
+            self.assertIn("file299", d.items())
+            d.key("home")
             size = next(label for label in d.labels() if label.text == "1 B")
-            lane = size.x + size.w//2 + 16  # right of the size column
-            d.drag((lane, first.y), (lane, first.y + 300))
-            self.assertIn("file29", self.rows(d))
+            lane = size.x + size.w//2 + 154  # right of the date column
+            d.drag((lane, first.y), (lane, first.y + 420))
+            self.assertIn("file299", d.items())
 
 
 class Calculator(unittest.TestCase):
@@ -365,7 +740,8 @@ class Machines(unittest.TestCase):
     def test_files_opens_the_chosen_plan(self):
         with Desk(files=[PLAN, ("web", "MS5VM001 2 2048 live 0")]) as d:
             d.key("super+e")
-            d.row("web", times=2)
+            d.click("System")
+            d.item("web", 2)
             self.assertEqual(d.log[-1], "log open Virtual Machines")
             self.assertIn("Stopped   Live ISO plan", d.texts())
 
@@ -510,9 +886,9 @@ class Windows(unittest.TestCase):
             d.click((87, 777))
             self.assertEqual(d.log[-1], "log open Files")
             d.click((87, 777))
-            self.assertNotIn("Current files", d.texts())
+            self.assertNotIn("New folder", d.texts())
             d.click((87, 777))
-            self.assertIn("Current files", d.texts())
+            self.assertIn("New folder", d.texts())
             d.click((28, 777))
             d.type("note")
             d.key("enter")
@@ -600,12 +976,12 @@ class Endurance(unittest.TestCase):
         (4, 640, 480, [NOTE, PLAN, config(wallpaper=2)]),
     )
 
-    def play(self, seed, width, height, files, steps=900):
+    def play(self, seed, width, height, files, steps=900, trace=None):
         rng = random.Random(seed)
         keys = ["enter", "esc", "tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
                 "delete", "backspace", "super", "shift+tab", "alt+tab", "alt+f4", "ctrl+esc", "menu",
                 *(f"super+{k}" for k in ("left", "right", "up", "down", "d", "e", "t", "n", "i")),
-                *(f"ctrl+{k}" for k in "acvxzysno")]
+                *(f"ctrl+{k}" for k in "acvxzysnofhdl"), "ctrl+shift+n", "alt+left", "f2", "shift+down", "shift+delete"]
         with Desk(width, height, files=files) as d:
             for step in range(steps):
                 kind = rng.random()
@@ -625,6 +1001,8 @@ class Endurance(unittest.TestCase):
                 else:
                     d.ask("print line of output\\n")
                 if step % 9 == 0:
+                    if trace:
+                        trace(d, step)
                     d.labels()
 
     def test_random_input(self):

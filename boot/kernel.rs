@@ -26,14 +26,16 @@ pub extern "win64" fn start() -> ! {
     unsafe {
         crate::task::timer();
     }
-    let Some(disk) = (unsafe { crate::disk::Disk::mount() }) else {
+    let Some(mut disk) = (unsafe { crate::disk::Disk::mount() }) else {
         print(b"FAIL root-ahci\r\n");
         crate::halt();
     };
-    let Some(fs) = (unsafe { crate::fs::Root::mount(disk) }) else {
+    unsafe { crate::home::start(&mut disk) };
+    let Some(mut fs) = (unsafe { crate::fs::Root::mount(disk) }) else {
         print(b"FAIL root-fs\r\n");
         crate::halt();
     };
+    fs.go_home();
     #[cfg(live)]
     print(b"MS5 LIVE root=ram - files disappear on power off or restart\r\n");
     #[cfg(not(live))]

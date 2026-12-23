@@ -79,11 +79,8 @@ impl Space {
             *(pt as *mut usize).add(2) = constants | 5 | NX;
             if crate::disk::reads_file(slot) {
                 let name = args.split(|&c| c == b' ').next().unwrap_or_default();
-                if let Some(text) = volume.read(name) {
-                    let dest = (stack as *mut u8).add(128);
-                    *dest = text.len() as u8;
-                    copy_nonoverlapping(text.as_ptr(), dest.add(1), text.len());
-                }
+                let dest = (stack as *mut u8).add(128);
+                *dest = volume.argument(name, &mut *dest.add(1).cast()) as u8;
             }
             volume.disk.load_app(
                 slot,

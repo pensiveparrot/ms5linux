@@ -1,6 +1,6 @@
 """Exercise the actual serial shell on an isolated disposable VM."""
 from pathlib import Path
-from build import ROOT_SECTORS, SNAPSHOT
+from build import HOME, ROOT_SECTORS, SNAPSHOT
 import re
 import socket
 from vdi import clone, compare, inspect_disk, read_sector, write_sector
@@ -20,6 +20,18 @@ VBOX = Path("C:/Program Files/Oracle/VirtualBox/VBoxManage.exe")
 
 def vbox(*args, check=True):
     return subprocess.run([VBOX, *args], check=check, capture_output=True, text=True)
+
+
+def shared(action, *args, **options):
+    """Suites that run side by side wait for each other's lock on the built disk."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            return action(*args, **options)
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def keyboard_demo(vm):
@@ -196,6 +208,19 @@ def exercise(conn, log, phase, token, vm):
         receive(b"FAIL root-fs\r\n", b"MS5 KERNEL boot-services=off")
         return
     startup = receive(b"ms5> ", b"MS5 KERNEL boot-services=off")
+    if phase == "control":
+        vbox("controlvm", vm, "screenshotpng", OUT/"prompt.png")
+        keyboard_demo(vm)
+        # A single socket read can contain all three keyboard exchanges.
+        demo = receive(b"42\r\n~ ms5> ", b"\r\n/home (ahci)\r\n")
+        if b"calc\r\nwc\r\ngrep\r\nvmem" not in demo:
+            raise RuntimeError("keyboard catalog output missing")
+        vbox("controlvm", vm, "screenshotpng", OUT/"console.png")
+    # The shell starts in /home. These phases work on the settings files at /.
+    if b"MS5 home=ahci ms5fs-v3\r\n" not in startup or not startup.endswith(b"\r\n~ ms5> "):
+        raise RuntimeError("home volume missing at startup")
+    conn.sendall(b"cd /\r")
+    receive(b"\r\nms5> ", b"cd /\r\n")
     if phase in DISPLAY_PHASES:
         if phase == "display-restart" and b"text: large, contrast\r\n" not in startup:
             raise RuntimeError("display preferences missing at startup")
@@ -417,13 +442,6 @@ def exercise(conn, log, phase, token, vm):
         receive(b"MS5 shutdown flushed\r\n", b"MS5 shutdown flushed")
         return wait_poweroff(vm)
     if phase == "control":
-        vbox("controlvm", vm, "screenshotpng", OUT/"prompt.png")
-        keyboard_demo(vm)
-        # A single socket read can contain all three keyboard exchanges.
-        demo = receive(b"42\r\nms5> ", b"/ (ahci)")
-        if b"calc\r\nwc\r\ngrep\r\nvmem" not in demo:
-            raise RuntimeError("keyboard catalog output missing")
-        vbox("controlvm", vm, "screenshotpng", OUT/"console.png")
         conn.sendall(b"clear\r")
         receive(b"ms5> ", b"\x1b[2J\x1b[H")
         vbox("controlvm", vm, "screenshotpng", OUT/"clear.png")
@@ -870,12 +888,13 @@ def exercise(conn, log, phase, token, vm):
             (b"calc 1 x 2", b"usage: calc"),
 
             (b"pwd", b"/ (ahci)"), absent,
-            (b"help", b"clear pwd ls df du [NAME] stat NAME"),
+            (b"help", b"write|append FILE TEXT cat head tail wc FILE ..."),
             (b"df", b"MS5FS002 disk generation=0 slots used=0 free=32\r\n"
                     b"Text bytes used=0 appendable=0 new-file capacity=7680"),
             (b"du", b"\r\n0 bytes total\r\n"),
             (b"stat missing", b"error: absent"),
-            (b"du ../bad", b"error: invalid name"),
+            (b"du bad!", b"error: invalid name"),
+            (b"du ../bad", b"error: absent"),
             (b"previous", b"error: no previous snapshot"),
             (b"previous | sort", b"error: no previous snapshot"),
             (b"ls | sort | tail", b"ls | sort | tail\r\nms5> "),
@@ -1028,7 +1047,7 @@ def exercise(conn, log, phase, token, vm):
             (b"cat absent > result", b"error: absent"),
             (b"cat alpha1 | paste -s | sort > result", b"error: paste must be last"),
             *((b"cat alpha1 " + bad, b"usage: > NAME") for bad in
-              (b">", b"> ../bad", b"> result > alpha", b">>> result", b"> result | sort")),
+              (b">", b"> bad!", b"> result > alpha", b">>> result", b"> result | sort")),
             (b"cat result", b"\r\nfirst,secondfirst\r\n"),
             (b"previous result", b"\r\nfirst,second\r\n"),
             (b"previous result > result", b"flushed"),
@@ -1084,7 +1103,8 @@ def exercise(conn, log, phase, token, vm):
             *((f"write f{i} value{i}".encode(), b"flushed") for i in range(7,33)),
             (b"cp three six", b"error: full"),
             (b"write six 6", b"error: full"),
-            (b"write ../bad 0", b"error: invalid name"),
+            (b"write bad! 0", b"error: invalid name"),
+            (b"write ../bad 0", b"error: full"),
             (b"write marker " + b"x"*100, b"error: line too long"),
             (b"ls", b"\r\nmarker\r\nnote\r\nthree\r\nfour\r\nfive\r\n"),
             (b"ls | sort | head", b"\r\nf10\r\nf11\r\nf12\r\nf13\r\nf14\r\nf15\r\nf16\r\nf17\r\nf18\r\nf19\r\nms5> "),
@@ -1296,21 +1316,21 @@ def migrated_boot():
         fixture = Disk()
         fixture.put(ESP + LENGTH, legacy(8, b"previous") + legacy(9, b"saved from v1"))
         fixture.write(source)
-        migrate(source, target)
+        shared(migrate, source, target)
         try:
             boot(target, "migrated", b"")
         finally:
             vbox("closemedium", "disk", target, check=False)
 
 
-def run_copy(image, phases, token, runner=exercise):
+def run_copy(image, phases, token, runner=exercise, ram_mib=4096):
     disk = OUT/(uuid.uuid4().hex + ".vdi")
     # Boot fixed clones for the control pair and dynamic clones for persistence.
-    clone(image, disk, fixed=phases[0] == "control")
+    shared(clone, image, disk, fixed=phases[0] == "control")
     try:
         if phases[0] in ("write", "control"):
-            # Unpartitioned space between the app catalog and the backup GPT.
-            sector = 110 * 2048
+            # Unpartitioned space between the programs and the home volume.
+            sector = HOME - 1
             marker = token.ljust(512, b"\0")
             if read_sector(disk, sector) != bytes(512):
                 raise ValueError("expected an unused test sector")
@@ -1320,7 +1340,7 @@ def run_copy(image, phases, token, runner=exercise):
             if phase in ("recover", "rollback-damage", "rollback-mirror", "invalid",
                          "bad-app", "bad-extra", "duplicate-extra"):
                 survivor = damage(disk, phase, survivor)
-            boot(disk, phase, token, runner)
+            boot(disk, phase, token, runner, ram_mib=ram_mib)
         if phases[0] in ("write", "control"):
             vbox("closemedium", "disk", disk, check=False)
             if read_sector(disk, sector) != marker:
@@ -1356,7 +1376,7 @@ def compact_boot(image, token):
     with TemporaryDirectory(dir=OUT) as folder:
         fixed = Path(folder)/"fixed.vdi"
         compact = Path(folder)/"compact.vdi"
-        original = clone(image, fixed, fixed=True)
+        original = shared(clone, image, fixed, fixed=True)
         scan = inspect_disk(fixed, scan=True)
         review = clone(fixed, compact, fixed=False, review=True)
         if (scan["dynamic_clone_bytes"] != review["file_bytes"]
@@ -1384,7 +1404,7 @@ def compact_boot(image, token):
         finally:
             vbox("closemedium", "disk", rebuilt, check=False)
         sparse = Path(folder)/"sparse.vdi"
-        clone(image, sparse)
+        shared(clone, image, sparse)
         try:
             boot(sparse, "vm-packed", token, ram_mib=1024)
         finally:
@@ -1398,7 +1418,7 @@ def compact_boot(image, token):
         finally:
             vbox("closemedium", "disk", imported, check=False)
         maximum = Path(folder)/"maximum.vdi"
-        clone(image, maximum)
+        shared(clone, image, maximum)
         try:
             boot(maximum, "vm-max", token, ram_mib=1024)
             vbox("closemedium", "disk", maximum, check=False)
@@ -1409,21 +1429,12 @@ def compact_boot(image, token):
             boot(maximum, "vm-compact-reopen", token, ram_mib=1024)
         finally:
             vbox("closemedium", "disk", maximum, check=False)
-        if not compare(image, fixed)["equal"]:
+        if not shared(compare, image, fixed)["equal"]:
             raise RuntimeError("guest edits changed the fixed source")
         print("PASS standalone compact clone review and cold restart")
 
 
-def run():
-    token = uuid.uuid4().hex.encode()
-    for phases in [("control", "local"), ("write", "restart", "recover", "repaired", "shutdown", "reboot"), ("bad-app",), ("invalid",)]:
-        run_copy(OUT/"ms5linux-x86_64.vdi", phases, token)
-    compact_boot(OUT/"ms5linux-x86_64.vdi", token)
-    run_copy(OUT/"ms5linux-x86_64.vdi", ROLLBACK_PHASES, token)
-    run_copy(OUT/"ms5linux-x86_64.vdi", DISPLAY_PHASES, token)
-    for phase in MODES:
-        run_copy(OUT/"ms5linux-x86_64.vdi", (phase,), token)
-    migrated_boot()
+def extended_boot(token):
     from tempfile import TemporaryDirectory
     from extend import extend
     with TemporaryDirectory(dir=OUT) as directory:
@@ -1433,9 +1444,33 @@ def run():
             run_copy(extended, (phase,), token)
 
 
+def copies(*sequences):
+    return lambda token: [run_copy(OUT/"ms5linux-x86_64.vdi", phases, token) for phases in sequences]
+
+
+# No group depends on another, so several can run at the same time.
+GROUPS = {
+    "console": copies(("control", "local"), ("bad-app",), ("invalid",)),
+    "files": copies(("write", "restart", "recover", "repaired", "shutdown", "reboot")),
+    "transfer": lambda token: compact_boot(OUT/"ms5linux-x86_64.vdi", token),
+    "history": copies(ROLLBACK_PHASES, DISPLAY_PHASES),
+    "modes": copies(*((phase,) for phase in MODES)),
+    "upgrade": lambda token: (migrated_boot(), extended_boot(token)),
+}
+
+
+def run(groups=GROUPS):
+    token = uuid.uuid4().hex.encode()
+    for group in groups:
+        GROUPS[group](token)
+
+
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("groups", nargs="*", choices=GROUPS, help="run only these groups (default: all)")
     try:
-        run()
+        run(parser.parse_args().groups or GROUPS)
     except subprocess.CalledProcessError as error:
         print(error.stderr)
         raise

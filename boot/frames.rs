@@ -85,3 +85,75 @@ impl Drop for Frame {
         }
     }
 }
+
+/// Neighboring frames that one command borrows as a single buffer.
+pub struct Run {
+    start: usize,
+    count: usize,
+}
+
+impl Run {
+    pub fn take(bytes: usize) -> Option<Self> {
+        let count = bytes.div_ceil(PAGE).max(1);
+        let map = unsafe { &mut *addr_of_mut!(AVAILABLE) };
+        let (mut start, mut length) = (0usize, 0usize);
+        for (index, &word) in (0..WORDS).zip(map.iter()) {
+            for bit in 0..64 {
+                if word >> bit & 1 == 0 {
+                    length = 0;
+                    if word >> bit == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                if length == 0 {
+                    start = index * 64 + bit;
+                }
+                length = length.wrapping_add(1);
+                if length == count {
+                    return unsafe { Self::claim(start, count) };
+                }
+            }
+        }
+        None
+    }
+
+    unsafe fn claim(start: usize, count: usize) -> Option<Self> {
+        for frame in start..start.wrapping_add(count) {
+            let word = (*addr_of_mut!(AVAILABLE)).get_mut(frame / 64)?;
+            *word &= !(1 << (frame % 64));
+        }
+        FREE = FREE.checked_sub(count)?;
+        let run = Self { start: start.wrapping_mul(PAGE), count };
+        write_bytes(run.start as *mut u8, 0, count.wrapping_mul(PAGE));
+        Some(run)
+    }
+
+    pub fn view(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.start as *const u8, self.count.wrapping_mul(PAGE)) }
+    }
+
+    pub fn bytes(&mut self) -> &mut [u8] {
+        // Identity mapped, and owned until the run is dropped.
+        unsafe { core::slice::from_raw_parts_mut(self.start as *mut u8, self.count.wrapping_mul(PAGE)) }
+    }
+
+    /// The buffer as text references. Zeroed memory is not a valid reference,
+    /// so every entry starts out as an empty slice.
+    pub fn rows<'a>(&mut self) -> &mut [&'a [u8]] {
+        let room = self.count.wrapping_mul(PAGE) / core::mem::size_of::<&[u8]>();
+        let first = self.start as *mut &[u8];
+        for index in 0..room {
+            unsafe { first.add(index).write(&[]) };
+        }
+        unsafe { core::slice::from_raw_parts_mut(first, room) }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        for index in 0..self.count {
+            unsafe { release(self.start.wrapping_add(index.wrapping_mul(PAGE))) };
+        }
+    }
+}

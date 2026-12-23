@@ -26,7 +26,21 @@ def exercise(conn, log, phase, tokens, vm):
 
     conn.settimeout(45)
     prompt(b"MS5 user-shell abi=1 bounds=ok")
-    if phase == "rescue-seed":
+    seeding = phase == "rescue-seed"
+    # Recovery of settings files must also carry the home volume over.
+    note = b'"Kept here/saved note.txt"'
+    if seeding:
+        conn.sendall(b'mkdir "Kept here"\r')
+        prompt(b"\r\n~ ms5> ")
+        conn.sendall(b"write " + note + b" " + tokens[-1] + b" at home\r")
+        prompt(b"\r\n~ ms5> ")
+    conn.sendall(b"cat " + note + b"\r")
+    prompt(b" at home\r\n~ ms5> ")
+    conn.sendall(b"check\r")
+    prompt(b"every checksum matches")
+    conn.sendall(b"cd /\r")
+    prompt(b"cd /\r\nms5> ")
+    if seeding:
         for token in tokens:
             conn.sendall(b"write profile " + token + b"\r")
             prompt(b"flushed\r\n")
@@ -245,7 +259,7 @@ def run(ram_mib=4096):
         for phase, generation, token in (("latest", None, tokens[1]), ("previous", 1, tokens[0])):
             target = Path(directory)/(phase+".vdi")
             result = rescue(source, target, generation)
-            if (result["primary_gpt"] or not result["backup_gpt"]
+            if (result["primary_gpt"] or not result["backup_gpt"] or result["home"]["items"] < 8
                     or result["selected"] != (generation or 2) or digest(source) != before):
                 raise RuntimeError("wrong recovery state")
             try:

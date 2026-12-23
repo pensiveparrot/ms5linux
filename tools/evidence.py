@@ -11,7 +11,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from build import OUT, ROOT
 from desktop_smoke import DISPLAYS
 from extend import extend
-from install_smoke import SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
+from folder_smoke import PHASES as FOLDER_PHASES
+from install_smoke import PARTS as INSTALL_PARTS, SECTOR_CUTS, STAGES as INSTALL_STAGES, TEARS
 from ms5p_outage import outage_report
 from power_test import TRIALS, verify_trial
 from reproduce import LOCK, portable_map, reproduce
@@ -79,6 +80,8 @@ def evidence_files():
     for phase in ("live", "live-control", "import-live", "import-diskless"):
         yield OUT/f"{phase}.log"
         yield OUT/f"{phase}.png"
+    for phase in FOLDER_PHASES:
+        yield OUT/f"{phase}.log"
     yield OUT/"desktop.json"
     yield OUT/"desktop-fallback.png"
     for phase in DISPLAYS:
@@ -121,24 +124,56 @@ def verify_sector_cuts(files):
             raise ValueError(f"wrong installer checkpoint: {phase}")
 
 
+DESKTOP_STEPS = (
+    b"MS5 desktop: ready\r\n", b"MS5 desktop: saved /home/Documents/list.txt\r\n", b"Eggs & \"tea\"\r\n",
+    b"MS5 desktop: created Photos\r\n", b"MS5 desktop: Moved 1 item to Photos.",
+    b"MS5 desktop: Undone for 1 item.\r\n", b"MS5 desktop: renamed to essentials.txt\r\n",
+    b"MS5 desktop: Moved to trash: 1 item.", b"MS5 desktop: Restored 1 item.",
+    b"MS5 desktop: edit /home/Documents/Getting started.txt\r\n", b"MS5 desktop: checked storage\r\n",
+    b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\n~ ms5> ",
+    b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n",
+    b"MS5 desktop: saved /home/Documents/thought.txt\r\n", b"Not saved yet\r\n~ ms5> ",
+    b"MS5 desktop: shut down\r\nMS5 shutdown discarding RAM files\r\n",
+)
+DESKTOP_FRAMES = 27
+
+
 def verify_desktop(files):
     """Matched frames must come from the packaged images and cover each display."""
     report = json.loads(files["build/desktop.json"])
     for name, digest in report["media"].items():
         if sha256(files[f"build/{name}"]).hexdigest() != digest:
             raise ValueError(f"desktop evidence covers another image: {name}")
-    if len(report["media"]) != 2 or len(report["frames"]) < 19:
+    if len(report["media"]) != 2 or len(report["frames"]) < DESKTOP_FRAMES:
         raise ValueError("incomplete desktop evidence")
     log = files["build/desktop-main.log"]
-    steps = (b"MS5 desktop: ready\r\n", b"MS5 desktop: saved list.txt\r\n", b"Eggs & \"tea\"\r\n",
-             b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\nms5> ",
-             b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n",
-             b"MS5 desktop: shut down\r\nMS5 shutdown discarding RAM files\r\n")
-    places = [log.find(step) for step in steps]
+    places = [log.find(step) for step in DESKTOP_STEPS]
     if -1 in places or places != sorted(places):
         raise ValueError("missing desktop workflow step")
-    if b"Written in a window\r\n" not in files["build/desktop-start.log"].split(b"MS5 desktop: ready\r\n")[-1]:
+    restarted = files["build/desktop-start.log"].split(b"MS5 desktop: ready\r\n")[-1]
+    if b"Written in a window\r\n" not in restarted or b"every checksum matches\r\n" not in restarted:
         raise ValueError("missing desktop file after a cold boot")
+
+
+def verify_folders(files):
+    """Folders work in memory and on disk, survive a restart and report damage."""
+    live, disk, restart, damaged, fallback, repaired, absent = (files[f"build/{phase}.log"] for phase in FOLDER_PHASES)
+    for log, saved in ((live, b"saved in RAM only\r\n"), (disk, b"flushed\r\n")):
+        for step in (b'mkdir -p Work/2027/"Q1 plans"\r\n' + saved,
+                     b"mv Work Work/inside\r\nerror: destination is inside the folder\r\n",
+                     b"cat words.txt | sort | uniq -c\r\n1 apple\r\n2 pear\r\n",
+                     b"\r\n/home/Work/Plans\r\n" + saved, b"trash empty\r\n" + saved,
+                     b"error: pipelines hold up to 4 MiB of text\r\n", b"check\r\nevery checksum matches\r\n"):
+            if step not in log:
+                raise ValueError(f"missing folder evidence: {step!r}")
+    if (b"WARN" in restart or b"error: full\r\n" not in restart
+            or b"tree Work\r\n/home/Work\r\n  2027/\r\n    first note.txt\r\n  lab\r\n" not in restart
+            or b"damaged items=1 first=/home/" not in damaged or b"cat last.txt\r\nafter\r\n" not in damaged
+            or b"WARN home was repaired. The last change may be missing\r\n" not in fallback
+            or b"cat last.txt\r\nbefore\r\n" not in fallback
+            or b"WARN" in repaired or b"cat last.txt\r\nagain\r\n" not in repaired
+            or b"MS5 home=absent\r\n" not in absent or b"cat note\r\nworks\r\n" not in absent):
+        raise ValueError("missing folders after a restart, damage or an older layout")
 
 
 def verify_plan_audit(files):
@@ -391,7 +426,7 @@ def package():
         log = files[f"build/{phase}.log"]
         match = re.search(rb"write session ([0-9a-f]{32})\r\nsaved in RAM only", log)
         if (not match or b"MS5 LIVE root=ram" not in log or b"cat session\r\nerror: absent" not in log
-                or b"LOCAL FILES     6 / 6\r\n\r\n> fox" not in log
+                or b"SETTINGS FILES  6 / 6\r\n\r\n> fox" not in log
                 or b"cat bee\r\nitem-bee!\r\n" not in log
                 or b"DELETED     1 / 1\r\n  memoir    240 bytes" not in log
                 or b"Restore snap.23\r\nMissing files=24" not in log
@@ -615,8 +650,9 @@ def package():
 
     setup = sha256(files["build/ms5linux-installer-x86_64.iso"]).hexdigest()
     media = files["build/install-media.log"].splitlines()
-    if (len(media) != 2 or media[0] != f"Installer SHA256 {setup}".encode()
-            or not re.fullmatch(rb"Unchanged control VDI SHA256 [0-9a-f]{64}", media[1])):
+    if (len(media) != 1 + len(INSTALL_PARTS) or media[0] != f"Installer SHA256 {setup}".encode()
+            or len(set(media[1:])) != len(INSTALL_PARTS)
+            or not all(re.fullmatch(rb"Unchanged control VDI SHA256 [0-9a-f]{64}", line) for line in media[1:])):
         raise ValueError("wrong installer evidence")
     for phase, expected in (("install-cancel", b"MS5 installation cancelled"),
                             ("install-wrong-id", b"MS5 installation cancelled"),
@@ -635,6 +671,7 @@ def package():
         if stop not in log or b"ERASE " in log or b"MS5 installation verified" in log:
             raise ValueError(f"missing refusal of torn sector: {stage}")
     verify_desktop(files)
+    verify_folders(files)
     verify_sector_cuts(files)
     cuts = ["install-cache"]
     for stage in INSTALL_STAGES:
@@ -744,7 +781,7 @@ def package():
             or b"ms5> calc 9 * 9\r\n81\r\n" not in edits):
         raise ValueError("missing keyboard or serial command history evidence")
     restart = files["build/restart.log"]
-    if (b"clear pwd ls df du [NAME] stat NAME" not in edits
+    if (b"write|append FILE TEXT cat head tail wc FILE ..." not in edits
             or b"changes previous [NAME] restore NAME DEST" not in edits
             or b"draft bytes=7 appendable=233 previous-bytes=5" not in edits
             or b"slots used=32 free=0\r\nText bytes used=726 appendable=6954 new-file capacity=0" not in restart

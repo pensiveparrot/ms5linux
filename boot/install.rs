@@ -135,6 +135,7 @@ impl Target {
                 2048 => b"2048",
                 5155 => b"5155",
                 198656 => b"198656",
+                200704 => b"200704",
                 134217695 => b"134217695",
                 _ => b"",
             };
@@ -518,7 +519,7 @@ pub unsafe fn run(system: &System, bs: &Services) -> ! {
     show(system, &target.label);
     show(
         system,
-        b"\r\nErase prepared disk. Back up first. GPT: 96 MiB EFI, 17 KiB root, 42.5 KiB apps.\r\n",
+        b"\r\nErase prepared disk. Back up first.\r\nGPT: 96 MiB EFI, 17 KiB root, 42.5 KiB apps, 63.9 GiB home.\r\n",
     );
     show(
         system,

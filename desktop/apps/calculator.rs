@@ -426,7 +426,7 @@ impl Calculator {
             };
             if press.ctrl(b'c') {
                 let shown = if self.coding { self.digits(self.word, self.base) } else { self.shown() };
-                shared.clip = shown;
+                ui.clip.set(shown.as_str());
                 shared.toast(crate::shared::Tone::Good, &["Copied ", shown.as_str()]);
                 ui.handled = true;
             }

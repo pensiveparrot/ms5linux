@@ -4,12 +4,14 @@ use crate::{
     gfx::{rect, rgba, Rect},
     icons::Icon,
     keys::Key,
+    path::Path,
     shared::{App, Shared},
     typeface::Align,
-    ui::{Kind, Ui},
+    ui::{Input, Kind, Ui},
 };
 
 pub mod calculator;
+pub mod chooser;
 pub mod files;
 pub mod machines;
 pub mod monitor;
@@ -41,7 +43,7 @@ impl Apps {
 
     pub fn opened(&mut self, app: App) {
         match app {
-            App::Files => self.files = files::Files::new(),
+            App::Files => self.files.reset(),
             App::Machines => self.machines = machines::Machines::new(),
             _ => {}
         }
@@ -91,24 +93,24 @@ pub enum Answer {
     Confirm,
 }
 
-/// Asks for a file name.
+/// Asks for the name of an item in a folder.
 #[derive(Clone, Copy)]
 pub struct Prompt {
     pub editor: Editor,
     title: &'static str,
     action: &'static str,
+    folder: Path,
 }
 
 impl Prompt {
-    pub fn new(title: &'static str, action: &'static str, start: &str) -> Self {
-        let mut editor = Editor::new(crate::abi::NAME_BYTES);
+    pub fn new(title: &'static str, action: &'static str, start: &str, folder: Path) -> Self {
+        let mut editor = Editor::new(if folder.in_home() { 255 } else { crate::abi::NAME_BYTES });
         editor.set(start);
-        editor.select_all();
-        Self { editor, title, action }
-    }
-
-    pub fn name(&self) -> &str {
-        self.editor.text.as_str()
+        // Typing replaces the name but keeps the suffix.
+        let dot = start.bytes().rposition(|b| b == b'.').filter(|&i| i != 0);
+        editor.caret = dot.unwrap_or(start.len());
+        editor.anchor = 0;
+        Self { editor, title, action, folder }
     }
 
     pub fn run(&mut self, ui: &mut Ui, area: Rect) -> Answer {
@@ -116,10 +118,10 @@ impl Prompt {
         let look = ui.look;
         ui.styled(&look.title, inner.cut_top(look.u(28)), self.title, look.c.text, Align::Left);
         let hint = inner.cut_top(look.u(24));
-        ui.note(hint, "1 to 16 letters, digits, dots, dashes or underscores");
+        ui.note(hint, if self.folder.in_home() { "Up to 255 bytes, without slashes" } else { "1 to 16 letters, digits, dots, dashes or underscores" });
         let entered = ui.field(inner.cut_top(look.u(34)), &mut self.editor, "File name");
         let mut line = inner.cut_bottom(look.u(34));
-        let good = crate::shared::valid_name(self.editor.text.as_str());
+        let good = crate::shared::allowed(&self.folder, self.editor.text.as_str());
         let confirmed = ui.button(line.cut_right(look.u(110)), Some(Icon::Check), self.action, Kind::Primary, good);
         line.cut_right(look.u(10));
         let canceled = ui.button(line.cut_right(look.u(92)), None, "Cancel", Kind::Plain, true) || escaped(ui);
@@ -130,6 +132,79 @@ impl Prompt {
         } else {
             Answer::Waiting
         }
+    }
+}
+
+/// Menu inside a window, opened by a right click or the menu key.
+#[derive(Clone, Copy)]
+pub struct Popup {
+    pub at: (i32, i32),
+    choice: usize,
+}
+
+/// Label, icon, shortcut and whether the entry can be used.
+pub type Choice<'a> = (&'a str, Icon, &'a str, bool);
+
+impl Popup {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self { at: (x, y), choice: usize::MAX }
+    }
+
+    /// The chosen entry, or the number of entries if the menu was dismissed.
+    pub fn run(&mut self, ui: &mut Ui, area: Rect, items: &[Choice]) -> Option<usize> {
+        let look = ui.look;
+        let c = look.c;
+        let row = look.u(30).min((area.h - look.u(12)) / items.len().max(1) as i32);
+        let (w, h) = (look.u(262).min(area.w), row * items.len() as i32 + look.u(10));
+        let card = rect(self.at.0.min(area.right() - w).max(area.x), self.at.1.min(area.bottom() - h).max(area.y), w, h);
+        if ui.painting() {
+            ui.g.shadow(card, 16, 170, 0);
+        }
+        ui.card(card, c.side);
+        let mut inner = card.shrink(look.u(5));
+        let mut picked = None;
+        if let Some(press) = ui.key() {
+            let step = |from: usize, forward: bool| {
+                let count = items.len();
+                (1..=count).map(|n| if forward { from.wrapping_add(n) % count.max(1) } else { (from.min(count) + count - n % count.max(1)) % count.max(1) })
+                    .find(|&i| items.get(i).is_some_and(|item| item.3)).unwrap_or(from)
+            };
+            match press.key {
+                Key::Down => self.choice = step(self.choice, true),
+                Key::Up => self.choice = step(self.choice, false),
+                Key::Enter => picked = Some(self.choice).filter(|&i| items.get(i).is_some_and(|item| item.3)),
+                Key::Escape | Key::Menu => picked = Some(items.len()),
+                _ => {}
+            }
+            ui.handled = true;
+            ui.touch();
+        }
+        for (i, &(label, icon, keys, enabled)) in items.iter().enumerate() {
+            let line = inner.cut_top(row);
+            if enabled {
+                let reply = ui.row(line, self.choice == i);
+                if reply.clicked {
+                    picked = Some(i);
+                }
+                if ui.input == Input::Move && ui.over(line) {
+                    self.choice = i;
+                }
+            } else {
+                ui.skip(1);
+            }
+            let ink = if enabled { c.text } else { crate::gfx::blend(c.side, c.muted, 120) };
+            let size = look.u(16);
+            ui.icon(icon, rect(line.x + look.u(8), line.y + (line.h - size) / 2, size, size), if enabled { c.muted } else { ink });
+            let room = rect(line.x + look.u(32), line.y, line.w - look.u(42), line.h);
+            ui.text(room, label, ink, Align::Left);
+            ui.styled(&look.small, room, keys, c.muted, Align::Right);
+        }
+        if matches!(ui.input, Input::Press { .. } | Input::Context) && !card.has(ui.x, ui.y) {
+            ui.handled = true;
+            ui.touch();
+            picked = Some(items.len());
+        }
+        picked
     }
 }
 

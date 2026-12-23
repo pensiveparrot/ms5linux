@@ -15,13 +15,13 @@ LOCK = ROOT/"tools/build-lock.json"
 # Compile flags, then generated files that each payload embeds.
 EFI_VARIANTS = {
     "boot": ((), ("build/desktop.bin",)),
-    "live/boot": (("live",), ("build/live/programs.bin", "build/desktop.bin")),
+    "live/boot": (("live",), ("build/live/programs.bin", "build/desktop.bin", "build/home.bin")),
     "installer/boot": (("installer",), ("build/installer/plan.bin",)),
     "recovery/boot": (("live", "recovery"), ("build/live/programs.bin", "build/recovery/gpt.bin")),
 }
 USER_PROGRAMS = ("desktop", "shell", *PROGRAMS)
 OUTPUTS = {
-    "build/apps.idx", "build/live/programs.bin", "build/installer/plan.bin",
+    "build/apps.idx", "build/home.bin", "build/live/programs.bin", "build/installer/plan.bin",
     "build/recovery/gpt.bin", "build/ms5linux-x86_64.vdi", "build/ms5linux-x86_64.iso",
     "build/ms5linux-installer-x86_64.iso", "build/ms5linux-recovery-x86_64.iso",
     *(f"build/{name}.bin" for name in USER_PROGRAMS),

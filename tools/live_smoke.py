@@ -34,7 +34,10 @@ def exercise(conn, log, phase, token, vm):
         receive(prompt, b"MS5 desktop closed. Type desktop or press F7 to reopen it.")
     else:  # keep the desktop open during the whole session
         conn.sendall(b"\r")
-        receive(prompt, b"\r\nms5> ")
+        receive(prompt, b"\r\n~ ms5> ")
+    # The shell starts in /home. This session works on the settings files at /.
+    conn.sendall(b"cd /\r")
+    receive(prompt, b"cd /\r\nms5> ")
     conn.sendall(b"vm ca\t\r")
     receive(prompt, b"vm caps\r\nOffline profile only. Native VM execution unavailable.\r\n"
             b"CPU features visible to ms5linux\r\nVMX not exposed\r\nSVM not exposed\r\n"
@@ -51,7 +54,7 @@ def exercise(conn, log, phase, token, vm):
     conn.sendall(b"deleted\r")
     receive(prompt, b"No previous snapshot.")
     conn.sendall(b"files\r")
-    receive(prompt, b"No files yet. Use new NAME to create one.")
+    receive(prompt, b"No settings files yet. For your files under /home use ls.")
     conn.sendall(b"previous\r")
     receive(prompt, b"error: no previous snapshot")
     # Browse up through the first row, cross columns and wrap down to calc.
@@ -169,8 +172,8 @@ def exercise(conn, log, phase, token, vm):
         # Create in reverse order. Browsing must sort without changing disk order.
         *[(b"write " + name + b" item-" + name, b"saved in RAM only")
           for name in (b"fox", b"elm", b"dog", b"cat", b"bee", b"ant")],
-        (b"fil\t\r\x07", b"LOCAL FILES     1 / 6\r\n\r\n> ant"),
-        (b"\x0c\x1b[A\x07", b"LOCAL FILES     6 / 6\r\n\r\n> fox"),
+        (b"fil\t\r\x07", b"SETTINGS FILES  1 / 6\r\n\r\n> ant"),
+        (b"\x0c\x1b[A\x07", b"SETTINGS FILES  6 / 6\r\n\r\n> fox"),
         (b"files\r\x1b[C\x1b[D\x07", b"Preview\r\n  item-ant"),
         (b"files\r\x1b[F\x1b[B\x1b[B\r!", b"saved in RAM only"),
         (b"cat bee", b"\r\nitem-bee!\r\n"),
@@ -179,7 +182,7 @@ def exercise(conn, log, phase, token, vm):
         # Enter cannot open an old version for editing. Space restores the filtered list.
         (b"files item-\r\x1b[B \t\r \x07", b"PREVIOUS    bee\r\n\r\n8 bytes\r\n\r\nitem-bee\r\n"),
         (b"files item-\r\x1b[B \t \x07", b"Space  List     Up/Down  Move\r\n"
-         b"  Tab    Current  Esc      Close\r\n  C      Copy previous as\r\n\x1b[2J\x1b[H  LOCAL FILES     2 / 6\r\n  Search: item-"),
+         b"  Tab    Current  Esc      Close\r\n  C      Copy previous as\r\n\x1b[2J\x1b[H  SETTINGS FILES  2 / 6\r\n  Search: item-"),
         (b"files bee\r \tColdbee", b"Restore as> oldbee\r\nsaved in RAM only"),
         (b"cat oldbee bee", b"\r\nitem-bee\r\nitem-bee!\r\n"),
         (b"files oldbee\rrbee", b"error: exists"),
@@ -193,7 +196,7 @@ def exercise(conn, log, phase, token, vm):
         (b"cat archive copy", b"\r\nitem-bee\r\nitem-bee\r\n"),
         # Both copies contain item-bee, with archive before bee and copy.
         (b"files item-bee\r\x1b[Bdn\x07", b"Any other key  Cancel\r\n\x1b[2J\x1b[H"
-         b"  LOCAL FILES     2 / 3\r\n  Search: item-bee"),
+         b"  SETTINGS FILES  2 / 3\r\n  Search: item-bee"),
         (b"cat bee", b"\r\nitem-bee!\r\n"),
         (b"files copy\r d\r\x07", b"Delete copy?"),
         (b"files copy\r \tdy\x07", b"Not in the previous snapshot."),
@@ -208,7 +211,7 @@ def exercise(conn, log, phase, token, vm):
         (b"cat copy", b"error: absent"),
         (b"files ITEM", b"No matching files."),
         (b"files item-\r\x1b[C\x07", b"Search: item-\r\n> fox"),
-        (b"files o\r\x1b[B\x07", b"LOCAL FILES     2 / 2\r\n  Search: o"),
+        (b"files o\r\x1b[B\x07", b"SETTINGS FILES  2 / 2\r\n  Search: o"),
         (b"files -d\r\r saved", b"saved in RAM only"),
         (b"cat dog", b"\r\nitem-dog saved\r\n"),
         (b"files dog saved\r\x07", b"Search: dog saved\r\n> dog"),

@@ -21,6 +21,9 @@ pub enum Icon {
     Plan,
     DiskImage,
     Config,
+    Folder,
+    /// A file that is not known to hold text.
+    Blank,
     // Symbols take the color of the text beside them.
     Plus,
     Pencil,
@@ -42,6 +45,17 @@ pub enum Icon {
     Caret,
     Pointer,
     Keyboard,
+    Forward,
+    Up,
+    Home,
+    Cut,
+    Paste,
+    NewFolder,
+    Panel,
+    Gear,
+    Next,
+    Previous,
+    Redo,
 }
 
 /// Symbol strokes on a 16 unit grid.
@@ -67,6 +81,17 @@ fn path(icon: Icon) -> &'static str {
         Icon::Caret => "8,3 8,13 / 5.8,2.4 7,2.4 8,3.4 9,2.4 10.2,2.4 / 5.8,13.6 7,13.6 8,12.6 9,13.6 10.2,13.6",
         Icon::Pointer => "4,2.4 4,12.4 6.7,10 8.5,13.8 10.3,13 8.6,9.3 12.2,9 z",
         Icon::Keyboard => "1.8,4:1.4 14.2,4:1.4 14.2,12:1.4 1.8,12:1.4 z / 5,9.4 11,9.4 / 4.4,6.7 4.5,6.7 / 6.8,6.7 6.9,6.7 / 9.2,6.7 9.3,6.7 / 11.6,6.7 11.7,6.7",
+        Icon::Forward => "6,3.6 10.4,8 6,12.4",
+        Icon::Up => "8,13 8,3.4 / 4,7.4 8,3.4 12,7.4",
+        Icon::Home => "2.4,8 8,2.8 13.6,8 / 4.2,6.6 4.2,13.2 11.8,13.2 11.8,6.6 / 6.8,13.2 6.8,9.6 9.2,9.6 9.2,13.2",
+        Icon::Cut => "4.4,2.4 10.6,11 / 11.6,2.4 5.4,11 / 2.4,10.6:1.6 5.6,10.6:1.6 5.6,13.8:1.6 2.4,13.8:1.6 z / 10.4,10.6:1.6 13.6,10.6:1.6 13.6,13.8:1.6 10.4,13.8:1.6 z",
+        Icon::Paste => "5.4,3.4 3,3.4 3,13.6 13,13.6 13,3.4 10.6,3.4 / 5.4,2.2 10.6,2.2 10.6,5 5.4,5 z / 5.6,8 10.4,8 / 5.6,10.8 10.4,10.8",
+        Icon::NewFolder => "9,12.6 2.2,12.6 2.2,3.6 6,3.6 7.6,5.4 13.8,5.4 13.8,8 / 12,9.6 12,14.4 / 9.6,12 14.4,12",
+        Icon::Panel => "2.2,3:1.2 13.8,3:1.2 13.8,13:1.2 2.2,13:1.2 z / 9.6,3 9.6,13",
+        Icon::Gear => "5,5:3 11,5:3 11,11:3 5,11:3 z / 8,1.8 8,4.4 / 8,11.6 8,14.2 / 1.8,8 4.4,8 / 11.6,8 14.2,8",
+        Icon::Next => "3.6,6 8,10.4 12.4,6",
+        Icon::Previous => "3.6,10 8,5.6 12.4,10",
+        Icon::Redo => "10.2,2.4 13.6,5.8 10.2,9.2 / 13.6,5.8 2.6,5.8:3.8 2.6,13.4:3.8 9,13.4",
         _ => "",
     }
 }
@@ -139,7 +164,11 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
             tile(g, rgb(0x1f3a30), rgb(0x07110d));
             stroke(g, "0,9 6,9 9,2 14,18 18,6 20.5,9 27,9", at(10.5, 14.5).0, at(10.5, 14.5).1, k, 2.8 * k, rgb(0x7fe0a0));
         }
-        Icon::Document | Icon::Plan | Icon::DiskImage | Icon::Config => {
+        Icon::Folder => {
+            g.polygon(&[&[at(5.0, 12.0), at(7.0, 9.0), at(18.0, 9.0), at(22.0, 14.0), at(43.0, 14.0), at(43.0, 38.0), at(5.0, 38.0)]], |_, _| rgb(0xb9741c));
+            g.round(part(4.0, 18.0, 40.0, 22.0), r(3.0), rgb(0xffd98a), rgb(0xe89a2c));
+        }
+        Icon::Document | Icon::Plan | Icon::DiskImage | Icon::Config | Icon::Blank => {
             let page = [at(10.0, 5.0), at(29.0, 5.0), at(38.0, 14.0), at(38.0, 43.0), at(10.0, 43.0)];
             g.polygon(&[&page], |_, y| between(rgb(0xfffaf2), rgb(0xe9d8cc), unit((y - area.y) as f32 / area.h.max(1) as f32)));
             g.polygon(&[&[at(29.0, 5.0), at(38.0, 14.0), at(29.0, 14.0)]], |_, _| rgb(0xcdb3a8));
@@ -159,6 +188,7 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
                     g.disc(c.0, c.1, 9.4 * k, rgb(0x9c1a2c));
                     g.disc(c.0, c.1, 3.4 * k, rgb(0xffe2a6));
                 }
+                Icon::Blank => {}
                 _ => {
                     for (i, knob) in [27.0, 19.0, 24.0].into_iter().enumerate() {
                         let y = 21.0 + 7.0 * i as f32;

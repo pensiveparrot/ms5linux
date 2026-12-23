@@ -1,19 +1,26 @@
-"""Package the experimental live desktop for a diskless VirtualBox playtest."""
+"""Package the live desktop and an installed copy for a VirtualBox playtest."""
 from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from build import Disk, ESP, LENGTH, home_image, snapshot_v2
 from live_iso import iso
+from vdi import publish
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ms5linux-x86_64.iso"
+DISK = "ms5linux-disk.vdi"
+FOLDER = "with-disk"
 RAM_MIB = 2048
 DISPLAY = "1280x800"
+# A new installation starts with the text console until this setting is on.
+SETTINGS = b"MS5DESKTOP1 wallpaper=0 scale=100 contrast=0 speed=5 swap=0 seconds=0 icons=1 start=1"
 
 
-def live_image(build):
+def inputs(build):
+    """Read build outputs that still match their manifest."""
     hashes = json.loads((build/"manifest.json").read_text(encoding="utf8"))["sha256"]
 
     def verified(name):
@@ -21,7 +28,10 @@ def live_image(build):
         if sha256(data).hexdigest() != hashes.get("build/" + name):
             raise ValueError(f"missing or changed build input: {name}")
         return data
+    return verified
 
+
+def live_image(verified):
     payload = verified("live/boot.efi")
     image = verified(IMAGE)
     if b"MS5 LIVE root=ram" not in payload or b"MS5 root=ahci" in payload or image != iso(payload):
@@ -31,14 +41,36 @@ def live_image(build):
     return image
 
 
-def profile(name):
+def installed_disk(verified):
+    """The layout that the installer writes, with the desktop at startup."""
+    payload = verified("boot.efi")
+    if b"MS5 root=ahci" not in payload or b"MS5 LIVE root=ram" in payload:
+        raise ValueError("expected the installed kernel")
+    if verified("desktop.bin") not in payload:
+        raise ValueError("expected the current desktop inside the installed kernel")
+    if home_image() != verified("home.bin"):
+        raise ValueError("rebuild after changing the first files of /home")
+    disk = Disk(65536)
+    disk.gpt(verified("live/programs.bin"))
+    disk.fat(payload)
+    disk.put(ESP + LENGTH, snapshot_v2([(b"desktop.cfg", SETTINGS)])*2)
+    return disk
+
+
+def profile(name, medium, disk=None):
     # Separate VM and media identities let independent playtests coexist.
-    machine, dvd = uuid4(), uuid4()
+    machine, media = uuid4(), disk or uuid4()
+    if disk:
+        registry = f'<HardDisks><HardDisk uuid="{{{media}}}" location="{medium}" format="VDI" type="Normal"/></HardDisks>'
+        drive, order = 'type="HardDisk" hotpluggable="false" port="0"', "HardDisk"
+    else:
+        registry = f'<DVDImages><Image uuid="{{{media}}}" location="{medium}"/></DVDImages>'
+        drive, order = 'type="DVD" port="1"', "DVD"
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <VirtualBox xmlns="http://www.virtualbox.org/" version="1.17-windows">
   <Machine uuid="{{{machine}}}" name="{name}" OSType="Other_64">
     <MediaRegistry>
-      <DVDImages><Image uuid="{{{dvd}}}" location="{IMAGE}"/></DVDImages>
+      {registry}
     </MediaRegistry>
     <ExtraData>
       <ExtraDataItem name="VBoxInternal2/EfiGraphicsResolution" value="{DISPLAY}"/>
@@ -48,7 +80,7 @@ def profile(name):
       <Memory RAMSize="{RAM_MIB}"/>
       <Firmware type="EFI64"/>
       <Boot>
-        <Order position="1" device="DVD"/>
+        <Order position="1" device="{order}"/>
         <Order position="2" device="None"/>
         <Order position="3" device="None"/>
         <Order position="4" device="None"/>
@@ -60,7 +92,7 @@ def profile(name):
     </Hardware>
     <StorageControllers>
       <StorageController name="SATA" type="AHCI" PortCount="2" Bootable="true">
-        <AttachedDevice type="DVD" port="1" device="0"><Image uuid="{{{dvd}}}"/></AttachedDevice>
+        <AttachedDevice {drive} device="0"><Image uuid="{{{media}}}"/></AttachedDevice>
       </StorageController>
     </StorageControllers>
   </Machine>
@@ -69,49 +101,72 @@ def profile(name):
 
 
 def deploy(build, destination):
-    image = live_image(build)
+    verified = inputs(build)
+    image, disk = live_image(verified), installed_disk(verified)
     digest = sha256(image).hexdigest()
     name = "ms5linux-live-" + digest[:12]
+    installed = "ms5linux-disk-" + digest[:12]
     destination.mkdir(parents=True, exist_ok=True)
     target = destination/name
     if target.exists():
         raise FileExistsError(f"keep existing playtest intact: {target}")
     with TemporaryDirectory(dir=destination) as folder:
         stage = Path(folder)/name
-        stage.mkdir()
+        (stage/FOLDER).mkdir(parents=True)
         (stage/IMAGE).write_bytes(image)
+        (stage/(name + ".vbox")).write_text(profile(name, IMAGE), encoding="utf8")
+        # A new identity, so several playtests can be registered together.
+        saved = publish(stage/FOLDER/DISK, disk.sectors // 2048, disk.indices(), disk.read)
+        (stage/FOLDER/(installed + ".vbox")).write_text(profile(installed, DISK, saved.disk_id), encoding="utf8")
         (stage/"SHA256SUMS").write_text(f"{digest}  {IMAGE}\n", encoding="ascii")
-        (stage/(name + ".vbox")).write_text(profile(name), encoding="utf8")
-        (stage/"PLAYTEST.txt").write_text(GUIDE.format(name=name, image=IMAGE, ram=RAM_MIB, display=DISPLAY.replace("x", " by ")), encoding="ascii")
+        (stage/"PLAYTEST.txt").write_text(GUIDE.format(
+            name=name, installed=installed, folder=FOLDER, disk=DISK, image=IMAGE, ram=RAM_MIB,
+            display=DISPLAY.replace("x", " by ")), encoding="ascii")
         stage.rename(target)
     return target
 
 
-GUIDE = """ms5linux | Experimental live desktop for VirtualBox
+GUIDE = """ms5linux | Experimental desktop for VirtualBox
 
-Keep this folder together. Open {name}.vbox in VirtualBox.
-Select the machine and click Start. If it is already registered, start
-it from VirtualBox Manager. The desktop appears after a few seconds.
-The mouse moves in and out of the window without being captured.
+Keep this folder together. It holds two machines with the same system:
 
-Five-minute tour
-1. Click New note. Type a few lines, press Ctrl+S, name it hello.txt and
-   press Enter. A green message confirms the save.
-2. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
-   0.1+0.2= and expect 0.3. Switch to Programmer for hex and binary.
-3. Open Files from the taskbar. Select hello.txt, click Copy and confirm
-   a new name. Delete the copy, open Previous snapshot and Restore it.
-4. Open Terminal and run cat hello.txt, then vm registry. This is the full
-   ms5linux shell. Type help for its commands.
-5. Open Virtual Machines and click New machine. Name it Lab, move the
-   sliders and save. Run vm list in Terminal to see the same plan.
-6. Open Settings. Try 150%, High contrast and another wallpaper.
-7. Drag a window by its title to the left, right or top edge to snap it.
-   Drag its borders to resize. Hover over the taskbar for previews.
-8. In Terminal type probe-desktop. The desktop crashes on purpose and the
-   text console returns. Type desktop to reopen it. hello.txt is still
-   there, but open windows and unsaved text are gone.
-9. Press Ctrl+Esc, click Shut down and confirm.
+    {name}.vbox
+        Live build. Everything is gone after shutdown.
+    {folder}\\{installed}.vbox
+        Installed on a virtual disk. Your files stay.
+
+Open one of them in VirtualBox, select the machine and click Start. If it is
+already registered, start it from VirtualBox Manager. The desktop appears
+after a few seconds. The mouse moves in and out without being captured.
+
+Ten-minute tour
+ 1. Click New note. Type a few lines and press Ctrl+S. Type hello and press
+    Enter. The note is now hello.txt in Documents.
+ 2. Open Files from the taskbar and open Documents. Press Ctrl+Shift+N, type
+    Trip and press Enter. Drag hello.txt onto Trip, then press Ctrl+Z.
+ 3. Right-click hello.txt and choose Duplicate. Select the copy, press
+    Delete, open Trash on the left, select the copy and click Restore.
+ 4. Press Ctrl+F in Files and type a word from your note. The search also
+    looks inside text files.
+ 5. Open Getting started.txt. Press Ctrl+F and type trash. Try Ctrl+H to
+    replace text and Ctrl+Z to undo it.
+ 6. Open Terminal and run these lines. Tab completes names.
+        ls -l Documents
+        cat Documents/hello.txt | sort > sorted.txt
+        open sorted.txt
+        tree
+    Type help for all commands.
+ 7. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
+    0.1+0.2= and expect 0.3.
+ 8. Open Settings. Try 150%, High contrast and another wallpaper. Open
+    Storage and click Check every file.
+ 9. Type something into a new note and wait ten seconds without saving. Run
+    probe-desktop in Terminal. The desktop crashes on purpose and the text
+    console returns. Type desktop. Notepad offers your unsaved text.
+10. On the machine with a disk, shut down and start again, or close the
+    VirtualBox window with Power off the machine at any moment. A change is
+    on the disk completely or not at all.
+11. Press Ctrl+Esc, click Shut down and confirm.
 
 Keys
     Windows key or Ctrl+Esc   Launch menu, type to search
@@ -126,15 +181,16 @@ the machine first, or use VirtualBox's Input > Keyboard menu.
 
 Text console
 Choose Text console in the launch menu or type console in Terminal. Type
-menu for shortcuts, F6 for the file browser and desktop to go back. Try
-vm media create 131072, vm media save 1 demo and vm media view 1 4096
-for the RAM disk tools.
+menu for shortcuts and desktop to go back. Settings files and VM plans live
+at /, so type cd / first for the older commands, such as vm registry and
+vm media create 131072 for the RAM disk tools.
 
 What to expect
-- Files hold up to 240 bytes and there are 32 of them.
-- Everything disappears at shutdown. No disk or network is attached.
+- Notepad and shell pipelines handle up to 4 MB of text. Files can be larger.
+- There are no accounts, permissions, encryption or backups of old versions.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.
+- The live build keeps files in memory, up to a quarter of the RAM.
 - If the pointer feels wrong, turn off Input > Mouse Integration and click
   inside the window. The Host key (normally Right Ctrl) releases it.
 
@@ -144,8 +200,9 @@ personal data.
 Manual boot alternative
 Create an Other 64-bit VM, skip unattended install, enable EFI and I/O
 APIC, select 2 CPUs, {ram} MiB RAM and VMSVGA with 128 MiB video memory.
-Disable networking. Add no hard disk. Mount {image} in
-a SATA optical drive and boot from DVD. The packaged profile also sets a
+Disable networking. Either mount {image} in a SATA
+optical drive and boot from DVD without a hard disk, or attach
+{disk} to SATA port 0. The packaged profiles also set a
 {display} display. SHA256SUMS covers the ISO.
 """
 

@@ -5,7 +5,7 @@ mod backend;
 #[cfg(live)]
 #[path = "live.rs"]
 mod backend;
-pub use backend::{completions, interrupt, Disk};
+pub use backend::{completions, interrupt, Disk, Store};
 
 const LBA: u32 = 198656;
 const SECTORS: u32 = 17;

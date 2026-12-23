@@ -154,12 +154,13 @@ def exchange(guest, archive, target, *, source=None, generation=None, fixed=Fals
                 raise ValueError("archive filename exists")
             if len(files) + len(parts) > 32:
                 raise ValueError("insufficient free file slots for archive")
-            # As in rescue, rebuild boot and apps locally and start a new history.
+            # As in rescue, rebuild boot and apps locally, start a new history of
+            # settings files and keep the home volume.
             system.put(ESP+LENGTH, snapshot_v2((files | parts).items()) * 2)
             output = system
             result.update(disk_uuid=str(disk.disk_id), archive_files=len(parts))
         blocks = output.sectors // SECTORS
-        required = vdi.DATA + (blocks if fixed else len(output.blocks))*vdi.BLOCK
+        required = vdi.DATA + (blocks if fixed else len(output.indices()))*vdi.BLOCK
         free = disk_usage(target.parent).free
         result.update(nonzero_sectors=count, format="fixed" if fixed else "dynamic",
                       capacity_mib=blocks, file_bytes=required, host_free_bytes=free,
@@ -168,8 +169,7 @@ def exchange(guest, archive, target, *, source=None, generation=None, fixed=Fals
             return result
         if required > free:
             raise OSError(f"output requires {required} bytes, only {free} available")
-        saved = vdi.publish(target, blocks, output.blocks, lambda i: output.blocks.get(i, vdi.ZERO),
-                            fixed=fixed)
+        saved = vdi.publish(target, blocks, output.indices(), output.read, fixed=fixed)
         return dict(result, saved=True, uuid=str(saved.disk_id))
 
 

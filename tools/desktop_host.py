@@ -1,8 +1,9 @@
 """Drive the desktop on the build host with real scan codes and pointer events."""
 from collections import namedtuple
+import re
 import subprocess
 from pathlib import Path
-from build import ROOT, toolchain
+from build import ROOT, home_image, toolchain
 
 HOST = ROOT/"build/desktop-host.exe"
 Label = namedtuple("Label", "x y w h text")
@@ -11,7 +12,7 @@ Label = namedtuple("Label", "x y w h text")
 NAMED = {
     "esc": (0x01, 0, 27), "backspace": (0x0e, 0, 8), "tab": (0x0f, 0, 9), "enter": (0x1c, 0, 13),
     "ctrl": (0x1d, 0, 0), "shift": (0x2a, 0, 0), "alt": (0x38, 0, 0), "space": (0x39, 0, 32),
-    "f2": (0x3c, 0, 0), "f4": (0x3e, 0, 0), "f5": (0x3f, 0, 7), "f6": (0x40, 0, 12),
+    "f2": (0x3c, 0, 0), "f3": (0x3d, 0, 0), "f4": (0x3e, 0, 0), "f5": (0x3f, 0, 7), "f6": (0x40, 0, 12),
     "home": (0x47, 1, 1), "up": (0x48, 1, 16), "pageup": (0x49, 1, 0), "left": (0x4b, 1, 2),
     "right": (0x4d, 1, 6), "end": (0x4f, 1, 5), "down": (0x50, 1, 14), "pagedown": (0x51, 1, 0),
     "delete": (0x53, 1, 4), "super": (0x5b, 1, 0), "menu": (0x5d, 1, 0),
@@ -38,6 +39,7 @@ def key(name):
 
 def build_host(output=HOST):
     output.parent.mkdir(exist_ok=True)
+    (ROOT/"build/home.bin").write_bytes(home_image())
     subprocess.run([toolchain()[0], "--edition=2021", "-Dwarnings", "-Copt-level=2",
                     "-Coverflow-checks=yes", "-Cdebug-assertions=yes",
                     "desktop/host.rs", "-o", output], cwd=ROOT, check=True)
@@ -142,6 +144,37 @@ class Desk:
     def row(self, name, times=1):
         """Click a list row. Its name also titles the details drawn later."""
         self.click(self.find(name, 0), times=times)
+
+    def place(self, name):
+        """An item in the list of the Files window."""
+        labels = self.labels()
+        head = next(x for x in labels if x.text.split("  ")[0] == "Name")
+        hits = [x for x in labels if x.text == name and x.y > head.y and abs((x.x-x.w//2) - (head.x-head.w//2)) < 12]
+        if not hits:
+            raise LookupError(f"{name!r} is not listed in {[x.text for x in labels]}")
+        return hits[-1]
+
+    def item(self, name, times=1, buttons=1):
+        self.click(self.place(name), buttons, times)
+
+    def items(self):
+        """Names in the list of the Files window, from top to bottom."""
+        labels = self.labels()
+        head = next(x for x in labels if x.text.split("  ")[0] == "Name")
+        return [x.text for x in labels if x.y > head.y and abs((x.x-x.w//2) - (head.x-head.w//2)) < 12]
+
+    def tree(self, *parts):
+        """Change files as a shell command would: write, folder, move or remove."""
+        self.ask("tree " + "\t".join(p.replace("\\", "\\\\").replace("\n", "\\n") for p in parts))
+        self.wait(20)  # the desktop looks for changes several times a second
+
+    def home(self):
+        """Every file and folder under /home. Folders map to None."""
+        found = {}
+        for line in self.ask("home"):
+            path, note, *text = line[5:].split("\t", 2)
+            found[path.removeprefix("/home/")] = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m[1], m[1]), text[0]) if text else None
+        return found
 
     def double(self, target):
         self.click(target, times=2)

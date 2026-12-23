@@ -1,0 +1,53 @@
+Welcome to ms5linux
+
+This guide is an ordinary file in your Documents folder. Edit it,
+move it or delete it like any other. On the live disc everything
+stays in memory and disappears when the machine shuts down. An
+installed system keeps it on disk.
+
+
+Files
+
+  Open a folder       Double-click it, or select it and press Enter
+  Go back, go up      Alt+Left, Backspace
+  New folder, note    Ctrl+Shift+N, Ctrl+N
+  Rename              F2
+  Copy, cut, paste    Ctrl+C, Ctrl+X, Ctrl+V
+  Move                Drag items onto a folder, with Ctrl to copy
+  Select several      Hold Ctrl or Shift while you click, or Ctrl+A
+  Delete              Delete moves items to the trash
+  Undo                Ctrl+Z reverts the last move, rename or delete
+  Search              Ctrl+F looks at names and inside text files
+  Go to a path        Ctrl+L
+
+Settings and virtual machine plans are separate small files. You
+find them under System, with the state before their last change.
+
+
+Notepad
+
+  Save, save as       Ctrl+S, Ctrl+Shift+S
+  Find, replace       Ctrl+F, Ctrl+H
+  Undo, redo          Ctrl+Z, Ctrl+Y
+  Leave the text      Esc, then Tab
+
+Notepad copies unsaved text to a draft every few seconds. If the
+desktop stops, it offers the draft when it starts again. You can
+try that: type something, wait five seconds, run  probe-desktop  in
+the terminal and start the desktop again with F7.
+
+
+Terminal
+
+The shell starts in your home folder. Type  help  for every command.
+The file Shell commands.txt in this folder shows the ones for
+folders and text.
+
+
+Windows
+
+  Launch menu         The Super key or Ctrl+Esc, then type a name
+  Switch windows      Alt+Tab
+  Snap or maximize    Super with an arrow key, or drag to an edge
+  Close a window      Alt+F4
+  Text console        Right-click the desktop

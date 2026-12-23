@@ -13,8 +13,11 @@ python tools/build.py
 python tools/test_build.py
 python tools/test_vdi.py
 python tools/test_machine.py
+python tools/test_volume.py
 python tools/test_desktop.py
+python tools/test_deploy.py
 python tools/desktop_smoke.py
+python tools/folder_smoke.py
 python tools/smoke.py
 python tools/power_test.py
 python tools/machine_smoke.py
@@ -23,9 +26,11 @@ python tools/install_smoke.py
 python tools/rescue_smoke.py
 ~~~
 
-After all twelve commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It runs the [pinned clean rebuild](#pinned-clean-rebuild), includes tools/build-lock.json and build/reproduction.json, checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+`python tools/run_suites.py` runs the `*_smoke.py` commands above and then `power_test.py`, several at a time where memory allows, in about 20 minutes. It skips suites that already passed on the current build. To repeat one group, use for example `python tools/smoke.py files` or `python tools/install_smoke.py lost`. Run `power_test.py` last because it rebuilds shared files.
 
-The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso, build/ms5linux-installer-x86_64.iso and build/ms5linux-recovery-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the ms5> prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Use clear, help, display, layout, pwd, ls, write NAME TEXT, cat NAME, rm NAME, apps, run APP ARGS, irqs, mem, ticks, probe, probe-restart, halt or shutdown. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
+After all fifteen commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It runs the [pinned clean rebuild](#pinned-clean-rebuild), includes tools/build-lock.json and build/reproduction.json, checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+
+The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso, build/ms5linux-installer-x86_64.iso and build/ms5linux-recovery-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 4096 MiB RAM (1024 MiB for the separate profile check), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Type `help` for the commands. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
 The loader checks the VirtualBox RSDP, RSDT, FADT and DSDT checksums while firmware mappings are active. It accepts the static VirtualBox S5 package and a single 16-bit PM1a control register at 0xb004 or 0x4004. Only 0xb004 was exercised here. Discovery trusts firmware addresses and does not interpret general AML. Unsupported profiles report an error and return to the prompt. A flush failure halts without requesting power-off.
 
@@ -35,19 +40,57 @@ The live ISO starts the desktop by itself. On a persistent guest type `desktop` 
 
 - **Launch menu.** Press Super (the Windows key), Ctrl+Esc or the dragon button. Type to search, use Up and Down, then Enter.
 - **Windows.** Drag titles to move. Drag to the left, right or top edge to snap. Double-click a title to maximize. Drag any edge to resize. Super with the arrow keys snaps, maximizes and restores. Alt+Tab switches, Alt+F4 closes and Super+D shows the desktop. Hover over a taskbar button for a preview.
-- **Files.** Create, open, copy, rename, delete and search the 32 local files. **Previous snapshot** lists what the last change replaced and restores it. F2 renames, Delete removes after confirmation and F5 refreshes.
-- **Notepad.** Edit text of up to 240 bytes with selection, clipboard and 24 undo steps. A line break takes three bytes because files store it as U+2028. The text console shows it as a pilcrow. Closing a changed note asks first.
-- **Terminal.** The ordinary ms5linux shell. Resizing the window changes its grid and wraps longer lines. Ctrl+V pastes the first line of the clipboard. Type `probe-desktop` to crash the desktop on purpose and check that the text console returns.
+- **Files.** Browse [folders](#folders-and-files) with a path bar, history buttons and a details pane that previews text. Select several items with Ctrl, Shift or Ctrl+A. Drag them onto a folder, a place on the left or the trash, and hold Ctrl to copy. Right-click for the menu. Ctrl+X, Ctrl+C and Ctrl+V move and copy, Ctrl+Shift+N makes a folder, F2 renames, Delete moves to the trash and Ctrl+Z takes the last change back. Ctrl+F searches names and the contents of text files below the current folder. When a name is taken you choose to keep both, replace or skip. **System** holds the 32 settings files and **Earlier versions** restores what their last change replaced.
+- **Notepad.** Edit text files of up to 4 MB with find, replace, undo and a choice of fixed or proportional letters. Windows line endings and byte order marks stay as they were. Notepad keeps a draft of unsaved text every few seconds and offers it after a crash. It asks before it replaces a file that changed in the meantime, and it refuses to open files that are not text.
+- **Terminal.** The ordinary ms5linux shell. Resizing the window changes its grid and wraps longer lines. Ctrl+V pastes the first line of the clipboard. `open NAME` shows a file or folder in its window. Type `probe-desktop` to crash the desktop on purpose and check that the text console returns.
 - **Virtual Machines.** Create, edit and delete the same MS5VM001 plans as `vm`. Names, limits and disk estimates follow the shell. **Start** stays disabled because this build cannot run guests.
 - **Calculator.** Standard mode computes in decimal with 32 significant digits and shows 16, so 0.1 + 0.2 is 0.3. Programmer mode works on 64-bit values in four bases and wraps on overflow.
-- **Settings.** Four wallpapers, 100 to 200 percent interface size, high contrast, pointer speed, swapped buttons and the keyboard layout. **Save settings** writes one file, `desktop.cfg`. Changes otherwise last until the desktop closes. Sizes that would not fit the display are not offered.
+- **Settings.** Four wallpapers, 100 to 200 percent interface size, high contrast, pointer speed, swapped buttons and the keyboard layout. **Save settings** writes one file, `desktop.cfg`. Changes otherwise last until the desktop closes. Sizes that would not fit the display are not offered. **Storage** shows the space under /home and compares every file with its checksum.
 - **System Monitor.** Processor and memory history, task slots and interrupt counts.
 
 Under VirtualBox the pointer follows the host without being captured. This uses the hypervisor's guest device for positions only. The mouse falls back to captured PS/2 motion elsewhere, and everything works without a mouse. F1, F3 and F4 still select US, Greek and Korean input. Use Alt+F2 for a hexadecimal scalar inside the desktop because F2 renames.
 
-The desktop needs about 25 MiB at 1280 by 800 and 42 MiB at 1920 by 1080, and works from 640 by 480 up. If memory is short it reports an error and the console stays.
+The desktop needs about 52 MiB at 1280 by 800 and 68 MiB at 1920 by 1080, of which 28 MiB hold documents. It works from 640 by 480 up. If memory is short it reports an error and the console stays.
 
-Limits: one user without login, one window per application, no sound, screen reader, printing, network or user-supplied wallpaper. Desktop text covers ASCII, Latin-1, Greek and Hangul. Everything shares one process, so a crash closes all windows and loses unsaved notes.
+Limits: one user without login, one window per application, no sound, screen reader, printing, network or user-supplied wallpaper. Desktop text covers ASCII, Latin-1, Greek and Hangul. Everything shares one process, so a crash closes all windows. Notepad's draft can miss the last few seconds of typing.
+
+## Folders and files
+
+Your files live under `/home`, on the live ISO in memory and on an installed disk in its own partition. The shell starts there and shows the current folder in front of its prompt, with `~` for `/home`.
+
+~~~text
+mkdir -p Work/2027
+cd Work/2027
+write "first note.txt" Rent 900
+append "first note.txt" Food 300
+cat "first note.txt" | sort > sorted.txt
+cp *.txt ~/Documents
+cd
+tree Work
+find rent
+trash Work
+trash
+~~~
+
+- **Names** take up to 255 bytes of printable UTF-8 and distinguish case. Put names with spaces in quotes or write a backslash before each space. Tab completes names. `*` and `?` match any names except hidden ones, which start with a dot.
+- **Folder commands** are `cd`, `pwd`, `ls [-l] [-a]`, `tree`, `mkdir [-p]`, `rmdir`, `touch`, `cp [-f]`, `mv [-f]`, `rm [-r]`, `find [FOLDER] TEXT`, `stat`, `du`, `df`, `check` and `open`. `cp` and `mv` refuse to replace a file without `-f`.
+- **Text** goes through the same filters as before, now over any number of rows up to 4 MiB in total. `wc FILE` counts lines, words and bytes. `cat` prints 500 rows and tells you how many follow.
+- **Trash.** `trash NAME` moves an item to `/home/.trash` with its old place. `trash` lists items with a number, `trash restore NUMBER` puts one back and `trash empty` deletes them for good. `rm` skips the trash.
+- **Checks.** `check` reads every file and names the first damaged one. `df` shows free space, the number of saved changes and whether the volume had to be repaired at startup.
+
+The top folder `/` holds the 32 settings files of up to 240 bytes from earlier builds, among them `desktop.cfg` and the virtual machine plans. Type `cd /` to use the commands in the sections below on them, or name one with a leading slash, as in `cat /desktop.cfg`. `/.previous` shows them before their last change. Settings files and files under `/home` copy into each other.
+
+Every change is on the disk completely or not at all. That includes moving a folder, replacing a file and emptying a folder of thousands of items. After an interruption the volume shows the state before or after the change. If the newest state is damaged, it goes back one change. The shell then warns at startup that the last change may be missing, the desktop says so too, and `df` shows `restored` until the next start.
+
+**Read a disk on the host.** Power off the machine first. These commands never write to the disk.
+
+~~~powershell
+python tools/home.py working.vdi list
+python tools/home.py working.vdi check
+python tools/home.py working.vdi get "Documents/first note.txt" note.txt
+~~~
+
+Limits: no owners, permissions, links, quotas, encryption or older versions of files under `/home`. Paths take up to 512 bytes and 32 levels. A volume grows with its partition up to 64 GiB and needs at least 4 MiB. A large copy keeps the rest of the system waiting. The checksums find accidental damage but not deliberate changes. Disks made before this version have no home partition. Their shell starts at `/` and everything there works as before. To move, [restore their settings files to a new disk](#offline-file-recovery).
 
 ## Pinned clean rebuild
 
@@ -57,13 +100,13 @@ Use the Windows x86-64 tools listed above. The normal developer build records ve
 python tools/reproduce.py --local --output build/reference.json
 ~~~
 
-The verifier copies the Rust sources from boot, user and desktop (without its host test harness) plus protocol/ms5p/lib.rs, tools/build.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 74 source files and 23 generated outputs, including the application catalog, desktop image, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
+The verifier copies the Rust sources from boot, user and desktop (without its host test harness) plus protocol/ms5p/lib.rs, the first files of /home from seed, tools/build.py, tools/home.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 91 source files and 24 generated outputs, including the application catalog, desktop image, first home volume, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
 
 The format 3 report includes a `links` inventory for the persistent, live, installer and recovery EFI executables, the desktop, the shell and five built-in programs. Regenerate format 1 and 2 references before comparison. The verifier relinks each clean object alone in an empty directory using the pinned LLD with default libraries disabled. It requires identical executable bytes and a matching link map. It checks public and static symbols for the expected object and entry point, allowing the linker-defined image base. It also repacks each user executable and compares it to the corresponding program binary.
 
 The `dependencies` section uses the same eleven executable paths. For each entry the verifier independently recompiles the Rust crate with dependency output enabled. The object must match the one used for linking byte for byte. The two compiler dependency lists must agree. The report records the crate root, configuration flags and sorted relative file paths. Look up each Rust path in `inputs` and each embedded artifact in `outputs` for its SHA-256 digest.
 
-All four EFI variants include the shell and program index. The installer also embeds the installation plan. Persistent and live embed the desktop. Live and recovery embed the program bundle, and recovery adds the reference GPT. The verifier rejects missing or unexpected embedded files for each variant. For example, `build/ms5p.exe` lists `protocol/ms5p/lib.rs` alongside three user sources. The optional echo example is copied into the clean source tree but does not participate in the standard links.
+All four EFI variants include the shell and program index. The installer also embeds the installation plan. Persistent and live embed the desktop. Live and recovery embed the program bundle. Live adds the first home volume and recovery the reference GPT. The verifier rejects missing or unexpected embedded files for each variant. For example, `build/ms5p.exe` lists `protocol/ms5p/lib.rs` alongside three user sources. The optional echo example is copied into the clean source tree but does not participate in the standard links.
 
 This inventory follows rustc's reported file inputs for the current paths without spaces inside the source tree. It excludes compiler internals and implicit host dependencies. It cannot establish authorship or replace the source review in R01.
 
@@ -88,9 +131,13 @@ python tools/build.py
 python tools/deploy.py
 ~~~
 
-The second command prints the folder under `deploy/` named for the first 12 characters of the ISO SHA-256. It checks the live EFI and ISO against the build manifest and reconstructs the ISO from that EFI before publishing. It refuses to replace an existing playtest. Keep the whole folder together and use a writable location for VirtualBox settings. The generated files are local build outputs.
+The second command prints the folder under `deploy/` named for the first 12 characters of the ISO SHA-256. It checks its inputs against the build manifest and reconstructs the ISO from the live EFI before publishing. It refuses to replace an existing playtest. Keep the whole folder together and use a writable location for VirtualBox settings. The generated files are local build outputs.
 
-Open the single `.vbox` file in that folder with VirtualBox Manager and choose **Start**. On subsequent runs select the registered machine. VirtualBox may update its settings and create logs and EFI variables beside the profile. The DVD is the only attached medium. There is no host networking or COM1 connection. The guest uses two virtual CPUs, 2048 MiB RAM, a 1280 by 800 display and VMSVGA with 128 MiB of video memory.
+The folder holds two machines. `ms5linux-live-HASH.vbox` boots the ISO and forgets everything at shutdown. `with-disk\ms5linux-disk-HASH.vbox` runs the same system installed on a dynamic 64 GiB disk, whose file starts at a few megabytes. It opens the desktop at startup and keeps your files. The packager writes the layout that the [installer](#experimental-installer-iso) produces and turns on **Start with the desktop**.
+
+Open either `.vbox` file with VirtualBox Manager and choose **Start**. On subsequent runs select the registered machine. VirtualBox may update its settings and create logs and EFI variables beside the profile. The ISO or disk is the only attached medium. There is no host networking or COM1 connection. The guests use two virtual CPUs, 2048 MiB RAM, a 1280 by 800 display and VMSVGA with 128 MiB of video memory.
+
+Before you register a new folder, `python tools/deploy_smoke.py deploy/ms5linux-live-HASH` can boot a copy of it. It uses the packaged profiles, compares the screen with the desktop on this computer, saves a note on the disk, cuts the power and looks for the note again. The folder itself stays untouched.
 
 The [desktop](#graphical-desktop) opens after a few seconds. Follow `PLAYTEST.txt` for a short tour. To try the text console, choose **Text console** in the launch menu. At an empty prompt, press **F5** (serial Ctrl-G) to preview a quick menu command. Move between columns with Left or Right and between rows with Up or Down. Home and End jump to the first and last entries. Enter runs the selection. Press F5 again, Esc on the keyboard or Ctrl-G over serial to cancel. You can also enter a single digit directly. Try `1` to list programs, `2` for a calculation and `7` or `8` to enlarge or restore text. Type `menu` to reopen the list, `desktop` to return to the windows and `shutdown` to finish. Files in the live shell disappear at power-off. If you need to create a VM manually, follow the live ISO instructions below using the packaged ISO. The SHA-256 in `SHA256SUMS` checks the ISO bytes. This is an unsigned experimental build.
 
@@ -109,7 +156,7 @@ shutdown
 
 The shell reports saved in RAM only. Expect three words, 14 bytes and the answer 42. After a new boot, cat note reports an absent file. A shell task restart within a session preserves RAM files. Use a disposable copy of the VDI instead for persistent work.
 
-The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads five embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot in memory and retains the 32-file and 240-byte limits. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
+The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads five embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot of settings files in memory. boot/live.rs keeps the home volume in page frames, up to a quarter of the RAM and 1 GiB, and leaves 64 MiB for everything else. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
 
 tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside a 4 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
 
@@ -125,7 +172,7 @@ python tools/prepare_target.py build/test-target.vdi
 
 2. Create a disposable EFI64 VM with two vCPUs, 4096 MiB RAM and no network. Attach test-target.vdi at SATA port zero and ms5linux-installer-x86_64.iso as the DVD at SATA port one. Select DVD boot and skip unattended installation.
 3. Compare the displayed ID with the helper output. To cancel press Esc. To proceed type uppercase ERASE, a space and the exact ID, then Enter. Any mismatch cancels immediately. Confirmation uses the firmware keyboard or COM1. There is no default selection for unmarked disks.
-4. Wait for the installation verified message. Power off the VM, disconnect the ISO and boot from the installed VDI. Write a file, run shutdown and start the VM again. Verify the file with cat. The installed guest has the persistent prototype shell and five programs, with no login or desktop.
+4. Wait for the installation verified message. Power off the VM, disconnect the ISO and boot from the installed VDI. Write a file, run shutdown and start the VM again. Verify the file with cat. The installed guest starts with the shell. Type `desktop` for the graphical desktop. There is no login.
 
 The first-party installer uses UEFI Block I/O before exiting firmware. The helper creates a new dynamic 64 GiB VDI with a preparation record in sector zero. It binds the target to this build's sector plan using CRC32. Firmware requires one matching non-removable writable whole disk with 512-byte sectors. The installer compares the handle, protocol address, media ID and preparation ID after confirmation, then checks planned sectors again. Only zero sectors and exact matches can precede a write outside the preparation sector. This is an opt-in test fixture. The marker and CRC provide no authentication and the installer does not scan every unallocated sector, detect encryption or support arbitrary disks.
 
@@ -133,7 +180,7 @@ Before asking for confirmation, the installer displays two counts for nonzero pl
 
 The installer remembers exactly which planned sectors need writing. If this set changes during confirmation, it stops with `STOP target changed` before starting the write pass, even if the totals stayed equal. The write pass moves up to 64 neighboring sectors per firmware call. It rechecks a whole batch before changing any of it, writes only the missing sectors and reads them back. The backup GPT, primary GPT and MBR are still written alone, last and in that order. A failure during that pass can leave a partial installation. Preserve the disk and inspect it offline.
 
-The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume and 42.5 KiB of application records. The rest remains unpartitioned. The disk still holds at most 32 text files. The kernel and applications come from the persistent build. A sparse plan stores one 64-bit LBA and 512 data bytes per record, including explicit zeros for both GPT tables, file data and the root. Each changed sector is read back. The installer flushes the payload, backup GPT header and primary GPT header separately. It then rereads every planned sector except the marker and requires an exact match, including planned zeros. It rechecks the entire marker before replacing it with the protective MBR and flushing the completed disk.
+The plan installs a 96 MiB FAT32 EFI partition, a 17 KiB MS5FS002 volume for settings files, 42.5 KiB of application records and a [home volume](#home-volume-ms5fs003) on the remaining 63.9 GiB. The installer writes only its first blocks. The kernel fills the partition when it mounts the volume. The kernel and applications come from the persistent build. A sparse plan stores one 64-bit LBA and 512 data bytes per record, including explicit zeros for both GPT tables, file data and the root. Each changed sector is read back. The installer flushes the payload, backup GPT header and primary GPT header separately. It then rereads every planned sector except the marker and requires an exact match, including planned zeros. It rechecks the entire marker before replacing it with the protective MBR and flushing the completed disk.
 
 If interrupted during installation, keep the original disk and matching media together. The same installer can resume after renewed confirmation when the marker is intact and all planned sectors are empty or match. Never recreate a marker on a used disk. Stop on any conflict and preserve the image for inspection. After the final MBR flush, remove the DVD and boot the installed disk. If the marker is missing and the disk does not boot, preserve it for inspection. Torn sectors, volatile drive caches and physical power loss remain unqualified. No general journal, package rollback, resizing or account provisioning is provided.
 
@@ -153,7 +200,7 @@ The report excludes sector zero from the nonzero counts. It cannot establish own
 
 The host block I/O model in tools/check_install.rs links the installer with simulated firmware callbacks. It injects five failure modes at each of 225 sector writes and four flushes. It models a missing or persisted write, loss of all or alternating unflushed sectors, and a partial prefix write. Each of the 225 writes has a boundary that leaves a sector different from both the old and new contents. The installer must reject these conflicts before confirmation. Other outcomes require a successful retry or an already complete disk with no preparation marker. Physical cache behavior and arbitrary byte corruption remain unqualified.
 
-Run `python tools/install_smoke.py --sectors-only` after building to interrupt five individual writes on one disposable target. The diagnostic installer stops after firmware accepts each selected sector, before readback and the first explicit flush. VirtualBox powers off the guest. The harness checks the exact prefix of the installation plan, including the original preparation marker, and hashes the attached control disk after every boot. Each restart requires the same target ID. The regular installer completes the final restart. This test measures which writes survive on the tested virtual disk. Device caches may behave differently.
+Run `python tools/install_smoke.py sectors` after building to interrupt six individual writes on one disposable target. The other parts of the suite are `refusals`, `checkpoints` and `lost`. Without a name all four run, three at a time. The diagnostic installer stops after firmware accepts each selected sector, before readback and the first explicit flush. VirtualBox powers off the guest. The harness checks the exact prefix of the installation plan, including the original preparation marker, and hashes the attached control disk after every boot. Each restart requires the same target ID. The regular installer completes the final restart. This test measures which writes survive on the tested virtual disk. Device caches may behave differently.
 
 The installer suite accepts --export with an unused .vdi path to retain a verified independent clone of its clean installation. Normal test runs discard the target disks.
 
@@ -186,7 +233,7 @@ python tools/rescue.py build/ms5linux-x86_64.vdi --verify-system
 
 The verifier locks the VDI for read-only inspection and checks its layout against the local EFI and program bundle after matching their hashes to the build manifest. It compares the protective MBR, both GPT copies, the entire 96 MiB EFI partition including unused sectors, and all five built-in program records. Success returns the disk UUID and a SHA-256 digest, starting LBA and sector count for each region. The evidence ZIP contains the developer image report at `build/system-inventory.json`.
 
-A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The writable root and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect snapshots. This comparison relies on a trusted local reference and provides no boot-time authentication.
+A content mismatch stops at the first differing sector in the reported region and exits unsuccessfully. Preserve the source and check the build revision before attempting recovery. Older layouts and disks with added programs can differ legitimately. The settings files, the home volume and unpartitioned gaps are excluded, so a match says nothing about guest file health. Run [offline file recovery](#offline-file-recovery) separately to inspect both. This comparison relies on a trusted local reference and provides no boot-time authentication.
 
 ## Complete a name with Tab
 
@@ -198,7 +245,7 @@ Use Tab with shell commands, keyboard layouts, VM subcommands, saved plan names 
 
 ## Edit a command line
 
-At `ms5>`, type `calc 4  5` with two spaces. Press Left twice, type `*` and press Enter. The result is 20.
+Type `calc 4  5` with two spaces. Press Left twice, type `*` and press Enter. The result is 20.
 
 Use Left and Right to move one text group, Home and End to jump, Backspace to remove the preceding group and Delete to remove the following one. Tab completes names only at the end. Enter submits the whole line from any position.
 
@@ -208,13 +255,15 @@ The limit is 112 UTF-8 bytes. The shell uses the same grouping rules as Backspac
 
 ## Recall shell commands
 
-At the `ms5>` prompt, use Up for older commands and Down for newer ones. COM1 also accepts Ctrl-P and Ctrl-N.
+At the prompt, use Up for older commands and Down for newer ones. COM1 also accepts Ctrl-P and Ctrl-N.
 
 Try `calc 6 * 7`, press Enter, then Up. Backspace over the 7, type 8 and press Enter. The result is 48. The original command is still available two steps back. If you started typing before pressing Up, return to the newest position with Down to retrieve your draft. Navigating away from an edited recall discards those unsent changes.
 
 The shared keyboard and serial session retains seven nonempty submitted lines, including commands that returned errors. Invalid UTF-8 and overlong lines are excluded. Commands can contain file text, so avoid typing secrets. Clearing the screen leaves history available. Restarting the shell or rebooting starts an empty history. History does not consume filesystem slots.
 
 ## Inspect guest storage
+
+This section and those up to [Offline file recovery](#offline-file-recovery) describe the 32 settings files. Type `cd /` first. Under `/home` the shell uses [folders and files](#folders-and-files) instead.
 
 Run `df` to see whether the current root is on disk or in RAM, its snapshot generation and its occupied and free file slots. Each of the 32 slots holds up to 240 UTF-8 bytes. The three byte counts describe the current text payload, space for appending to existing files and capacity in unused slots. A full table can still have room for appends. These counts exclude metadata, the previous snapshot and the rest of the VDI.
 
@@ -374,9 +423,9 @@ Positions start at 1. Use a single position, an inclusive range like `2-5`, a pr
 
 Each space separates fields by default. Use `-d` with one visible ASCII character to change the separator. Quotes have no special meaning. Character mode counts combining marks separately. This prototype reads one flat file and accepts one range per command.
 
-## Browse local files
+## Browse settings files
 
-At an empty prompt press F6 or type `files`. Over COM1 use Ctrl-L. The browser lists local files by name, shows byte sizes and previews the selection. Up and Down wrap at the ends. Left and Right move five entries, stopping at the first or last. Home and End jump directly. Enter opens the existing editor. Esc, F6 or Ctrl-G closes the browser. On an empty volume the shell suggests `new NAME`.
+At an empty prompt press F6 or type `files`. Over COM1 use Ctrl-L. The browser lists the settings files by name, shows byte sizes and previews the selection. Up and Down wrap at the ends. Left and Right move five entries, stopping at the first or last. Home and End jump directly. Enter opens the existing editor. Esc, F6 or Ctrl-G closes the browser. Without settings files the shell points to `ls` for the files under `/home`.
 
 Use `files TEXT` to search file names and contents for a case-sensitive substring. For example, `files morning walk` treats the space literally. The search accepts up to 106 UTF-8 bytes. Only matches appear in the list. A long preview jumps to the first matching text when needed. Enter opens the entire file. Close the browser and press F6 at the prompt to clear the filter.
 
@@ -479,11 +528,13 @@ python tools/rescue.py build/test-target.vdi --restore build/recovered.vdi
 
 Inspection reports the disk UUID, capacity, matching GPT copies, valid generation numbers and file counts. An invalid snapshot appears as null. The newest valid snapshot is selected by default. To recover an earlier version separately, append --generation 1 to the restore command if inspection lists generation 1. Use a different output filename for each restore. Only the two most recent snapshots can be available. Boot the new disk alone on SATA port zero, check ls and cat, and retain the source until you verify the contents.
 
-The host tool also recognizes the previous four-program layout. It reports `previous_catalog: true` in JSON and restores the text files into the current five-program layout. This is a copy to a new VDI. The recovery ISO still requires its matching partition layout. For an interrupted installation always use the original matching installer.
+The report includes the [home volume](#home-volume-ms5fs003) with its generation, number of items and used bytes, or the reason why it cannot be read. A restored disk receives an unchanged copy of the whole home partition, damaged or not. Use [tools/home.py](#folders-and-files) to copy single files out of it.
+
+The host tool also recognizes the layouts of earlier releases, with four or five programs and no home partition. It reports `previous_layout: true` in JSON and restores their settings files into the current layout with a new home volume. This is a copy to a new VDI. The recovery ISO still requires its matching partition layout. For an interrupted installation always use the original matching installer.
 
 The tool locks the source read-only and requires at least one exact GPT header and array match for the supported layout. It never follows partition offsets from the source. It checks both MS5FS002 snapshots for CRC32, reserved bytes, padding, unique valid names and printable UTF-8. Conflicting copies with equal generation numbers stop recovery. If the installation marker remains, use the matching installer instead. If neither GPT or neither snapshot is usable, preserve the source and restore from backup.
 
-The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and five bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. Extensions, unused sectors and other partition contents do not transfer. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and in-place repair remain open.
+The destination is a new dynamic VDI with a new UUID, the same virtual capacity and two identical generation-zero snapshots. Only the selected files transfer. The EFI loader and five bundled programs come from the local build after SHA-256 comparison with its manifest. The manifest must be trusted independently. The home partition transfers as it is. Extensions and unused sectors outside it do not. The VDI writer stages, flushes and rereads allocated blocks before publishing without replacement. This host tool provides file recovery only. Package rollback and in-place repair remain open.
 
 ### Recover selected older files
 
@@ -1598,9 +1649,13 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-Two successive builds produced VDI SHA-256 `a9a5d8a25fe358f9a4e8b258e57e7f87b5dcce670d4a18bdb8936185a492c82f`. The live ISO SHA-256 also matched across builds at `5aaed9fe29586b311d34d669a0668067a5fbc65174c9f2023f3ee30ffb9f7063`. Thirteen base, three extension, ten diagnostic storage, seven profile, two live, twenty-three installer-related, five offline recovery and eight recovery ISO VirtualBox boots passed. The experimental installer ISO SHA-256 is `6d30f12e22023d0b5dbbabb7addeb09e979a180efbde7597961cc4b226dd2239`. The recovery ISO SHA-256 is `46dcd4fef0abd4da4a514e6fb19eaf34800744f639ae6347d9421706f4b514e2`. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+The working tree and an empty folder produced the same images. The SHA-256 of the developer VDI is `70d8af10323758694ac293d8855e3743b66cd8140fb61d4317689890dbcf49aa`, of the live ISO `fa574baeddfa4ec133307414145e961886c7f658d6551d8862e0b0fb9e0209c5`, of the installer ISO `645bcbf10938192e59674f733a4cd5742059583dbd1a3372c6709aef3f2ccfe6` and of the recovery ISO `607091de71175f9167e694d1374d921ef17269bedac6453febefcee833c04904`. All suites [listed above](#reproduce-on-windows) passed on these images in VirtualBox 7.2.24 on one Windows 11 computer. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
-- **install-sector-*.log** record five pre-flush cuts and completion on the same disk with the regular installer.
+- **folders-live.log** and **folders-disk.log** show every folder command on the live ISO and on a disk. **folders-restart.log** reads the files after a cold boot and fills the disk. **folders-damaged.log**, **folders-fallback.log** and **folders-repaired.log** follow single changed bits in a file and in a header. **folders-absent.log** boots a disk without a home partition.
+- **desktop-main.log** and the **desktop-*.png** screenshots record the desktop workflow, **desktop-save.log** and **desktop-start.log** the installed desktop before and after a restart.
+- **folders-live.log** and **folders-disk.log** show every folder command on the live ISO and on a disk. **folders-restart.log** reads the files after a cold boot and fills the disk. **folders-damaged.log**, **folders-fallback.log** and **folders-repaired.log** follow single changed bits in a file and in a header. **folders-absent.log** boots a disk without a home partition.
+- **desktop-main.log** and the **desktop-*.png** screenshots record the desktop workflow, **desktop-save.log** and **desktop-start.log** the installed desktop before and after a restart.
+- **install-sector-*.log** record six pre-flush cuts and completion on the same disk with the regular installer.
 - **install-clean.log** records keyboard confirmation. **install-cut-{data,backup,primary,mbr}.log** cover successive power cuts on one target. **install-torn-{payload,backup,primary,mbr}.log** record refusals on damaged clones. **resume-media.log** links the interrupted source and new target IDs and records the unchanged source hash. **resume-install.log**, **resume-write.log** and **resume-restart.log** cover installation and persistence on that clone. **install-cache.log** records completion after three missing writes. **install-lost.log** and **install.log** record detection of a missing EFI sector and retry with the normal ISO on a separate disk. The **published** and **installed** write and restart logs track each guest marker across boots without the DVD. **install-media.log** records the installer and unchanged control VDI hashes.
 - **live.log** and **live-control.log** show the two RAM sessions, application runs, shell restart and shutdown. **live-media.log** records the unchanged ISO and disposable control VDI hashes. **live.png** and **live-control.png** show the console warning.
 - **write.log** shows EFI exit, memory map processing, initial absence, a random marker, ATA flushes, directory listing, overwrite and removal. The volume accepts 32 files and rejects file 33. A deleted slot is reused. Both text tools process a 240-byte file. After a deliberate shell fault the replacement shell reads the original marker and repeats the worker checks.
@@ -1849,15 +1904,30 @@ boot/process.rs lends each child four page-table frames, its code and constant f
 
 ### Persistent storage
 
+A disk has two writable volumes. MS5FS002 holds the settings files in 34 sectors, described under [SATA completion interrupts](#sata-completion-interrupts). MS5FS003 holds everything under `/home`. boot/vfs.rs joins them into one tree for the shell and the desktop.
+
+### Home volume (MS5FS003)
+
+boot/volume.rs implements the volume over a small block device interface. boot/ahci.rs provides the partition, boot/live.rs page frames, and tools/check_volume.rs a simulated disk for the host checks. The numbers are little-endian.
+
+- **Blocks** hold 4 KiB. Every pointer is a block number and the CRC-32 of that block's contents, so each read is checked against its parent. Block number zero in a pointer stands for a block of zeros.
+- **Superblocks** at blocks 0 and 256 hold `MS5FS003`, a 64-bit generation, the size in blocks, a 16-byte identity, the root folder and a CRC-32. The newest valid one counts.
+- **Items** take 48 bytes plus their name and an optional note, which holds the old place of items in the trash. The 48 bytes are the kind, tree height, length, time, root pointer and, for folders, the total bytes, items and blocks inside. A folder's contents are blocks of such items after the header `DIR3`. Large files and folders use trees with 512 pointers per block.
+- **Changes** never overwrite a block that the last two generations use. The kernel writes new data, new folders up to the root and then flushes. Only after that does it write the other superblock and flush again. A power cut before the second flush leaves the old state, since nothing in it changed.
+- **Free space** is not stored. Mounting walks all folders once and builds a map of used blocks. It also compares the totals of every folder. If that walk fails, the volume returns to the older superblock.
+- **Errors.** A damaged block affects only what lies below it. If both superblocks lead to damaged folders, the volume mounts read-only and shows what is still readable. After a failed write or flush it refuses further changes until the next start.
+
+The kernel never formats a partition. The build writes the first generation with tools/home.py, a second implementation of the format in Python. The kernel moves neighboring blocks together, up to 128 KiB in one disk command. Writes and reads ahead have separate buffers in boot/buffer.rs, so copying a large file uses both. The kernel also keeps the 48 blocks of folders and trees that it used last. The clock comes from the CMOS and is local time.
+
 ### SATA completion interrupts
 
 The tested VirtualBox ICH8 controller reports PCI INTA on IRQ10. The driver requires this routing and uses level-triggered I/O APIC vector 67. The local APIC timer starts before disk mount. While waiting for a command the boot CPU enables interrupts and sleeps. A timer or input interrupt can wake the CPU, but only port-zero completion status can complete the command. The interrupt handler acknowledges the port, then the controller, then the local APIC. The waiting driver checks for errors, slot release and task-file status before using the DMA buffer.
 
-A command error or a missing completion after 256 delivered timer ticks disables port interrupts and prevents reuse of the DMA buffer until reboot. The timeout is uncalibrated and depends on timer delivery. The driver still polls controller startup and readiness. It serializes operations and does not schedule other tasks during kernel waits.
+A command error or a missing completion after 1,875 delivered timer ticks, about 30 seconds, disables port interrupts and prevents reuse of the DMA buffer until reboot. A sleeping host drive needs several seconds to wake up. The timeout is uncalibrated and depends on timer delivery. The diagnostic image below waits for only 256 ticks. The driver still polls controller startup and readiness. It serializes operations and does not schedule other tasks during kernel waits.
 
 The `sata` field in `irqs` counts successfully completed commands, including reads during boot. The smoke test requires exactly 36 more completions for one text mutation, covering 17 writes, two flushes and 17 verification reads.
 
-boot/ahci.rs uses a single aligned 4 KiB DMA page below 4 GiB and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689. Only the text partition is writable through the driver.
+boot/ahci.rs uses an aligned 4 KiB DMA page for settings files, two 128 KiB buffers for the home volume, all below 4 GiB, and one outstanding command. It checks the partition identity and bounds before accessing sectors 198656 through 198689, and the type, start and end of the home partition before its first access. Nothing else is writable through the driver.
 
 boot/fs.rs selects the highest valid generation from two independent 17-sector snapshots. The header contains MS5FS002, a little-endian generation counter, 496 reserved zero bytes and a CRC32 over the first 508 header bytes and 16 data sectors. Those sectors contain 32 fixed records of 16 ASCII name bytes and 240 UTF-8 text bytes excluding C0, DEL and C1 controls, padded with zeros. Lookup scans at most 32 records. Names allow letters, digits, dots, underscores and hyphens except standalone dot and double dot. Empty files are unsupported.
 
@@ -1871,7 +1941,7 @@ The shell line limit remains 112 bytes. Use `new NAME`, `edit NAME` or repeated 
 
 Run python tools/power_test.py after the regular build. It builds a diagnostic VDI under build/power with a previous marker and a second file. Only this kernel waits for serial acknowledgement before and after each flush. Each trial overwrites the marker on a fresh disk copy. For each power cut the harness stops the VM at the selected pause and remounts that disk in a new VM. See the cut and check serial logs in the build directory.
 
-The diagnostic suite runs 11 trials, each with a new disposable clone and a second boot to inspect it. Four trials interrupt ordinary writes and four interrupt confirmed rollbacks at the same boundaries. For a rollback, the first write must finish and publish generation 1. Recovery must find either that generation with the random marker or generation 2 with the restored original marker, according to the cut point. Generation 0 is never an acceptable rollback result.
+The diagnostic suite runs 16 trials, each with a new disposable clone and a second boot to inspect it. Five of them interrupt the home volume while `mv -f` replaces a file in another folder. The moved file must be at its old place with the old target intact or at its new place, never at both or neither, and `check` must pass. The other trials use the settings files. Four interrupt ordinary writes and four interrupt confirmed rollbacks at the same boundaries. For a rollback, the first write must finish and publish generation 1. Recovery must find either that generation with the random marker or generation 2 with the restored original marker, according to the cut point. Generation 0 is never an acceptable rollback result.
 
 Two mismatch trials change the final byte of the last data sector or the header in the inactive slot after its flush. The diagnostic image flushes that change and resumes the ordinary comparison. Expect `FAIL snapshot-data-readback` or `FAIL snapshot-header-readback`, then generation 0 and the intact control file on cold boot.
 
@@ -1884,6 +1954,8 @@ The additional timeout trial disables port interrupts immediately before the fir
 
 This host returned the previous marker at both data pauses and the new marker at both header pauses. VirtualBox may persist pending writes during forced power-off. These tests do not simulate a host power failure, a torn sector or interruption within a device command.
 
+For the home volume, tools/test_volume.py covers those cases on the host. It records every write of random sequences of changes, then mounts the disk as it would look after a power cut at each point, with later writes lost, reordered or torn at sector boundaries. Every one of about 4,100 interruptions must give the state before or after the change that was running. The same program checks full volumes, refused writes, memory shortages and flipped bits, where a read may fail but must never return wrong data.
+
 ### Migration from MS5FS001
 
 Use the old powered-off standalone developer disk as input and an unused path for output. Build the current pristine template first, keeping the old disk separate. Run this from the project root.
@@ -1894,4 +1966,4 @@ python tools/migrate.py previous.vdi upgraded.vdi
 
 The converter reads the newest valid v1 snapshot, validates names, text and checksums, then creates a fresh v2 disk with two identical generation-zero copies and new disk identifiers. The converter uses the same staged publication and read-back verification as the disk editor. Only text files transfer. It refuses ambiguous generations, a modified template or an existing destination. Boot a copy of the result and verify your files before retiring the original. Differencing disks, raw devices and the older single-marker format are unsupported.
 
-Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling and a general filesystem. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.
+Next gates include verified boot, reclaimable page allocation, general process loading, broader exception handling, and permissions, quotas and encryption for files. No physical hardware, installer, desktop, MS5P, foreign application runtime or native VM host has been qualified.

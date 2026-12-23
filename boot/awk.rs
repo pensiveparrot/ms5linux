@@ -1,5 +1,5 @@
 //! Field projection and checked unsigned totals for the built-in row pipeline.
-use super::{decimal, number, save_row, TEXT_BYTES};
+use super::{decimal, number, save_row};
 
 const USAGE: &[u8] =
     b"usage: awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n";
@@ -55,6 +55,7 @@ pub(super) fn apply<'a>(
     args: &[u8],
     rows: &mut [&'a [u8]],
     free: &mut &'a mut [u8],
+    buffer: &mut [u8],
 ) -> Result<Option<&'a [u8]>, &'static [u8]> {
     let (sep, program) = match args.trim_ascii() {
         [b'-', b'F', d, b' ', rest @ ..] if d.is_ascii_graphic() => (*d, rest.trim_ascii()),
@@ -101,7 +102,7 @@ pub(super) fn apply<'a>(
         .get(..fields.len().saturating_sub(unused))
         .ok_or(USAGE)?;
     let mut nr = 0usize;
-    let mut buffer = [0u8; TEXT_BYTES];
+    let room = buffer.len();
     for row in rows {
         nr = nr.saturating_add(1);
         let mut dest = buffer.iter_mut();
@@ -116,7 +117,7 @@ pub(super) fn apply<'a>(
                 *dest.next().ok_or(too_long)? = byte;
             }
         }
-        let used = TEXT_BYTES.saturating_sub(dest.len());
+        let used = room.saturating_sub(dest.len());
         let result = buffer.get(..used).ok_or(too_long)?;
         if result != *row {
             *row = save_row(free, result)?;

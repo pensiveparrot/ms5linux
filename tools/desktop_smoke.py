@@ -1,11 +1,13 @@
 """Compare the desktop in VirtualBox with the same program on the build host.
 
-Both get the same keys and pointer positions. Outside the clock and other
-machine-specific text, every captured frame must match pixel for pixel."""
+Both get the same keys, pointer positions and changes to files. Outside the
+clock, dates, free space and other text that belongs to one machine, every
+captured frame must match pixel for pixel."""
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from struct import unpack, unpack_from
 import subprocess
 from tempfile import TemporaryDirectory
@@ -14,8 +16,12 @@ from uuid import uuid4
 from zlib import decompress
 
 from desktop_host import Desk, build_host, key, stroke
-from smoke import OUT, boot, vbox, wait_poweroff
-from vdi import clone
+import home
+from smoke import OUT, boot, shared, vbox, wait_poweroff
+from vdi import clone, locked, parse
+
+# Dates of files, and space that depends on the memory or disk of a machine.
+VARIES = re.compile(r"^\d{4}-\d\d-\d\d  \d\d:\d\d$| free of | used$")
 
 # VBoxManage has no pointer command, so use the COM interface it wraps.
 POINTER = r"""
@@ -186,6 +192,10 @@ class Both:
             self.pointer(x, y, buttons)
             self.pointer(x, y)
 
+    def item(self, name, times=1, buttons=1):
+        """Click an item in the list of the Files window."""
+        self.click(self.twin.place(name), buttons, times)
+
     def drag(self, target, end):
         x, y = self.twin.spot(target)
         self.twin.wait(40)
@@ -203,7 +213,10 @@ class Both:
         self.twin.shot(OUT/f"{name}.ppm")
         width, height = self.twin.size
         clock = (int(width - 124*scale), int(height - 46*scale), int(124*scale), int(46*scale))
-        self.frames.append((name, [clock, *masks]))
+        # A meter sits right above the text about used space.
+        varying = [(t.x - t.w//2 - 2, t.y - t.h//2 - (22 if t.text.endswith(" used") else 2), t.w + 4, t.h + 24)
+                   for t in self.twin.labels() if VARIES.search(t.text)]
+        self.frames.append((name, [clock, *varying, *masks]))
 
     def forget_toast(self):
         time.sleep(5.4)
@@ -239,26 +252,79 @@ DISPLAYS = {
 }
 
 
+LIST = "Milk\nEggs & \"tea\""
+
+
+def organize(b):
+    """Folders, drag and drop, the context menu, search and the trash."""
+    b.key("super+e")
+    b.until(b"MS5 desktop: open Files\r\n")
+    # The shell adds a folder. The open window must follow.
+    b.shell('mkdir "Trip 2026"', b"~ ms5> ")
+    b.twin.tree("folder", "/home/Trip 2026")
+    b.shell('cp Documents/list.txt "Trip 2026/packing list.txt"', b"~ ms5> ")
+    b.twin.tree("write", "/home/Trip 2026/packing list.txt", LIST)
+    time.sleep(.6)
+    b.item("Trip 2026", 2)
+    b.key("ctrl+shift+n", "ctrl+a")
+    b.type("Photos\n")
+    b.until(b"MS5 desktop: created Photos\r\n")
+    b.drag(b.twin.place("packing list.txt"), b.twin.spot(b.twin.place("Photos")))
+    b.until(b"MS5 desktop: Moved 1 item to Photos. Ctrl+Z undoes it.\r\n")
+    b.shell('ls "Trip 2026/Photos"', b"packing list.txt\r\n~ ms5> ")
+    b.key("ctrl+z")
+    b.until(b"MS5 desktop: Undone for 1 item.\r\n")
+    b.forget_toast()
+    b.item("packing list.txt")
+    b.frame("folders")
+    b.item("packing list.txt", buttons=2)
+    b.frame("context")
+    b.key("esc", "f2")
+    b.type("essentials\n")  # the suffix stays
+    b.until(b"MS5 desktop: renamed to essentials.txt\r\n")
+    b.key("ctrl+c", "ctrl+v")
+    b.until(b"MS5 desktop: Copied 1 item to Trip 2026.")
+    b.key("delete")
+    b.until(b"MS5 desktop: Moved to trash: 1 item.")
+    b.key("ctrl+f")
+    b.type("TEA")
+    b.forget_toast()
+    b.frame("search")
+    b.click("Trash")
+    b.item("essentials 2.txt")
+    b.frame("trash")
+    b.click("Restore")
+    b.until(b"MS5 desktop: Restored 1 item.")
+    b.shell('ls "Trip 2026"', b"Photos/\r\nessentials 2.txt\r\nessentials.txt\r\n~ ms5> ")
+    b.shell('open "Documents/Getting started.txt"', b"MS5 desktop: edit /home/Documents/Getting started.txt\r\n")
+    b.twin.ask("open /home/Documents/Getting started.txt")
+    b.key("ctrl+f")
+    b.type("trash")
+    b.forget_toast()
+    b.frame("find")
+    b.key("esc", "alt+f4")
+
+
 def workflow(b):
-    """Write, save, calculate, plan, adjust, crash, recover and shut down."""
+    """Write, organize, calculate, plan, adjust, crash, recover and shut down."""
     boot_log = b.until(b"MS5 desktop: ready\r\n")
-    for line in (b"MS5 pointer=ps2", b"MS5 desktop=ring3 buffer=private", b"QUICK MENU"):
+    for line in (b"MS5 home=ram ms5fs-v3", b"MS5 pointer=ps2", b"MS5 desktop=ring3 buffer=private", b"QUICK MENU"):
         if line not in boot_log:
             raise RuntimeError(f"missing at startup: {line!r}")
     b.frame("start")
     b.click("New note")
-    b.type("Milk\nEggs & \"tea\"")
+    b.type(LIST)
     b.key("ctrl+s")
-    b.type("list.txt\n")
-    b.until(b"MS5 desktop: saved list.txt\r\n")
+    b.frame("save-as")
+    b.type("list\n")
+    b.until(b"MS5 desktop: saved /home/Documents/list.txt\r\n")
     b.frame("saved")
-    b.shell("cat list.txt", "Milk\u2028Eggs & \"tea\"\r\nms5> ".encode())
-    # The shell changes a file. Every open window must follow.
-    b.shell("write lab MS5VM001 4 8192 dynamic 65536")
+    b.shell("cat Documents/list.txt", b'Milk\r\nEggs & "tea"\r\n~ ms5> ')
+    organize(b)
+    b.shell("write /lab MS5VM001 4 8192 dynamic 65536", b"saved in RAM only\r\n~ ms5> ")
     b.twin.ask("store lab MS5VM001 4 8192 dynamic 65536")
-    b.key("super+e")
-    b.click("lab")
-    b.forget_toast()
+    b.click("System")
+    b.item("lab")
     b.frame("files")
     b.drag("Files", (900, 420))
     b.frame("moved")
@@ -286,25 +352,42 @@ def workflow(b):
     b.click("Dragon moon")
     b.click("Save settings")
     b.until(b"MS5 desktop: MS5DESKTOP1 wallpaper=0 scale=100 contrast=0 ")
-    b.shell("cat desktop.cfg", b"seconds=0 icons=1 start=0\r\nms5> ")
+    b.shell("cat /desktop.cfg", b"seconds=0 icons=1 start=0\r\n~ ms5> ")
+    b.click("Storage")
+    b.click("Check every file")
+    b.until(b"MS5 desktop: checked storage\r\n")
+    saves = b.twin.find("Saved changes")  # a real pause writes one more draft
+    b.frame("storage", (saves.x + saves.w//2, saves.y - 12, 120, 24))
 
+    # Unsaved text reaches the draft a few seconds after the last key.
+    b.key("super+n")
+    b.type("Not saved yet")
+    b.twin.wait(1)
+    b.forget_toast()
+    time.sleep(2)
+    b.shell("ls .drafts", b"notepad\r\n~ ms5> ")
     # A window forwards real keys to the shell, which then breaks the desktop.
     b.key("super+t")
     b.until(b"MS5 desktop: open Terminal\r\n")
     b.type("probe-desktop\n")
     b.until(b"probe-desktop\r\n")
-    b.until(b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\nms5> ")
+    b.until(b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\n~ ms5> ")
     vbox("controlvm", b.vm, "screenshotpng", OUT/"desktop-fallback.png")
+    b.shell("check", b"every checksum matches\r\n~ ms5> ")  # fills the cache of the home volume
     free = b.shell("mem")
     for _ in range(3):  # starting and closing must return every frame
         b.shell("desktop", b"MS5 desktop: ready\r\n")
-        b.shell("console", b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\nms5> ")
+        b.shell("console", b"MS5 desktop closed. Type desktop or press F7 to reopen it.\r\n~ ms5> ")
     if b.shell("mem") != free:
         raise RuntimeError("the desktop kept memory after closing")
     b.shell("desktop", b"MS5 desktop: ready\r\n")
-    files = list(b.twin.files().items())
-    b.twin.close()
-    b.twin = Desk(*b.twin.size, files=files)
+    b.twin.ask("restart")
+    b.frame("draft")
+    b.click("Recover")
+    b.key("ctrl+s")
+    b.type("thought\n")
+    b.until(b"MS5 desktop: saved /home/Documents/thought.txt\r\n")
+    b.shell("cat Documents/thought.txt", b"Not saved yet\r\n~ ms5> ")
     b.key("super+e")
     b.frame("again")
     b.key("super")
@@ -334,14 +417,18 @@ def gallery(b):
 
 
 def save(b):
-    b.until(b"ms5> ")
+    b.until(b"~ ms5> ")
     b.shell("desktop", b"MS5 desktop: ready\r\n")
     b.key("super+n")
     b.type("Written in a window")
     b.key("ctrl+s")
-    b.type("disk.txt\n")
-    b.until(b"MS5 desktop: saved disk.txt\r\n")
+    b.type("disk\n")
+    b.until(b"MS5 desktop: saved /home/Documents/disk.txt\r\n")
     b.frame("saved")
+    b.shell("mkdir Backup", b"flushed\r\n~ ms5> ")
+    b.shell("cp Documents Backup", b"flushed\r\n~ ms5> ")
+    b.shell("rm Documents/disk.txt", b"flushed\r\n~ ms5> ")
+    b.shell("trash Backup/Documents/Getting*", b"flushed\r\n~ ms5> ")
     b.key("super+i")
     b.click("Start with the desktop")
     b.click("Save settings")
@@ -356,7 +443,21 @@ def save(b):
 def restart(b):
     """Nothing is typed before the saved setting opens the desktop."""
     b.until(b"MS5 desktop: ready\r\n")
-    b.shell("cat disk.txt", b"Written in a window\r\nms5> ")
+    b.shell("cat Backup/Documents/disk.txt", b"Written in a window\r\n~ ms5> ")
+    b.shell("tree Backup", b"/home/Backup\r\n  Documents/\r\n    Shell commands.txt\r\n    disk.txt\r\n~ ms5> ")
+    b.shell("cat Documents/disk.txt", b"error: absent\r\n~ ms5> ")
+    b.shell("check", b"every checksum matches\r\n~ ms5> ")
+
+
+def installed_files(disk):
+    """Read the powered-off disk with the independent host tool."""
+    with locked(disk) as stream:
+        volume = home.open_disk(stream, parse(stream))
+        texts = {path: volume.data(node) for path, node in volume.items.items() if node["kind"] == 1}
+    kept = [node["note"] for path, node in volume.items.items() if path.startswith(".trash/")]
+    if (texts["Backup/Documents/disk.txt"] != b"Written in a window" or "Documents/disk.txt" in texts
+            or kept != [b"Backup/Documents/Getting started.txt"]):
+        raise RuntimeError("the host reads other files from the installed disk")
 
 
 def run():
@@ -365,7 +466,7 @@ def run():
         optical = Path(folder)/"live.iso"
         optical.write_bytes((OUT/IMAGES[0]).read_bytes())
         disk = Path(folder)/"disk.vdi"
-        clone(OUT/IMAGES[1], disk, fixed=False)
+        shared(clone, OUT/IMAGES[1], disk, fixed=False)
 
         def start(phase, script, **media):
             live = "optical" in media
@@ -375,6 +476,8 @@ def run():
         def installed():
             start("desktop-save", save, disk=disk)
             start("desktop-start", restart, disk=disk)
+            vbox("closemedium", "disk", disk, check=False)
+            installed_files(disk)
         try:
             # Two machines of 1 GiB at a time.
             with ThreadPoolExecutor(2) as pool:

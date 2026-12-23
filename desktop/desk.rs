@@ -3,7 +3,7 @@
 use crate::{
     abi,
     apps::Apps,
-    edit::{Editor, Text},
+    edit::{Clip, Editor, Text},
     gfx::{rect, rgb, rgba, sprite_size, Canvas, Rect},
     icons::{self, Icon},
     keys::{Change, Key, Keyboard, Press},
@@ -84,10 +84,51 @@ pub struct Layers {
     pub previews: &'static mut [u32],
 }
 
+/// Buffers for file contents, handed to the applications at startup.
+pub struct Documents {
+    listing: &'static mut [u8],
+    order: &'static mut [u32],
+    choices: &'static mut [u8],
+    choice_order: &'static mut [u32],
+    paths: [&'static mut [u8]; 3],
+    preview: &'static mut [u8],
+    text: &'static mut [u8],
+    lines: &'static mut [u32],
+    history: &'static mut [u8],
+    scratch: &'static mut [u8],
+    clip: &'static mut [u8],
+}
+
+const MIB: usize = 1 << 20;
+
+fn numbers(bytes: &'static mut [u8]) -> &'static mut [u32] {
+    // Any bit pattern is a valid number.
+    unsafe { bytes.align_to_mut::<u32>().1 }
+}
+
+impl Documents {
+    pub fn new(take: &mut dyn FnMut(usize) -> &'static mut [u8]) -> Self {
+        Self {
+            listing: take(2 * MIB),
+            order: numbers(take(MIB / 4)),
+            choices: take(MIB / 2),
+            choice_order: numbers(take(MIB / 16)),
+            paths: [take(MIB / 2), take(MIB / 2), take(MIB / 2)],
+            preview: take(MIB / 32),
+            text: take(4 * MIB + crate::document::HEAD),
+            lines: numbers(take(4 * MIB)),
+            history: take(4 * MIB),
+            scratch: take(6 * MIB),
+            clip: take(4 * MIB),
+        }
+    }
+}
+
 const DAMAGE: usize = 12;
 const PINNED: [App; 6] = [App::Files, App::Notes, App::Terminal, App::Machines, App::Calculator, App::Settings];
-const CONTEXT: [(&str, Icon, Request); 5] = [
+const CONTEXT: [(&str, Icon, Request); 6] = [
     ("New note", Icon::Plus, Request::Open(App::Notes)),
+    ("Browse files", Icon::Folder, Request::Open(App::Files)),
     ("Open terminal", Icon::Prompt, Request::Open(App::Terminal)),
     ("Desktop settings", Icon::Pencil, Request::Open(App::Settings)),
     ("System monitor", Icon::Info, Request::Open(App::Monitor)),
@@ -98,6 +139,7 @@ pub const SECOND: u64 = 62;
 
 pub struct Desk {
     pub look: Look,
+    pub clip: Clip,
     pub shared: Shared,
     pub apps: Apps,
     windows: [Window; APP_COUNT],
@@ -128,8 +170,8 @@ pub struct Desk {
     preview_size: [(i32, i32); APP_COUNT],
     ticks: u64,
     sampled: (u64, u64, u64),
-    /// Volume generation that the file lists on screen show.
-    listed: u32,
+    /// Saved changes that the file lists on screen show.
+    listed: (u32, u64),
 }
 
 const CLOSED: Window = Window {
@@ -141,6 +183,7 @@ impl Desk {
     pub const fn new() -> Self {
         Self {
             look: Look::new(),
+            clip: Clip::new(),
             shared: Shared::new(),
             apps: Apps::new(),
             windows: [CLOSED; APP_COUNT],
@@ -170,11 +213,18 @@ impl Desk {
             preview_size: [(0, 0); APP_COUNT],
             ticks: 0,
             sampled: (0, 0, 0),
-            listed: 0,
+            listed: (0, 0),
         }
     }
 
-    pub fn start(&mut self, layers: &mut Layers, ink: &'static mut [u8]) {
+    pub fn start(&mut self, layers: &mut Layers, ink: &'static mut [u8], documents: Documents) {
+        let Documents { listing, order, choices, choice_order, paths, preview, text, lines, history, scratch, clip } = documents;
+        let (files, notes) = (&mut self.apps.files, &mut self.apps.notes);
+        (files.list.bytes, files.list.order, files.preview) = (listing, order, preview);
+        [files.batch.bytes, files.clip.bytes, files.undo.bytes] = paths;
+        (notes.chooser.list.bytes, notes.chooser.list.order, notes.scratch) = (choices, choice_order, scratch);
+        notes.doc.equip(text, lines, history);
+        self.clip.bytes = clip;
         self.shared.info = sys::info();
         self.size = (self.shared.info.width as i32, self.shared.info.height as i32);
         self.pointer = (self.size.0 / 2, self.size.1 / 2);
@@ -187,6 +237,21 @@ impl Desk {
         self.restyle(layers);
         if saved.is_none() {
             self.open(App::Welcome); // new here
+        }
+        if self.apps.notes.check_draft() {
+            self.open(App::Notes); // the last session ended with unsaved text
+        }
+        // The desktop covers the console, where the kernel printed a warning.
+        let mut request = abi::NO_REQUEST;
+        if sys::tree(abi::SPACE, &mut request, &mut []) == abi::OK {
+            let notice = match request.flags {
+                abi::USED_OLDER => "Your files were repaired at startup. The last change may be missing.",
+                abi::HAS_DAMAGE => "Some files are damaged. Everything is read-only. See Storage in Settings.",
+                _ => "",
+            };
+            if !notice.is_empty() {
+                self.toast = Some((Text::from(notice), Tone::Bad, self.ticks + SECOND * 10));
+            }
         }
         self.sampled = (self.shared.info.cycles, self.shared.info.idle_cycles, self.ticks);
     }
@@ -656,10 +721,23 @@ impl Desk {
                 Request::None => {}
                 Request::Open(app) => self.open(app),
                 Request::Close(app) => self.close(app),
-                Request::Edit(name) => {
+                Request::Edit(path) => {
                     self.open(App::Notes);
-                    self.apps.notes.load(crate::shared::name_of(&name), &mut self.shared);
+                    self.apps.notes.load(path, &mut self.shared);
+                    self.settle(App::Notes);
                     self.damage_window(App::Notes);
+                }
+                Request::Compose(folder) => {
+                    self.open(App::Notes);
+                    self.apps.notes.compose(folder);
+                    self.settle(App::Notes);
+                    self.damage_window(App::Notes);
+                }
+                Request::Show(path) => {
+                    self.open(App::Files);
+                    self.apps.files.show(path);
+                    self.settle(App::Files);
+                    self.damage_window(App::Files);
                 }
                 Request::Plan(name) => {
                     self.open(App::Machines);
@@ -732,6 +810,14 @@ impl Desk {
                     if let Some(app) = self.window_at(self.pointer.0, self.pointer.1) {
                         self.deliver(app, Input::Wheel(-wheel));
                     }
+                }
+            }
+            abi::OPEN => {
+                if let Some(path) = sys::opened() {
+                    self.shared.refresh();
+                    let mut request = abi::Request { path, ..abi::NO_REQUEST };
+                    let folder = sys::tree(abi::STAT, &mut request, &mut []) == abi::OK && request.kind == abi::DIRECTORY;
+                    self.shared.ask(if folder { Request::Show(path) } else { Request::Edit(path) });
                 }
             }
             _ => {}
@@ -1207,15 +1293,34 @@ impl Desk {
         let front = self.front() == Some(app);
         let shown = self.spot() == Spot::Content(app) || self.drag == Drag::Content(app);
         let at = if shown { self.pointer } else { (-10_000, -10_000) };
-        let Self { look, shared, apps, windows, .. } = self;
+        let mods = self.keyboard.mods;
+        let Self { look, clip, shared, apps, windows, .. } = self;
         let Some(window) = windows.get_mut(app as usize) else { return };
-        let mut ui = Ui::new(&mut canvas, look, &mut window.mem, input, at, front);
+        let mut ui = Ui::new(&mut canvas, look, &mut window.mem, clip, input, at, front);
+        ui.mods = mods;
         apps.run(app, &mut ui, shared, area);
         ui.finish();
+        if !matches!(input, Input::Move | Input::Wheel(_)) {
+            self.settle(app);
+        }
+        let Some(window) = self.windows.get_mut(app as usize) else { return };
         if core::mem::take(&mut window.mem.changed) {
-            // The title of an editor shows unsaved changes.
+            // The title of the editor shows unsaved changes.
             let title = if app == App::Notes { self.title_height() } else { 0 };
             self.damage(rect(area.x, area.y - title, area.w, area.h + title));
+        }
+    }
+
+    /// Lay a window out once without painting. A control that asked for the
+    /// focus receives it here, so the next paint shows one focus only.
+    fn settle(&mut self, app: App) {
+        let mut nothing = [];
+        let mut canvas = Canvas::new(&mut nothing, 0, 0);
+        let (area, front) = (self.content(app), self.front() == Some(app));
+        let Self { look, clip, shared, apps, windows, .. } = self;
+        if let Some(window) = windows.get_mut(app as usize).filter(|w| w.open) {
+            let mut ui = Ui::new(&mut canvas, look, &mut window.mem, clip, Input::Idle, (-10_000, -10_000), front);
+            apps.run(app, &mut ui, shared, area);
         }
     }
 
@@ -1253,12 +1358,6 @@ impl Desk {
                 self.toast = None;
             }
         }
-        if self.listed != self.shared.generation {
-            self.listed = self.shared.generation;
-            for app in [App::Files, App::Machines] {
-                self.damage(self.content(app));
-            }
-        }
         let (cycles, idle, when) = self.sampled;
         if self.ticks >= when + SECOND / 4 {
             let layout = self.shared.info.layout;
@@ -1283,6 +1382,19 @@ impl Desk {
             }
             if self.window(App::Monitor).open && !self.window(App::Monitor).hidden {
                 self.damage(self.content(App::Monitor));
+            }
+        }
+        if self.apps.notes.tick(self.ticks, &mut self.shared, self.windows[App::Notes as usize].open) {
+            self.damage_window(App::Notes);
+        }
+        let now = (self.shared.generation, self.shared.info.home);
+        if self.listed != now {
+            self.listed = now;
+            for app in [App::Files, App::Machines, App::Notes] {
+                self.damage(self.content(app));
+            }
+            if self.window(App::Settings).open {
+                self.damage(self.content(App::Settings));
             }
         }
     }
@@ -1466,9 +1578,11 @@ impl Desk {
             g.fill(content, c.base);
             let shown = self.hover == Spot::Content(app) || self.drag == Drag::Content(app);
             let at = if shown { self.pointer } else { (-10_000, -10_000) };
-            let Self { look, shared, apps, windows, .. } = self;
+            let mods = self.keyboard.mods;
+            let Self { look, clip, shared, apps, windows, .. } = self;
             if let Some(window) = windows.get_mut(app as usize) {
-                let mut ui = Ui::new(g, look, &mut window.mem, Input::Paint, at, front);
+                let mut ui = Ui::new(g, look, &mut window.mem, clip, Input::Paint, at, front);
+                ui.mods = mods;
                 apps.run(app, &mut ui, shared, content);
             }
             g.clip = saved;
@@ -1588,8 +1702,8 @@ impl Desk {
         let icon = if *tone == Tone::Good { Icon::Check } else { Icon::Info };
         let size = look.u(22);
         icons::draw(g, icon, rect(area.x + look.u(22), area.y + (area.h - size) / 2, size, size), color);
-        let mut mem = CLOSED.mem;
-        let mut ui = Ui::new(g, look, &mut mem, Input::Paint, (-1, -1), false);
+        let (mut mem, mut clip) = (CLOSED.mem, Clip::new());
+        let mut ui = Ui::new(g, look, &mut mem, &mut clip, Input::Paint, (-1, -1), false);
         let mut room = area.shrink(look.u(10));
         room.cut_left(look.u(46));
         let lines = if look.body.width(text.as_str()) > room.w { 2 } else { 1 };
@@ -1661,9 +1775,9 @@ impl Desk {
         let (list, used) = self.matches();
         let overlay = self.overlay;
         let at = self.pointer;
-        let Self { look, shared, menu_query, menu_choice, menu_mem, .. } = self;
+        let Self { look, clip, shared, menu_query, menu_choice, menu_mem, .. } = self;
         let c = look.c;
-        let mut ui = Ui::new(g, look, menu_mem, input, at, true);
+        let mut ui = Ui::new(g, look, menu_mem, clip, input, at, true);
         let mut chosen: Option<Request> = None;
         match overlay {
             Overlay::Menu => {
@@ -1735,7 +1849,7 @@ impl Desk {
                 let warning = if shared.info.live != 0 {
                     "This live session keeps files in RAM only. Shutting down erases them. The text console keeps everything."
                 } else {
-                    "Saved files are already on disk. Unsaved notes will be lost."
+                    "Saved files are already on disk. Notepad keeps a draft of unsaved text."
                 };
                 area.cut_top(look.u(4));
                 ui.paragraph(area.cut_top(look.u(60)), warning, c.muted);

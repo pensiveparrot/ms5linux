@@ -18,9 +18,9 @@ The separate address range keeps the existing guard pages and the on-disk MS5APP
 
 ### Graphical desktop
 
-The desktop is a single ring-3 task in `desktop/`, next to the shell and the four program slots. It owns a private address space with its image, a guarded 256 KiB stack and an arena for pixels. Code pages never become writable and data pages never execute. The task cannot touch the framebuffer, the file table or another task. It asks the kernel through 15 calls numbered 64 to 78, which no other task may use.
+The desktop is a single ring-3 task in `desktop/`, next to the shell and the four program slots. It owns a private address space with its image, a guarded 256 KiB stack and an arena for pixels. Code pages never become writable and data pages never execute. The task cannot touch the framebuffer, the file table or another task. It asks the kernel through 17 calls numbered 64 to 80, which no other task may use.
 
-The desktop never passes a pointer. Every buffer sits at a fixed place in an exchange block at the start of its arena, so the kernel has no addresses to check. The kernel copies names and text out of that block before validating them. File calls follow the shell's rules and use the same snapshot commit. `desktop/abi.rs` defines the block and the calls, and both sides compile that file.
+The desktop never passes a pointer. Every buffer sits at a fixed place in an exchange block at the start of its arena, so the kernel has no addresses to check. The kernel copies names and text out of that block before validating them. Call 79 runs one operation on the [file tree](#file-tree-and-home-volume), such as listing a folder or saving a file, with a path in the exchange block and contents in the arena. `desktop/abi.rs` defines the block and the calls, and both sides compile that file.
 
 **Scheduling.** The desktop runs between the turns of other tasks, so input stays responsive while programs compute. It sleeps until input, console output or a timer needs it. The waiting shell gives up its turn as well. When every task sleeps the CPU halts, and the time spent there feeds the processor graph. A fault, exit or `probe-desktop` ends only the desktop. The kernel leaves its address space, frees every page, returns the display to the console and asks the shell to show its prompt again.
 
@@ -32,9 +32,27 @@ The desktop never passes a pointer. Every buffer sits at a fixed place in an exc
 
 **Widgets.** One function per window lays out, paints and handles input. The same code runs once to paint and once per event, so a control cannot appear in one place and react in another. Controls are numbered in order. Disabled ones keep their number so the focus stays put.
 
-**Cost.** The image is 553 KB. Memory is 16 bytes per pixel plus 8 MiB. On the tested VirtualBox host at 1280 by 800, a pointer move took 0.7 ms, a keystroke in Notepad 1.7 ms and a full repaint 4.2 ms (medians from a temporary instrumented build).
+**Files and documents.** Files, Notepad and the open and save dialogs keep no copy of the tree. They list a folder again when the volume's generation changes, so a change in the shell shows up within a quarter of a second. Notepad keeps its text in one buffer of 4 MiB with a table of line starts and an undo history of 4 MiB. It remembers the checksum of the file it opened and refuses to replace a file that changed since. Every few seconds it saves unsaved text to `/home/.drafts/notepad` and removes the draft once the note is saved or discarded. After a crash the next start offers it. Deletions move items to `/home/.trash`, where a note on each item keeps its old place. Undo in Files moves items back and never deletes for good.
 
-**Trade-offs.** One process for all windows is small and fast, but a crash closes everything and loses unsaved text. A later version should run applications as separate tasks and keep the compositor alone in this one. Overflow checks are off in the guest image and on in the host tests, which run the same sources. A possible panic remains a link error in the kernel and in the desktop.
+**Cost.** The image is 709 KB. Memory is 16 bytes per pixel, 8 MiB for drawing and 28 MiB for documents. On the tested VirtualBox host at 1280 by 800, a pointer move took 0.7 ms, a keystroke in Notepad 1.7 ms and a full repaint 4.2 ms (medians from a temporary instrumented build).
+
+**Trade-offs.** One process for all windows is small and fast, but a crash closes everything and can lose the last few seconds of typing. A later version should run applications as separate tasks and keep the compositor alone in this one. Overflow checks are off in the guest image and on in the host tests, which run the same sources. A possible panic remains a link error in the kernel and in the desktop.
+
+### File tree and home volume
+
+One tree joins two volumes. `/home` holds the user's folders and files. The top folder holds the 32 settings files of MS5FS002, which keeps its two snapshots, its commands and its size, and `/.previous` shows its last saved state. `boot/vfs.rs` defines the paths, results and operations once. The shell, the desktop and the host tests compile it, so a path means the same everywhere. Paths stay under 512 bytes and 32 levels, which bounds every walk and the kernel stack.
+
+**Copy-on-write instead of a journal.** [SPEC section 2](SPEC.md#2-system-boundaries-and-boot) asks for a journaled native filesystem with checksums. MS5FS003 reaches the same goal without a journal. A change writes new blocks, then new parents up to the root, then one of two headers. Nothing is ever repaired by replay, because nothing that a header points to is overwritten. A journal would write metadata twice and needs replay code that runs only after failures, which is the hardest code to test. The price is that every change rewrites the path to the root, about three to five blocks for a small file, and that the kernel must know which blocks the last two headers use.
+
+**Checksums in pointers.** Each pointer carries the checksum of its target, so a header vouches for the whole tree and a misplaced or stale block cannot pass as the right one. CRC-32 finds accidental damage. A keyed or cryptographic checksum belongs with encryption, which is a later gate.
+
+**No stored free map.** Mounting walks the folders and pointer blocks once and builds the map of used blocks in memory. This costs time that grows with the number of files, about 0.3 ms for the first files and well under a second for thousands, and it cannot disagree with the folders. Three bitmaps track the state under construction, the last one and the one before. Together they take 6 MiB for a 64 GiB partition.
+
+**Limits as features.** 64 blocks stay reserved, so deleting and moving work on a full volume. A failed write stops all later writes until the next start. A volume with damaged folders mounts read-only and shows what is still readable. The kernel never formats a partition, so a disk it does not understand stays as it is.
+
+**In memory.** The live system runs the same code over page frames. A block takes a page only while something uses it. The volume offers a quarter of the RAM and always leaves 64 MiB for programs.
+
+**Trade-offs.** Folders are lists without an index, so finding a name takes time linear in the number of items. One change runs at a time inside a kernel call, and a copy of many megabytes blocks other tasks. Both are fine for one person's documents and must change before servers or parallel builds. There are no owners, permissions, links, quotas, encryption or user-visible snapshots yet.
 
 ### Shell shortcuts
 
@@ -100,9 +118,9 @@ The shell computes usage from the mounted MS5FS002 file table. Each occupied slo
 
 ### Shell pipelines
 
-The filesystem dispatcher selects one mounted snapshot and borrows up to 32 rows for the duration of a command. The 512-byte reference array keeps text and slot order intact. A source contributes names of at most 16 bytes or one row per requested file of at most 240 bytes. The parser accepts filters only on listing and file sources. It emits output after all file lookups and filters succeed.
+The filters live in `boot/lines.rs` and work on borrowed rows. For files under `/home` the shell reads the sources into its own pages, up to 4 MiB in total, and passes a table of any number of rows. The bounds in this section are those of the settings files at `/`, where the filesystem dispatcher selects one mounted snapshot and borrows up to 32 rows for the duration of a command. The 512-byte reference array keeps text and slot order intact. A source contributes names of at most 16 bytes or one row per requested file of at most 240 bytes. The parser accepts filters only on listing and file sources. It emits output after all file lookups and filters succeed.
 
-Parsing costs O(B) for B command bytes, bounded by 112. For N requested records, lookup scans at most 32 slots per name. Stable insertion sort takes O(N) comparisons for ordered input and O(N²) for random or reversed input, at most 496 comparisons for 32 rows. Each comparison reads up to L bytes per row for long shared prefixes. Deduplication adds O(NL) work. Head and tail adjust slice bounds in constant time after parsing. Each stage reuses the same O(N) storage, and output costs time proportional to bytes printed.
+Parsing costs O(B) for B command bytes, bounded by 112. For N requested records, lookup scans at most 32 slots per name. Sorting merges neighboring runs of doubling width, which takes O(N log N) comparisons and keeps the order of equal rows. Each comparison reads up to L bytes per row for long shared prefixes. Deduplication adds O(NL) work. Head and tail adjust slice bounds in constant time after parsing. Each stage reuses the same O(N) storage, and output costs time proportional to bytes printed.
 
 Literal grep compacts matching references in place, preserving order. For an M-byte pattern and N rows of up to L bytes, substring matching takes O(NLM) time in the worst case and O(NL) when comparisons fail after a bounded prefix. Whole-row comparisons take O(NL). Cut parses the range once even on empty input, then narrows each borrowed slice in O(NL) time. Both stages use constant additional space.
 
@@ -110,7 +128,7 @@ A final wc stage returns one decimal row. With 32 rows, 240 payload bytes each a
 
 The awk stage parses a fixed list of selectors once, including on an empty stream. For N rows of at most L bytes and K selectors, field projection takes O(NKL) time in the worst case because each selector scans its row independently. Short leading fields can terminate a scan early. The sum form uses a single selector and takes O(NL) time. Decimal conversion and addition check the unsigned 64-bit limit. A sum emits one row even on empty input. The 112-byte command limit bounds the selector array. A 240-byte buffer holds one projected row, and changed rows and totals use the shared pipeline workspace. No program text is executed outside these two operations.
 
-Numeric sort compares normalized decimal slices by sign, whole digit count, whole digits and fractional digits. It needs no floating point or integer conversion. Stable insertion sort retains the first spelling of equal keys with `-nu`. The adjacent-run filter compares complete rows byte for byte and uses the shared scratch area only for count prefixes and their rows.
+Numeric sort compares normalized decimal slices by sign, whole digit count, whole digits and fractional digits. It needs no floating point or integer conversion. The stable merge sort retains the first spelling of equal keys with `-nu`. The adjacent-run filter compares complete rows byte for byte and uses the shared scratch area only for count prefixes and their rows.
 
 The xargs stage splits input rows on ASCII spaces and resolves up to 32 names against the source snapshot. A second array of 32 references holds the expanded rows so one list can expand without overwriting unread names. Cat and sort borrow payloads directly. Du uses at most 20 workspace bytes per name for the size, separator and filename. The command never passes input to shell dispatch.
 
@@ -162,7 +180,7 @@ The [route preview](MS5P.md#preview-a-simulated-route) checks clock continuity i
 
 ## Local live playtest
 
-The host packager checks the live EFI and ISO hashes and regenerates the expected optical image before publishing a directory under `deploy/`. The ISO digest identifies the build. Each new package receives independent VirtualBox machine and DVD UUIDs with a relative DVD path. Publish the staged files together and preserve existing directories because VirtualBox can write user settings there. The packaging command does not register or start a VM.
+The host packager checks the live EFI and ISO hashes and regenerates the expected optical image before publishing a directory under `deploy/`. Beside the live machine it writes an installed one from the same layout code as the installer, so a playtest can check that files survive a restart. The ISO digest identifies the build. Each new package receives independent VirtualBox machine, DVD and disk UUIDs with relative paths. Publish the staged files together and preserve existing directories because VirtualBox can write user settings there. The packaging command does not register or start a VM.
 
 ## Virtual Machine Manager
 

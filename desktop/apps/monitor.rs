@@ -58,10 +58,13 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
     };
     let mut lost = Text::EMPTY;
     lost.number(info.lost_events as u64);
-    let storage = if info.live != 0 { Text::from("RAM only") } else { count(info.storage_irqs) };
+    let mut home = crate::abi::NO_REQUEST;
+    crate::sys::tree(crate::abi::SPACE, &mut home, &mut []);
+    let mut storage = Text::EMPTY;
+    storage.size(home.offset).push(if info.live != 0 { " in RAM" } else { " on disk" });
     for (label, value) in [
         ("Uptime", up), ("Keyboard", count(info.keyboard_irqs)), ("Pointer", count(info.pointer_irqs)),
-        ("Serial", count(info.serial_irqs)), ("Storage", storage), ("Lost input events", lost),
+        ("Serial", count(info.serial_irqs)), ("Files", storage), ("Lost input events", lost),
     ] {
         let line = stats.cut_top(look.u(23));
         if line.h < look.u(20) {

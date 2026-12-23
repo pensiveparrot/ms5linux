@@ -480,7 +480,7 @@ fn menu() {
     for chunk in concat!(
         "\r\n  QUICK MENU\r\n",
         "  Number or command\r\n",
-        "  F5  Commands   F6  Files\r\n",
+        "  F5  Commands   F6  Settings\r\n",
         "  F7  Desktop    console  Text\r\n\r\n",
         "  1  Programs       2  Calculator demo\r\n",
         "  3  List files     4  Storage usage\r\n",
@@ -489,7 +489,7 @@ fn menu() {
         "  9  Contrast       0  Color\r\n\r\n",
         "  menu  Shortcuts  help  Commands\r\n",
         "  vm wizard NAME   vm registry\r\n",
-        "  new NAME  edit NAME  deleted  shutdown\r\n\r\n",
+        "  ls  cat NAME  trash  shutdown\r\n\r\n",
     ).as_bytes().chunks(112) {
         print(chunk);
     }
@@ -558,6 +558,9 @@ pub extern "win64" fn shell() -> ! {
         let (mut n, save) = pending.take().unwrap_or((0, 0));
         let naming = matches!(save, COPY | RENAME | RESTORE);
         let limit = if naming { 16 } else if editing { 240 } else { 112 };
+        if !editing {
+            call(35, 0, 0);
+        }
         let label: &[u8] = match save {
             _ if !naming => if editing { b"edit> " } else { b"ms5> " },
             COPY => b"Copy as> ",
@@ -582,7 +585,7 @@ pub extern "win64" fn shell() -> ! {
         loop {
             let c = if completing {
                 let byte = call(22, line.as_ptr() as usize, n);
-                if !(33..=126).contains(&byte) {
+                if !matches!(byte, 32..=126 | 512..=0xffff_ffff) {
                     completing = false;
                     continue;
                 }
@@ -656,6 +659,9 @@ pub extern "win64" fn shell() -> ! {
                 259 => continue,
                 260 => {
                     // Kernel text followed the prompt. Show the line again.
+                    if !editing {
+                        call(35, 0, 0);
+                    }
                     print(label);
                     forward(&line, 0, n);
                     pos = rewind(&line, n, pos, false);
@@ -727,12 +733,12 @@ pub extern "win64" fn shell() -> ! {
                 16 | 14 if !editing && !overflow && !invalid => {
                     let next = if c == 16 {
                         let older = cursor.wrapping_sub(1) & 7;
-                        if older == head || lengths[older] == 0 {
+                        if older == head || lengths[older & 7] == 0 {
                             continue;
                         }
                         if cursor == head {
-                            history[head].copy_from_slice(&line[..112]);
-                            lengths[head] = n;
+                            history[head & 7].copy_from_slice(&line[..112]);
+                            lengths[head & 7] = n;
                         }
                         older
                     } else if cursor != head {
@@ -743,8 +749,8 @@ pub extern "win64" fn shell() -> ! {
                     forward(&line, pos, n);
                     rewind(&line, n, 0, true);
                     cursor = next;
-                    line[..112].copy_from_slice(&history[next]);
-                    n = lengths[next];
+                    line[..112].copy_from_slice(&history[next & 7]);
+                    n = lengths[next & 7];
                     pos = n;
                     if n != 0 {
                         print(line.get(..n).unwrap_or_default());
@@ -818,8 +824,8 @@ pub extern "win64" fn shell() -> ! {
             continue;
         }
         if n != 0 {
-            history[head].copy_from_slice(&line[..112]);
-            lengths[head] = n;
+            history[head & 7].copy_from_slice(&line[..112]);
+            lengths[head & 7] = n;
             head = head.wrapping_add(1) & 7;
         }
         let typed = line.get(..n).unwrap_or_default();
@@ -827,6 +833,9 @@ pub extern "win64" fn shell() -> ! {
         if command.len() > typed.len() {
             print(command);
             print(b"\r\n");
+        }
+        if !command.is_empty() && call(36, command.as_ptr() as usize, command.len()) == 1 {
+            continue;
         }
         match command {
             b"" => {}

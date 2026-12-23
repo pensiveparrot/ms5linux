@@ -1,7 +1,7 @@
 //! Freestanding compiler helpers. Callers provide valid ranges of n bytes and
 //! a clear direction flag, as the x64 calling convention requires.
 //! String instructions prevent optimization back into calls to these symbols.
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 use core::ffi::c_void;
 use core::ptr::read_volatile;
 
@@ -58,3 +58,29 @@ unsafe extern "C" fn memcmp(left: *const c_void, right: *const c_void, n: usize)
     }
     0
 }
+
+// The compiler calls this before it reserves RAX bytes of stack, when that is
+// a page or more. Reading every page in order makes an overflow hit the
+// unmapped guard page. All registers keep their values.
+global_asm!(
+    r#"
+.globl ___chkstk_ms
+___chkstk_ms:
+    push rcx
+    push rax
+    lea rcx, [rsp + 24]
+1:
+    cmp rax, 4096
+    jb 2f
+    sub rcx, 4096
+    test byte ptr [rcx], 0
+    sub rax, 4096
+    jmp 1b
+2:
+    sub rcx, rax
+    test byte ptr [rcx], 0
+    pop rax
+    pop rcx
+    ret
+"#
+);

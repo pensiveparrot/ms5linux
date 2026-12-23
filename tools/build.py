@@ -10,7 +10,8 @@ from struct import pack, pack_into, unpack_from
 from uuid import UUID
 from zlib import crc32
 
-from vdi import BLOCK, publish
+import home
+from vdi import BLOCK, ZERO, publish
 from live_iso import iso
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,11 @@ ESP = 2048
 LENGTH = 96 * 2048
 SNAPSHOT = 17 * 512
 ROOT_SECTORS = 34
+# The home partition follows the programs and ends before the last MiB, which
+# holds the backup GPT. Both ends are whole MiB, so tools can copy it by block.
+HOME = 98 * 2048
+# Files of a new home volume get this date in every build.
+HOME_DATE = "2026-12-22 12:00"
 # Independent compiler processes. Each output has its own files, so the
 # order cannot affect the bytes. Four keeps peak memory near 1 GiB.
 JOBS = min(4, os.cpu_count() or 1)
@@ -44,12 +50,36 @@ def identity(data):
     return UUID(bytes=hashlib.sha256(data).digest()[:16], version=4).bytes_le
 
 
+def home_volume():
+    """Used blocks of a new home volume. It grows into its partition when mounted."""
+    items = {".trash": {}, **home.seed(ROOT/"seed")}
+    return home.Writer(home.stamp(HOME_DATE)).image(items, identity(b"ms5-home-volume"))
+
+
+def home_image():
+    """The same blocks as records of number and contents, for the live image."""
+    return b"".join(pack("<I", block) + data for block, data in sorted(home_volume().items()))
+
+
 class Disk:
     """Only materialize touched MiB blocks, including the backup GPT."""
 
     def __init__(self, blocks=BLOCKS):
         self.sectors = blocks * (BLOCK // 512)
         self.blocks = {}
+        self.kept, self.source = frozenset(), None
+
+    def keep(self, span, indices, read):
+        """Take a span of MiB blocks from another disk. Only these indices hold data."""
+        for index in span:
+            self.blocks.pop(index, None)
+        self.kept, self.source = frozenset(indices), read
+
+    def indices(self):
+        return self.blocks.keys() | self.kept
+
+    def read(self, index):
+        return self.source(index) if index in self.kept else self.blocks.get(index, ZERO)
 
     def put(self, sector, data):
         offset = sector * 512
@@ -64,7 +94,8 @@ class Disk:
             offset += length
             data = data[length:]
 
-    def gpt(self, program):
+    def gpt(self, program, *, home=True):
+        """Partition the disk. Disks made before home volumes have three entries."""
         mbr = bytearray(512)
         pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
                   bytes([255]*3), 1, self.sectors - 1)
@@ -79,6 +110,13 @@ class Disk:
                   identity(b"ms5-marker"), root, root + ROOT_SECTORS - 1, 0, "MS5 root".encode("utf-16le"))
         pack_into("<16s16sQQQ72s", entries, 256, identity(b"ms5-program"),
                   identity(b"ms5-apps"), root + ROOT_SECTORS, root + ROOT_SECTORS - 1 + len(program)//512, 1 << 60, "MS5 apps".encode("utf-16le"))
+        if home:
+            if root + ROOT_SECTORS + len(program)//512 > HOME:
+                raise ValueError("programs reach the home partition")
+            pack_into("<16s16sQQQ72s", entries, 384, identity(b"ms5-home"), identity(b"ms5-files"),
+                      HOME, self.sectors - 2049, 0, "MS5 home".encode("utf-16le"))
+            for block, data in home_volume().items():
+                self.put(HOME + block*8, data)
         self.put(root + ROOT_SECTORS, program)
         self.put(root, snapshot_v2() * 2)
         last = self.sectors - 1
@@ -289,7 +327,8 @@ def source_files():
     return [p.relative_to(ROOT).as_posix() for p in (
         *sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")),
         *desktop, ROOT/"protocol/ms5p/lib.rs",
-        *(ROOT/"tools"/name for name in ("build.py", "live_iso.py", "vdi.py")))]
+        *(p for p in sorted((ROOT/"seed").rglob("*")) if p.is_file()),
+        *(ROOT/"tools"/name for name in ("build.py", "home.py", "live_iso.py", "vdi.py")))]
 
 
 def compile_desktop(rustc, linker):
@@ -331,6 +370,7 @@ def installation_plan(payload, program):
     disk = Disk(65536)
     disk.gpt(program)
     disk.fat(payload)
+    files = home_volume()
     records = {}
     for block, data in disk.blocks.items():
         for offset in range(0, BLOCK, 512):
@@ -340,7 +380,7 @@ def installation_plan(payload, program):
             # application records and root so stale bytes cannot enter them.
             boot = ESP + 32 + 2*1536
             root = ESP + LENGTH
-            if (any(sector) or lba < 34 or lba >= disk.sectors-33
+            if (any(sector) or lba < 34 or lba >= disk.sectors-33 or (lba - HOME)//8 in files
                     or boot <= lba < boot + 3 + (len(payload)+511)//512
                     or root <= lba < root + ROOT_SECTORS + len(program)//512):
                 records[lba] = sector
@@ -390,6 +430,7 @@ def build(power_test=False):
         reference = Disk(65536)
         reference.gpt(program)
         (live/"programs.bin").write_bytes(program)
+        (OUT/"home.bin").write_bytes(home_image())
         gpt.write_bytes(reference.blocks[0][512:34*512] + reference.blocks[65535][-33*512:])
         main += [(compile_efi, rustc, linker, live, ["--cfg", "live"]),
                  (compile_efi, rustc, linker, recovery, ["--cfg", "live", "--cfg", "recovery"])]
@@ -425,7 +466,7 @@ def build(power_test=False):
             raise ValueError("unexpected recovery configuration")
         recovery_iso = OUT/"ms5linux-recovery-x86_64.iso"
         recovery_iso.write_bytes(iso(rescue, recovery=True))
-        files.extend([live/"programs.bin", live_obj, live_efi, optical,
+        files.extend([OUT/"home.bin", live/"programs.bin", live_obj, live_efi, optical,
                       plan, install_obj, install_efi, setup_iso,
                       gpt, rec_obj, rec_efi, recovery_iso])
         for image in (recovery_iso, setup_iso, optical):

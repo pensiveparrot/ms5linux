@@ -7,8 +7,9 @@ import re
 from struct import unpack_from
 from zlib import crc32
 
-from build import BLOCK, BLOCKS, Disk, ESP, LENGTH, OUT, PROGRAMS, ROOT_SECTORS, SNAPSHOT, snapshot_v2
-from vdi import ZERO, locked, parse, publish
+from build import BLOCK, BLOCKS, Disk, ESP, HOME, LENGTH, OUT, PROGRAMS, ROOT_SECTORS, SNAPSHOT, snapshot_v2
+from home import Damaged, open_volume
+from vdi import FREE, ZERO, locked, parse, publish
 
 APP_SECTORS = 17
 
@@ -65,7 +66,7 @@ def layout(blocks):
 
 
 def system_regions(sectors):
-    """Immutable areas in the standard image. Never include the writable root."""
+    """Immutable areas in the standard image. Never include the writable root or home."""
     yield "protective-mbr", 0, 1
     yield "primary-gpt", 1, 33
     yield "efi-system-partition", ESP, LENGTH
@@ -104,6 +105,20 @@ def system_inventory(stream):
                 system_matches=True, regions=regions)
 
 
+def keep_home(disk, stream, image):
+    """Let a rebuilt disk take the home volume of its source, and describe it."""
+    span = range(HOME//2048, len(image.slots)-1)
+    disk.keep(span, (i for i in span if image.slots[i] < FREE-1), lambda i: image.read(stream, i))
+    try:
+        volume = open_volume(stream, image, HOME, disk.sectors-2049)
+    except Damaged as error:
+        return dict(damaged=[str(error)])
+    report = dict(generation=volume.top["generation"], items=len(volume.items), used_bytes=len(volume.used)*4096)
+    if volume.problems:
+        report["damaged"] = [f"/home/{path}: {error}" for path, error in sorted(volume.problems.items())]
+    return report
+
+
 def read_snapshots(stream, image, *, allow_previous=False):
     """Validate the already locked image without reopening it by path."""
     blocks = len(image.slots)
@@ -121,12 +136,16 @@ def read_snapshots(stream, image, *, allow_previous=False):
 
     primary, backup = matches(disk)
     previous = False
-    if allow_previous and not (primary or backup):
-        # Only the app partition grew. Restore the old root into today's layout.
-        legacy = Disk(blocks)
-        legacy.gpt(bytes(4 * APP_SECTORS * 512))
-        primary, backup = matches(legacy)
-        previous = primary or backup
+    if allow_previous:
+        # Earlier releases had fewer programs or no home partition. Restore
+        # their settings files into today's layout, next to a new home volume.
+        for programs in (len(PROGRAMS), 4):
+            if primary or backup:
+                break
+            legacy = Disk(blocks)
+            legacy.gpt(bytes(programs * APP_SECTORS * 512), home=False)
+            primary, backup = matches(legacy)
+            previous = primary or backup
     if not primary and not backup:
         raise ValueError("neither GPT copy matches the supported layout")
     block, offset = divmod((ESP+LENGTH)*512, BLOCK)
@@ -142,7 +161,9 @@ def read_snapshots(stream, image, *, allow_previous=False):
                   primary_gpt=primary, backup_gpt=backup,
                   snapshots=[dict(generation=s[0], files=len(s[1])) if s else None for s in snapshots])
     if previous:
-        report["previous_catalog"] = True
+        report["previous_layout"] = True
+    else:
+        report["home"] = keep_home(disk, stream, image)
     return report, disk, valid
 
 
@@ -194,7 +215,7 @@ def rescue(source, target=None, generation=None, *, compare=False, copies=()):
         if target is not None:
             # Start a new history, including when the old counter is exhausted.
             disk.put(ESP+LENGTH, snapshot_v2(files.items())*2)
-            result = publish(target, len(image.slots), disk.blocks, disk.blocks.__getitem__)
+            result = publish(target, len(image.slots), disk.indices(), disk.read)
             report["restored_uuid"] = str(result.disk_id)
         return report
 

@@ -1,16 +1,22 @@
 //! Single-owner interrupt-driven AHCI for the VirtualBox ICH8 controller, port zero.
 //! Uses inherited identity mappings only. Never point this build at physical media.
 use super::{Program, APPS, EXTRA, LBA, SECTORS};
+use crate::buffer::{Buffered, Bulk, Span, READS, RUN, WRITES};
+use crate::volume::BLOCK;
 use core::{
     arch::asm,
     ptr::{addr_of_mut, read_volatile, write_volatile},
-    sync::atomic::{fence, AtomicU32, Ordering},
+    sync::atomic::{fence, AtomicBool, AtomicU32, Ordering},
 };
 
 const DATA: usize = 2048;
 #[repr(align(4096))]
 struct Page([u8; 4096]);
 static mut DMA: Page = Page([0; 4096]);
+/// Runs of the home volume: one to write and one read ahead.
+#[repr(align(4096))]
+struct Runs([[u8; RUN * BLOCK]; 2]);
+static mut BULK: Runs = Runs([[0; RUN * BLOCK]; 2]);
 
 unsafe fn pci(address: u32) -> u32 {
     let value;
@@ -21,9 +27,14 @@ unsafe fn pci(address: u32) -> u32 {
 
 const ERRORS: u32 = 0x7d000000;
 const EVENTS: u32 = ERRORS | 1; // Device-to-host register FIS or error.
+/// Timer ticks before a command counts as lost: about 30 seconds, because a
+/// host drive may have to wake up first. The power test does not wait so long.
+const PATIENCE: u64 = if cfg!(power_test) { 256 } else { 1875 };
 static mut HBA: *mut u32 = core::ptr::null_mut();
 static STATUS: AtomicU32 = AtomicU32::new(0);
 static COMPLETED: AtomicU32 = AtomicU32::new(0);
+/// Set after a command fails. Nothing is sent to the disk any more.
+static OFFLINE: AtomicBool = AtomicBool::new(false);
 
 pub fn completions() -> u32 {
     COMPLETED.load(Ordering::Relaxed)
@@ -45,20 +56,25 @@ pub unsafe fn interrupt() {
     }
 }
 
-pub struct Disk {
-    offline: bool,
-    pub(super) extra: [Program; EXTRA],
-    pub(super) count: usize,
-    port: *mut u32,
+/// Registers and command memory. One command runs at a time.
+#[derive(Clone, Copy)]
+struct Port {
+    registers: *mut u32,
     dma: *mut u8,
 }
 
-impl Disk {
+pub struct Disk {
+    pub(super) extra: [Program; EXTRA],
+    pub(super) count: usize,
+    port: Port,
+}
+
+impl Port {
     unsafe fn read(&self, offset: usize) -> u32 {
-        read_volatile(self.port.add(offset / 4))
+        read_volatile(self.registers.add(offset / 4))
     }
     unsafe fn write(&self, offset: usize, value: u32) {
-        write_volatile(self.port.add(offset / 4), value);
+        write_volatile(self.registers.add(offset / 4), value);
     }
     unsafe fn wait_clear(&self, offset: usize, mask: u32) -> bool {
         for _ in 0..1000000 {
@@ -71,8 +87,8 @@ impl Disk {
     }
 
     // Command list at 0, received FIS at 1024, command table at 1280.
-    unsafe fn issue(&mut self, opcode: u8, sector: u32) -> bool {
-        if self.offline || !self.wait_clear(0x20, 0x88) {
+    unsafe fn issue(&self, opcode: u8, sector: u32, count: usize, data: u32) -> bool {
+        if OFFLINE.load(Ordering::Relaxed) || !self.wait_clear(0x20, 0x88) {
             return false;
         }
         let base = self.dma as u32;
@@ -91,9 +107,9 @@ impl Disk {
         let table = words.add(320);
         write_volatile(table, 0x8027 | ((opcode as u32) << 16));
         write_volatile(table.add(1), 0x40000000 | sector);
-        write_volatile(table.add(3), (!flush) as u32);
-        write_volatile(table.add(32), base | DATA as u32);
-        write_volatile(table.add(35), 511);
+        write_volatile(table.add(3), if flush { 0 } else { count as u32 });
+        write_volatile(table.add(32), data);
+        write_volatile(table.add(35), (count.max(1) as u32).wrapping_mul(512).wrapping_sub(1));
         STATUS.store(0, Ordering::Relaxed);
         let start = crate::task::ticks();
         fence(Ordering::SeqCst);
@@ -108,7 +124,7 @@ impl Disk {
                 }
                 break;
             }
-            if crate::task::ticks().wrapping_sub(start) >= 256 {
+            if crate::task::ticks().wrapping_sub(start) >= PATIENCE {
                 crate::serial::print(b"FAIL ahci-irq-timeout\r\n");
                 break;
             }
@@ -117,15 +133,43 @@ impl Disk {
         }
         // A late completion must never race a new user of the DMA page.
         self.write(0x14, 0);
-        self.offline = true;
+        OFFLINE.store(true, Ordering::Relaxed);
         false
+    }
+}
+
+#[cfg(power_test)]
+impl Port {
+    // Present only in the disposable power-interruption test image.
+    fn boundary(&self, stage: &[u8]) -> bool {
+        crate::serial::print(stage);
+        loop {
+            match crate::serial::receive() {
+                Some(b'+') => return false,
+                Some(b'?') => return true,
+                Some(b'!') => {
+                    // Exercise timeout without modifying the command or its data.
+                    unsafe {
+                        self.write(0x14, 0);
+                    }
+                    return false;
+                }
+                _ => core::hint::spin_loop(),
+            }
+        }
+    }
+}
+
+impl Disk {
+    unsafe fn issue(&mut self, opcode: u8, sector: u32) -> bool {
+        self.port.issue(opcode, sector, 1, self.port.dma as u32 | DATA as u32)
     }
 
     unsafe fn matches(&self, offset: usize, expected: &[u8]) -> bool {
         expected
             .iter()
             .enumerate()
-            .all(|(i, &v)| read_volatile(self.dma.add(DATA).add(offset).add(i)) == v)
+            .all(|(i, &v)| read_volatile(self.port.dma.add(DATA).add(offset).add(i)) == v)
     }
 
     pub unsafe fn mount() -> Option<Self> {
@@ -134,7 +178,8 @@ impl Disk {
             .find(|&a| pci(a) == 0x28298086)?;
         let bar = pci(address | 0x24);
         let dma = addr_of_mut!(DMA.0).cast::<u8>();
-        if bar < 0x1000 || bar & 15 != 0 || dma as usize > 0xfffff000 || pci(address | 4) & 6 != 6 {
+        let bulk = addr_of_mut!(BULK.0) as usize;
+        if bar < 0x1000 || bar & 15 != 0 || dma as usize > 0xfffff000 || bulk > 0xffe00000 || pci(address | 4) & 6 != 6 {
             return None;
         }
         let controller = bar as *mut u32;
@@ -144,45 +189,44 @@ impl Disk {
             return None;
         }
         let mut disk = Disk {
-            offline: false,
             extra: [Program {
                 name: [0; 16],
                 checksum: [0; 4],
             }; EXTRA],
             count: 0,
-            port: controller.add(64),
-            dma,
+            port: Port { registers: controller.add(64), dma },
         };
-        if disk.read(0x28) & 15 != 3 {
+        let port = disk.port;
+        if port.read(0x28) & 15 != 3 {
             return None;
         }
-        disk.write(0x18, disk.read(0x18) & !1);
-        if !disk.wait_clear(0x18, 1 << 15) {
+        port.write(0x18, port.read(0x18) & !1);
+        if !port.wait_clear(0x18, 1 << 15) {
             return None;
         }
-        disk.write(0x18, disk.read(0x18) & !16);
-        if !disk.wait_clear(0x18, 1 << 14) || disk.read(0x38) != 0 {
+        port.write(0x18, port.read(0x18) & !16);
+        if !port.wait_clear(0x18, 1 << 14) || port.read(0x38) != 0 {
             return None;
         }
-        disk.write(0x14, 0);
-        disk.write(0, dma as u32);
-        disk.write(4, 0);
-        disk.write(8, dma as u32 | 1024);
-        disk.write(12, 0);
-        disk.write(0x30, u32::MAX);
-        disk.write(0x18, disk.read(0x18) | 16);
-        disk.write(0x18, disk.read(0x18) | 1);
+        port.write(0x14, 0);
+        port.write(0, dma as u32);
+        port.write(4, 0);
+        port.write(8, dma as u32 | 1024);
+        port.write(12, 0);
+        port.write(0x30, u32::MAX);
+        port.write(0x18, port.read(0x18) | 16);
+        port.write(0x18, port.read(0x18) | 1);
         let line = pci(address | 0x3c);
         if (line >> 8) & 255 != 1 || line & 255 != 10 || pci(address | 4) & 0x400 != 0 {
             return None;
         }
         HBA = controller;
-        disk.write(0x10, u32::MAX);
+        port.write(0x10, u32::MAX);
         write_volatile(controller.add(2), 1);
         if !crate::irq::route(10, 67, true) {
             return None;
         }
-        disk.write(0x14, EVENTS);
+        port.write(0x14, EVENTS);
         write_volatile(controller.add(1), read_volatile(controller.add(1)) | 2);
         // Match the dedicated second GPT partition and its versioned record.
         if !disk.issue(0x25, 2)
@@ -221,19 +265,19 @@ impl Disk {
                 return false;
             }
             for (i, byte) in bytes.iter_mut().enumerate() {
-                *byte = read_volatile(self.dma.add(DATA).add(i));
+                *byte = read_volatile(self.port.dma.add(DATA).add(i));
             }
         }
         true
     }
 
     fn write_sector(&mut self, sector: u32, bytes: &[u8; 512]) -> bool {
-        if self.offline || !(LBA..APPS).contains(&sector) {
+        if !(LBA..APPS).contains(&sector) {
             return false;
         }
         unsafe {
             for (i, &byte) in bytes.iter().enumerate() {
-                write_volatile(self.dma.add(DATA).add(i), byte);
+                write_volatile(self.port.dma.add(DATA).add(i), byte);
             }
             self.issue(0x35, sector)
         }
@@ -243,24 +287,9 @@ impl Disk {
         unsafe { self.issue(0xea, 0) }
     }
 
-    // Present only in the disposable power-interruption test image.
     #[cfg(power_test)]
     fn boundary(&self, stage: &[u8]) -> bool {
-        crate::serial::print(stage);
-        loop {
-            match crate::serial::receive() {
-                Some(b'+') => return false,
-                Some(b'?') => return true,
-                Some(b'!') => {
-                    // Exercise timeout without modifying the command or its data.
-                    unsafe {
-                        self.write(0x14, 0);
-                    }
-                    return false;
-                }
-                _ => core::hint::spin_loop(),
-            }
-        }
+        self.port.boundary(stage)
     }
 
     #[cfg(power_test)]
@@ -323,5 +352,77 @@ impl Disk {
             return Err(b"FAIL snapshot-header-readback\r\n");
         }
         Ok(())
+    }
+}
+
+/// The home partition, behind buffers that join neighboring blocks.
+pub struct Partition {
+    port: Option<Port>,
+    start: u32,
+}
+pub type Store = Buffered<Partition>;
+
+const HOME_TYPE: [u8; 16] = [
+    0xcd, 0xc5, 0x43, 0x3a, 0x95, 0x8b, 0x99, 0x4d, 0x90, 0x47, 0x8a, 0x93, 0xda, 0x11,
+    0x96, 0x44,
+];
+
+impl Store {
+    pub const NONE: Self = Self::new(Partition { port: None, start: 0 }, 0);
+
+    /// Find the fourth partition. Older disks do not have it.
+    pub fn open(&mut self, disk: &mut Disk) -> Option<u32> {
+        let mut block = [0; 512];
+        let field = |block: &[u8; 512], at: usize| {
+            block.get(at..).and_then(<[u8]>::first_chunk).map(|b| u64::from_le_bytes(*b))
+        };
+        if !disk.read_sector(2, &mut block) || !block.get(384..)?.starts_with(&HOME_TYPE) {
+            return None;
+        }
+        let (start, end) = (u32::try_from(field(&block, 416)?).ok()?, u32::try_from(field(&block, 424)?).ok()?);
+        let apps = u32::try_from(field(&block, 296)?).ok()?;
+        if start <= apps || start % 8 != 0 {
+            return None;
+        }
+        let blocks = end.checked_sub(start)?.checked_add(1)? / 8;
+        *self = Self::new(Partition { port: Some(disk.port), start }, blocks);
+        Some(blocks)
+    }
+}
+
+impl Partition {
+    fn transfer(&mut self, opcode: u8, span: Span, which: usize) -> bool {
+        let Some(sector) = span.first.checked_mul(8).and_then(|n| n.checked_add(self.start)) else { return false };
+        let data = self.buffer(which).as_mut_ptr() as u32;
+        let Some(port) = &self.port else { return false };
+        unsafe { port.issue(opcode, sector, span.count.wrapping_mul(8) as usize, data) }
+    }
+}
+
+impl Bulk for Partition {
+    fn buffer(&mut self, which: usize) -> &mut [u8] {
+        let runs = unsafe { &mut *addr_of_mut!(BULK.0) };
+        runs.get_mut(which).map_or(&mut [], |run| run)
+    }
+
+    fn load(&mut self, span: Span) -> bool {
+        self.transfer(0x25, span, READS)
+    }
+
+    fn save(&mut self, span: Span) -> bool {
+        self.transfer(0x35, span, WRITES)
+    }
+
+    #[cfg_attr(not(power_test), allow(unused_variables))]
+    fn flush(&mut self, header: bool) -> bool {
+        let Some(port) = &self.port else { return false };
+        #[cfg(power_test)]
+        port.boundary(if header { b"CUT home-header-pending\r\n" } else { b"CUT home-data-pending\r\n" });
+        let done = unsafe { port.issue(0xea, 0, 0, 0) };
+        #[cfg(power_test)]
+        if done {
+            port.boundary(if header { b"CUT home-header-flushed\r\n" } else { b"CUT home-data-flushed\r\n" });
+        }
+        done
     }
 }

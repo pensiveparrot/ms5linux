@@ -1,12 +1,14 @@
-//! Desktop preferences. Changes apply at once and persist only on request,
-//! because every save replaces the previous file snapshot.
+//! Desktop preferences and the state of the storage. Changes apply at once and
+//! persist only on request, because every save replaces the last saved state.
 use crate::{
+    abi,
     edit::Text,
     gfx::{rect, rgb, Rect},
     icons::Icon,
-    shared::{Request, Shared, SCALES, SETTINGS_FILE},
+    path::Path,
+    shared::{problem, Request, Shared, Tone, SCALES, SETTINGS_FILE},
     sys,
-    typeface::Align,
+    typeface::{text_of, Align},
     ui::{Kind, Ui},
     wallpaper,
 };
@@ -14,15 +16,19 @@ use crate::{
 pub struct Page {
     section: usize,
     offset: i32,
+    /// Result of the last check: damaged items and the first of them.
+    checked: Option<(u32, Path)>,
 }
 
-const SECTIONS: [(&str, Icon); 4] = [("Appearance", Icon::Pencil), ("Pointer", Icon::Pointer), ("Keyboard", Icon::Keyboard), ("About", Icon::Info)];
+const SECTIONS: [(&str, Icon); 5] = [
+    ("Appearance", Icon::Pencil), ("Pointer", Icon::Pointer), ("Keyboard", Icon::Keyboard), ("Storage", Icon::Save), ("About", Icon::Info),
+];
 /// Height of each section before interface scaling.
-const TALL: [i32; 4] = [428, 200, 288, 300];
+const TALL: [i32; 5] = [428, 200, 288, 372, 300];
 
 impl Page {
     pub const fn new() -> Self {
-        Self { section: 0, offset: 0 }
+        Self { section: 0, offset: 0, checked: None }
     }
 
     pub fn run(&mut self, ui: &mut Ui, shared: &mut Shared, area: Rect) {
@@ -58,7 +64,7 @@ impl Page {
                 sys::log(record.as_str());
             }
         }
-        ui.note(left.cut_bottom(look.u(22)), "Uses one file slot");
+        ui.note(left.cut_bottom(look.u(22)), "Kept in desktop.cfg");
 
         // The right side scrolls when the window is too short for a section.
         let tall = look.u(TALL.get(self.section).copied().unwrap_or(0));
@@ -151,12 +157,14 @@ impl Page {
                     ("Alt+F4", "Close the window"),
                     ("Super or Ctrl+Esc", "Open the launch menu"),
                     ("Super+arrows", "Snap, maximize or restore"),
+                    ("Esc, then Tab", "Leave the text of a note"),
                 ] {
                     let line = main.cut_top(look.u(26));
                     ui.strong(rect(line.x, line.y, look.u(150), line.h), keys, c.gold);
                     ui.text(rect(line.x + look.u(156), line.y, line.w - look.u(156), line.h), action, c.text, Align::Left);
                 }
             }
+            3 => self.storage(ui, shared, main),
             _ => {
                 let mut head = main.cut_top(look.u(96));
                 let mark = head.cut_left(look.u(96));
@@ -177,7 +185,7 @@ impl Page {
                     ("Display", size.as_str()),
                     ("Memory", memory.as_str()),
                     ("Isolation", "Ring-3 task with its own address space"),
-                    ("Storage", if shared.info.live != 0 { "RAM only, erased at shutdown" } else { "Snapshots on disk" }),
+                    ("Storage", if shared.info.live != 0 { "RAM only, erased at shutdown" } else { "Checksummed volumes on disk" }),
                     ("Code", "Written from scratch, no outside libraries"),
                 ] {
                     let line = main.cut_top(look.u(26));
@@ -193,6 +201,81 @@ impl Page {
             let restyle = after.wallpaper != before.wallpaper || after.percent != before.percent || after.contrast != before.contrast;
             shared.ask(if restyle { Request::Restyle } else { Request::Repaint });
         }
+    }
+}
+
+impl Page {
+    fn storage(&mut self, ui: &mut Ui, shared: &mut Shared, area: Rect) {
+        let look = ui.look;
+        let c = look.c;
+        let mut main = area;
+        let mut request = abi::NO_REQUEST;
+        let result = sys::tree(abi::SPACE, &mut request, &mut []);
+        if result != abi::OK {
+            ui.paragraph(main, problem(result), c.muted);
+            return ui.skip(3);
+        }
+        ui.note(main.cut_top(look.u(22)), "Your files under /home");
+        let bar = main.cut_top(look.u(14));
+        if ui.painting() {
+            let used = (bar.w as u64 * request.offset / request.size.max(1)) as i32;
+            ui.g.plate(bar, bar.h / 2, c.field);
+            ui.g.plate(rect(bar.x, bar.y, used.max(bar.h), bar.h), bar.h / 2, c.accent);
+            ui.g.outline(bar, bar.h / 2, c.line);
+        }
+        main.cut_top(look.u(10));
+        let (mut space, mut items, mut saves) = (Text::EMPTY, Text::EMPTY, Text::EMPTY);
+        space.size(request.offset).push(" used, ").size(request.total).push(" free of ").size(request.size);
+        items.grouped(request.count as u64);
+        saves.grouped(request.tag);
+        for (label, value) in [
+            ("Space", space.as_str()),
+            ("Items", items.as_str()),
+            ("Saved changes", saves.as_str()),
+            ("Kept", if shared.info.live != 0 { "In RAM until shutdown" } else { "On disk" }),
+            ("Condition", match request.flags {
+                abi::HEALTHY => "Healthy",
+                abi::USED_OLDER => "Repaired. The last change may be missing",
+                abi::HAS_DAMAGE => "Damaged, read-only",
+                _ => "Stopped after a disk error, read-only",
+            }),
+        ] {
+            let line = main.cut_top(look.u(26));
+            ui.text(rect(line.x, line.y, look.u(130), line.h), label, c.muted, Align::Left);
+            ui.text(rect(line.x + look.u(130), line.y, line.w - look.u(130), line.h), value, c.text, Align::Left);
+        }
+        main.cut_top(look.u(14));
+        let mut line = main.cut_top(look.u(34));
+        if ui.button(line.cut_left(look.u(160)), Some(Icon::Check), "Check every file", Kind::Primary, true) {
+            let mut check = abi::Request { path: Path::from(b"/home"), ..abi::NO_REQUEST };
+            match sys::tree(abi::CHECK, &mut check, &mut []) {
+                abi::OK => self.checked = Some((check.count, check.other)),
+                error => shared.toast(Tone::Bad, &[problem(error)]),
+            }
+            sys::log("checked storage");
+        }
+        line.cut_left(look.u(8));
+        if ui.button(line.cut_left(look.u(124)), Some(Icon::Folder), "Open Files", Kind::Plain, true) {
+            shared.ask(Request::Show(Path::from(b"/home")));
+        }
+        line.cut_left(look.u(8));
+        if ui.button(line.cut_left(look.u(124)), Some(Icon::Trash), "Open trash", Kind::Plain, true) {
+            shared.ask(Request::Show(Path::from(b"/home/.trash")));
+        }
+        main.cut_top(look.u(12));
+        let mut text = Text::EMPTY;
+        match &self.checked {
+            None => {
+                text.push("Every block carries a checksum. A check reads all of them and compares.");
+            }
+            Some((0, _)) => {
+                text.push("Every checksum matched. No file is damaged.");
+            }
+            Some((count, first)) => {
+                text.grouped(*count as u64).push(" damaged. The first is ").push(text_of(first.as_bytes())).push(".");
+            }
+        }
+        ui.paragraph(main, text.as_str(), if self.checked.is_some_and(|c| c.0 != 0) { c.gold } else { c.muted });
     }
 }
 

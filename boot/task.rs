@@ -47,9 +47,12 @@ pub unsafe fn cancel_review() {
     }
 }
 
-#[repr(align(16))]
-struct CallStack([u8; 32768]);
-static mut CALL_STACK: CallStack = CallStack([0; 32768]);
+/// Kernel calls run here. Nested folders used up to 36 KiB of the 64 KiB in
+/// tests. boot/paging.rs leaves the lowest page out, so an overflow stops the
+/// system instead of damaging what lies below.
+#[repr(align(4096))]
+pub(crate) struct CallStack([u8; 17 * 4096]);
+pub(crate) static mut CALL_STACK: CallStack = CallStack([0; 17 * 4096]);
 
 pub unsafe fn stack_top() -> usize {
     addr_of_mut!(CALL_STACK.0).add(1) as usize
@@ -120,6 +123,13 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             crate::schedule::idle();
         },
         18 => crate::frames::free(),
+        35 => {
+            // Folder in front of the shell's prompt.
+            if let Some(root) = &*addr_of_mut!(ROOT) {
+                root.prompt();
+            }
+            0
+        }
         23 => cfg!(live) as usize, // Shell-only boot mode query.
         33 => {
             let Some(root) = &mut *addr_of_mut!(ROOT) else {
@@ -167,7 +177,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             }
             0
         }
-        1 | 2 | 9 | 10 | 15 | 21 | 22 => {
+        1 | 2 | 9 | 10 | 15 | 21 | 22 | 36 => {
             let constants = if crate::schedule::child() {
                 BASE + 8192
             } else {
@@ -202,36 +212,45 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             } else if crate::text::valid(data) {
                 match (op, data) {
                     (22, line) => {
-                        let Some(root) = &*addr_of_mut!(ROOT) else {
+                        let Some(root) = &mut *addr_of_mut!(ROOT) else {
                             return usize::MAX;
                         };
+                        if let Some(next) = root.complete_path(line) {
+                            return next as usize;
+                        }
                         return root.complete(line).map_or(0, usize::from);
+                    }
+                    (36, line) => {
+                        // One if the line was a command on folders.
+                        let Some(root) = &mut *addr_of_mut!(ROOT) else {
+                            return usize::MAX;
+                        };
+                        return root.folders(line) as usize;
                     }
                     (2, b"help") => serial::print(concat!(
                     "desktop F7  Windows and mouse    console  Back to full-screen text\r\n",
-                    "menu F5/Ctrl-G   files [TEXT] F6/Ctrl-L  deleted recover\r\n",
-                    "In files: C copies, R renames, D asks to delete. Only Y confirms.\r\nTab then C in the reader copies the old version.\r\n",
-                    "Arrows Home End Del Ctrl-U clear\r\n",
-                    "Tab complete. Up/Down history\r\n",
-                    "clear pwd ls df du [NAME] stat NAME write NAME TEXT new NAME edit NAME cat NAME rm NAME cp mv append\r\n",
-                    "find TEXT preview|replace NAME /old/new/\r\n",
-                    "ls|previous|cat|sort NAME ... | sort [-nru] | uniq [-c|-d|-u] | head|tail [-n COUNT]\r\n",
-                    "grep [-v|-x|--] TEXT, cut, wc -l|-w|-c|-m\r\n",
-                    "sed s/old/new/[g]\r\n",
-                    "xargs cat|sort|du\r\n",
-                    "awk [-F,] '{print NR,$1,$NF,NF}' or awk '{sum += $1} END {print sum}'\r\n",
-                    "paste -s [-d CHAR]  > NAME  >> NAME\r\n",
-                    "cut NAME -c RANGE | cut NAME -f RANGE [-d CHAR]\r\n",
-                    "changes previous [NAME] restore NAME DEST revert NAME rollback repair vm apps run APP ARGS pair APP | APP\r\n",
+                    "Tab completes names   Up/Down history   Arrows Home End Del Ctrl-U clear\r\n\r\n",
+                    "Folders. ~ is /home, names with spaces need quotes, * and ? match any names\r\n",
+                    "  cd [FOLDER] pwd ls [-l] [-a] tree mkdir [-p] rmdir touch cp|mv [-f] NAME ... DEST rm [-r]\r\n",
+                    "  trash [NAME|restore NUMBER|empty] find [FOLDER] TEXT stat du df check open NAME\r\n",
+                    "  write|append FILE TEXT cat head tail wc FILE ... grep [-v] TEXT FILE ...\r\n",
+                    "Text. Connect commands with | and save with > FILE or >> FILE\r\n",
+                    "  sort [-nru] uniq [-c|-d|-u] head|tail [-n COUNT] grep [-v|-x|--] TEXT wc -l|-w|-c|-m\r\n",
+                    "  cut -c RANGE  cut -f RANGE [-d CHAR]  sed s/old/new/[g]  paste -s [-d CHAR]\r\n",
+                    "  awk [-F,] '{print NR,$1,$NF,NF}'  awk '{sum += $1} END {print sum}'\r\n",
+                    "Settings files and VM plans. Type cd / first\r\n",
+                    "  menu F5/Ctrl-G  files [TEXT] F6/Ctrl-L  deleted recover new edit NAME xargs cat|sort|du\r\n",
+                    "  In files: C copies, R renames, D asks to delete. Only Y confirms.\r\n",
+                    "  Tab then C in the reader copies the old version.\r\n",
+                    "  preview|replace NAME /old/new/ changes previous [NAME] restore NAME DEST revert NAME\r\n",
+                    "  rollback repair vm  vm wizard NAME  New plan    vm registry  Browse plans\r\n\r\n",
+                    "apps run APP ARGS pair APP | APP calc A + B\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
-                    "vm wizard NAME  New plan    vm registry  Browse plans\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe-desktop probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),
-                    (2, b"pwd") => serial::print(if cfg!(live) {
-                        b"/ (live RAM only)\r\n"
-                    } else {
-                        b"/ (ahci)\r\n"
-                    }),
+                    (2, b"pwd") => if let Some(root) = &*addr_of_mut!(ROOT) {
+                        root.print_folder();
+                    },
                     (2, b"desktop") => crate::desktop::start(),
                     (2, b"console") => {
                         if crate::schedule::desktop_running() {

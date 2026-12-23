@@ -1,15 +1,16 @@
 //! System calls and private memory of the desktop task.
 use crate::{
-    abi::{self, Exchange, File, Info, FILE_COUNT},
-    desk::Layers,
+    abi::{self, Exchange, File, Info, Request, FILE_COUNT},
+    desk::{Documents, Layers},
     gfx::Rect,
+    path::Path,
 };
 use core::arch::{asm, x86_64::__cpuid};
 
 pub const NO_INFO: Info = Info {
     width: 0, height: 0, live: 0, layout: 0, ticks: 0, cycles: 0, idle_cycles: 0, clock: 0,
     free_frames: 0, total_frames: 0, arena_bytes: 0, keyboard_irqs: 0, pointer_irqs: 0,
-    serial_irqs: 0, storage_irqs: 0, lost_events: 0, children: 0, pointer: 0, reserved: 0,
+    serial_irqs: 0, storage_irqs: 0, lost_events: 0, children: 0, pointer: 0, reserved: 0, home: 0,
 };
 
 fn call(op: usize, arg: usize) -> usize {
@@ -106,6 +107,20 @@ pub fn rename(old: &str, new: &str) -> usize {
     call(abi::RENAME, 0)
 }
 
+/// Run one operation on the file tree. The buffer lies in the arena.
+pub fn tree(op: usize, request: &mut Request, buffer: &mut [u8]) -> usize {
+    (request.buffer, request.length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);
+    exchange().request = *request;
+    let result = call(abi::TREE, op);
+    *request = exchange().request;
+    result
+}
+
+/// Item that the shell asked to show.
+pub fn opened() -> Option<Path> {
+    (call(abi::OPENED, 0) == abi::OK).then(|| exchange().request.path)
+}
+
 pub fn exit(kind: usize) {
     call(abi::EXIT, kind);
 }
@@ -145,25 +160,33 @@ pub const PREVIEWS: usize = 8;
 /// Host checks replace this to find controls by their visible text.
 pub fn drawn(_area: Rect, _text: &str) {}
 
-/// Pixel layers and glyph storage that follow the exchange block.
+/// Pixel layers, glyph storage and document buffers after the exchange block.
 ///
 /// # Safety
-/// Call once at startup. A second call would alias every layer.
-pub unsafe fn memory(info: &Info) -> (Layers, &'static mut [u8]) {
+/// Call once at startup. A second call would alias every buffer.
+pub unsafe fn memory(info: &Info) -> (Layers, &'static mut [u8], Documents) {
     let count = info.width as usize * info.height as usize;
     let end = abi::ARENA + info.arena_bytes as usize;
     let mut next = abi::PIXELS;
-    let mut layer = |pixels: usize| {
+    let mut words = |count: usize, limit: usize| {
         let start = next;
-        next = (start + pixels * 4).min(end);
+        next = (start + count * 4).min(limit);
         core::slice::from_raw_parts_mut(start as *mut u32, (next - start) / 4)
     };
+    let drawing = end - abi::DOCUMENTS;
     let layers = Layers {
-        screen: layer(count),
-        wallpaper: layer(count),
-        frosted: layer(count),
-        work: layer(count),
-        previews: layer((PREVIEW.0 * PREVIEW.1) as usize * PREVIEWS),
+        screen: words(count, drawing),
+        wallpaper: words(count, drawing),
+        frosted: words(count, drawing),
+        work: words(count, drawing),
+        previews: words((PREVIEW.0 * PREVIEW.1) as usize * PREVIEWS, drawing),
     };
-    (layers, core::slice::from_raw_parts_mut(next as *mut u8, end - next))
+    let ink = words((drawing - abi::PIXELS) / 4, drawing);
+    let ink = core::slice::from_raw_parts_mut(ink.as_mut_ptr().cast(), ink.len() * 4);
+    let mut bytes = |count: usize| {
+        let part = words(count / 4, end);
+        core::slice::from_raw_parts_mut(part.as_mut_ptr().cast::<u8>(), part.len() * 4)
+    };
+    let documents = Documents::new(&mut bytes);
+    (layers, ink, documents)
 }
