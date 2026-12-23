@@ -18,7 +18,7 @@ pub struct Terminal {
     looks: &'static [u16],
 }
 
-const NONE: Console = Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 0, flags: 0 };
+const NONE: Console = Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 0, flags: 0, back: 0, past: 0 };
 
 fn cell(look: &Look, scale: u32) -> (i32, i32) {
     let face = if scale == 2 { &look.mono_large } else { &look.mono };
@@ -75,26 +75,60 @@ impl Terminal {
 
     pub fn run(&mut self, ui: &mut Ui, _: &mut Shared, area: Rect) {
         let look = ui.look;
-        let c = look.c;
+        // A program that draws the whole screen colors it itself.
+        let whole = self.state.flags & abi::WHOLE_SCREEN != 0;
+        let (w, h) = cell(look, self.state.scale);
+        let (rows, past, back) = (self.state.rows as i32, self.state.past as i32, self.state.back as i32);
         if let Input::Key(press) = ui.input {
             // Every key belongs to the shell here, including Tab and Enter.
             ui.handled = true;
+            if press.mods.shift && matches!(press.key, Key::PageUp | Key::PageDown) && !whole {
+                // With Shift, the two keys show older rows a page at a time.
+                let step = (rows - 1).max(1);
+                let to = limit(back + if press.key == Key::PageUp { step } else { -step }, 0, past);
+                if to != back {
+                    sys::view_console(to as u32);
+                }
+                return;
+            }
             return self.send(press, ui.clip.as_str());
         }
-        if !ui.painting() {
-            return;
+        let (left, top) = (area.x + look.u(10), area.y + look.u(8));
+        if ui.painting() {
+            self.paint(ui, area, (left, top), (w, h), whole);
         }
+        if whole {
+            // Such a program scrolls by itself. The wheel presses its arrow keys.
+            if let Input::Wheel(amount) = ui.input {
+                if ui.over(area) && !ui.handled {
+                    for _ in 0..3 {
+                        sys::send_key(if amount > 0 { abi::ARROW_UP } else { abi::ARROW_DOWN });
+                    }
+                    ui.handled = true;
+                }
+            }
+            ui.skip(1);
+        } else {
+            // The rows that scrolled away stand above the screen. The wheel
+            // and the bar lead to them.
+            let next = ui.scroll(rect(area.x, top, area.w, rows * h), (past + rows) * h, (past - back) * h, h);
+            let to = limit(past - (next + h / 2) / h, 0, past);
+            if to != back {
+                sys::view_console(to as u32);
+            }
+        }
+    }
+
+    fn paint(&self, ui: &mut Ui, area: Rect, (left, top): (i32, i32), (w, h): (i32, i32), whole: bool) {
+        let look = ui.look;
+        let c = look.c;
         // White on black, when the shell or the desktop asks for high contrast.
         // The mark of the prompt keeps its crimson, as in the text console.
         let plain = self.state.contrast != 0 || look.contrast;
         let paper = if plain { rgb(0) } else { rgb(0x0a090c) };
         let (mark, ink) = if plain { (crate::ui::CONTRAST.accent, crate::ui::CONTRAST.text) } else { (c.accent, c.text) };
         ui.g.fill(area, paper);
-        let (w, h) = cell(look, self.state.scale);
         let face = if self.state.scale == 2 { &look.mono_large } else { &look.mono };
-        let (left, top) = (area.x + look.u(10), area.y + look.u(8));
-        // A program that draws the whole screen colors it itself.
-        let whole = self.state.flags & abi::WHOLE_SCREEN != 0;
         let sixteen = |number: u16, other: u32| tty::SIXTEEN.get((number as usize).wrapping_sub(1)).map_or(other, |&color| rgb(color));
         for y in 0..self.state.rows as i32 {
             let line_y = top + y * h;

@@ -159,6 +159,13 @@ def guide(t):
     t.pointer(x + w//2, y + h - 60, 0)
     time.sleep(.3)
     t.picture("colors")
+    # Lines that scrolled away come back with the wheel. A bar shows where.
+    t.type("help\n")
+    t.until(b"probe-restart halt shutdown\r\n")
+    t.pointer(x + w//2, y + h//2, 0, -4)
+    time.sleep(.5)
+    t.picture("scrollback")
+    t.pointer(x + w//2, y + h//2, 0, 4)
     # 8. The calculator.
     t.key("ctrl+esc")
     t.picture("menu", (0, 230, 620, 570))

@@ -255,6 +255,7 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     threads();
     waiting();
     links();
+    told();
     number(COUNTS.0);
     print(b" checks passed, ");
     number(COUNTS.1);
@@ -512,6 +513,103 @@ unsafe fn now() -> u64 {
     let mut clock = [0u64; 2];
     sys!(228, 1, clock.as_mut_ptr());
     clock[0] * 1000 + clock[1] / 1_000_000
+}
+
+/// A number in a text: the one after so many spaces, read to its last digit.
+fn field(text: &[u8], place: usize) -> u64 {
+    let mut parts = text.split(|&b| b == b' ');
+    let part = parts.nth(place).unwrap_or_default();
+    part.iter().take_while(|b| b.is_ascii_digit()).fold(0, |n, b| n * 10 + u64::from(b - b'0'))
+}
+
+/// Read a whole small file. Returns how many bytes came.
+unsafe fn slurp(name: &[u8], out: &mut [u8]) -> usize {
+    let file = sys!(2, name.as_ptr(), 0);
+    let size = sys!(0, file, out.as_mut_ptr(), out.len());
+    sys!(3, file);
+    if file < 0 || size < 0 { 0 } else { size as usize }
+}
+
+/// Some bytes of a text, or none if it is shorter.
+fn part(text: &[u8], from: usize, to: usize) -> &[u8] {
+    text.get(from..to).unwrap_or_default()
+}
+
+/// What the system tells about itself and its programs in /proc.
+unsafe fn told() {
+    let mut text = [0u8; 512];
+    let mut more = [0u8; 512];
+    // Hundredths of a second since the start, before and after a short sleep.
+    let hundredths = |text: &[u8]| {
+        let rest = text.iter().position(|&b| b == b'.').and_then(|dot| text.get(dot + 1..)).map_or(0, |rest| field(rest, 0));
+        field(text, 0) * 100 + rest
+    };
+    let size = slurp(b"/proc/uptime\0", &mut text);
+    let before = hundredths(part(&text, 0, size));
+    sys!(35, [0u64, 320_000_000].as_ptr(), 0);
+    let size = slurp(b"/proc/uptime\0", &mut text);
+    let passed = hundredths(part(&text, 0, size)).wrapping_sub(before);
+    check(b"uptime keeps time", (28..=48).contains(&passed));
+    // The program finds itself: by its number, among its threads, and the file that it runs.
+    let id = sys!(39) as u64;
+    let size = slurp(b"/proc/self/stat\0", &mut text);
+    let stat = part(&text, 0, size);
+    check(b"stat of the program", size > 60 && field(stat, 0) == id && stat.windows(9).any(|w| w == b" (check) ") && field(stat, 19) == 1);
+    let folder = sys!(2, b"/proc/self/task\0".as_ptr(), 0o200000);
+    let size = sys!(217, folder, more.as_mut_ptr(), more.len()).max(0) as usize;
+    // Every entry has its length at byte 16, its kind at byte 18 and its name
+    // from byte 19. One of them is a folder with the number of the program,
+    // and no other thread is left.
+    let (mut at, mut numbers, mut entry) = (0usize, 0, &b""[..]);
+    while at + 19 < size {
+        let name = part(&more, at + 19, at + 40);
+        if name.first().is_some_and(u8::is_ascii_digit) {
+            numbers += 1;
+            if more.get(at + 18) == Some(&4) && field(name, 0) == id {
+                entry = name;
+            }
+        }
+        at += (word(&more, at + 16) as u16 as usize).max(20);
+    }
+    check(b"threads are listed", folder >= 0 && numbers == 1 && !entry.is_empty());
+    check(b"no such thread", sys!(257, folder, b"self\0".as_ptr(), 0) == -2);
+    let mut name = [0u8; 48];
+    let digits = entry.iter().take_while(|b| b.is_ascii_digit());
+    for (slot, byte) in name.iter_mut().zip(b"/proc/self/task/".iter().chain(digits).chain(b"/stat\0")) {
+        *slot = *byte;
+    }
+    let size = slurp(&name, &mut text);
+    check(b"stat of a thread", size > 60 && field(part(&text, 0, size), 0) == id);
+    sys!(3, folder);
+    let size = sys!(89, b"/proc/self/exe\0".as_ptr(), text.as_mut_ptr(), 512).max(0) as usize;
+    check(b"link to the program", part(&text, 0, size).ends_with(b"/check") && text.first() == Some(&b'/'));
+    let folder = sys!(2, b"/proc/self\0".as_ptr(), 0o200000);
+    let other = sys!(267, folder, b"exe\0".as_ptr(), more.as_mut_ptr(), 512);
+    check(b"link from its folder", other == size as isize && part(&more, 0, size) == part(&text, 0, size));
+    sys!(3, folder);
+    // The arguments as they were given, each with a zero behind it.
+    let size = slurp(b"/proc/self/cmdline\0", &mut text);
+    check(b"arguments", part(&text, 0, size).ends_with(b"check\0one\0two\0"));
+    // Work counts as time of the program. Sleeping does not.
+    let time = |text: &mut [u8; 512]| {
+        let size = slurp(b"/proc/self/stat\0", text);
+        field(text.get(..size).unwrap_or_default(), 13)
+    };
+    let before = time(&mut text);
+    sys!(35, [0u64, 200_000_000].as_ptr(), 0);
+    let slept = time(&mut text).wrapping_sub(before);
+    let (start, mut turns) = (now(), 0u64);
+    while now().wrapping_sub(start) < 300 {
+        turns = turns.wrapping_add(1);
+    }
+    let worked = time(&mut text).wrapping_sub(before).wrapping_sub(slept);
+    check(b"time of the program", slept <= 3 && (20..=36).contains(&worked) && turns > 0);
+    let size = slurp(b"/proc/loadavg\0", &mut text);
+    let load = part(&text, 0, size);
+    let slash = load.iter().position(|&b| b == b'/').unwrap_or(0);
+    check(b"load", size > 16 && slash > 0 && field(load.get(slash + 1..).unwrap_or_default(), 0) >= 1
+        && load.get(slash.wrapping_sub(1)).is_some_and(|&b| b >= b'1'));
+    check(b"one user for files", sys!(122, 0) == 0 && sys!(123, 0) == 0);
 }
 
 /// A page that left, or lost a right, is gone for the processor at once.

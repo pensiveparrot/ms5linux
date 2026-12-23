@@ -1461,6 +1461,94 @@ class Terminal(unittest.TestCase):
             self.assertEqual(self.window(d, image)["bf2e43"], crimson)
             d.labels()
 
+    def test_rows_that_scrolled_away_come_back(self):
+        with TemporaryDirectory() as folder, Desk() as d:
+            image = Path(folder)/"screen.ppm"
+            d.key("super+t")
+            rows = lambda: [line[4:] for line in d.ask("grid")]
+            view = lambda: [int(n) for n in d.ask("view")[0].split()[1:]]
+            x, y, w, h = d.front()
+            middle = (x + w//2, y + h//2)
+            height = len(rows())
+            # Nothing scrolled away yet: the wheel changes nothing and there is no bar.
+            d.pointer(*middle, wheel=-1)
+            self.assertEqual(view(), [0, 0])
+            bar = self.window(d, image)["2b2930"]
+            d.ask("print " + "".join(f"line {n}\\n" for n in range(100)) + "ms5> ")
+            back, past = view()
+            self.assertEqual((back, rows()[-2:]), (0, ["line 99", "ms5>"]))
+            self.assertGreater(past, 60)
+            last = rows()
+            # Now the bar stands at the right edge, at its lower end.
+            self.assertGreater(self.window(d, image)["2b2930"], bar + 20)
+            d.labels()
+            # The wheel goes three rows back at a time, and forth again.
+            d.pointer(*middle, wheel=-1)
+            self.assertEqual((view()[0], rows()[3:]), (3, last[:-3]))
+            self.assertEqual(rows()[-1], "line 97")
+            d.labels()
+            d.pointer(*middle, wheel=-2)
+            self.assertEqual(view()[0], 9)
+            d.pointer(*middle, wheel=1)
+            self.assertEqual(view()[0], 6)
+            # New output leaves the rows where someone reads them.
+            seen = rows()
+            d.ask("print \\nmore\\nms5> ")
+            self.assertEqual((view()[0], rows()), (8, seen))
+            d.labels()
+            # Shift with Page Up goes a page back, and stops at the oldest row.
+            d.key("shift+pageup")
+            self.assertEqual(view()[0], 8 + height - 1)
+            for _ in range(8):
+                d.key("shift+pageup")
+            back, past = view()
+            self.assertEqual((back, rows()[0]), (past, "MS5 test console"))
+            d.key("shift+pagedown")
+            self.assertEqual(view()[0], past - (height - 1))
+            d.labels()
+            # Whoever types sees the prompt again. The keys reach the shell.
+            d.ask("keys")
+            d.type("ls")
+            self.assertEqual((view()[0], d.ask("keys")), (0, [f"keys {[*b'ls']}"]))
+            self.assertEqual(rows()[-1], "ms5> ls")
+            d.labels()
+            # The bar can be dragged to the top. The oldest rows show.
+            lane = (x + w - 6, y + h - 30)
+            d.pointer(*lane)
+            d.pointer(*lane, 1)
+            d.pointer(lane[0], y + 44, 1)
+            d.pointer(lane[0], y + 44)
+            self.assertEqual(view()[0], view()[1])
+            d.labels()
+            # Another size of the window shows the screen again.
+            d.key("super+up")
+            self.assertEqual(view()[0], 0)
+            d.key("super+down")
+            # The shell clears the rows that scrolled away with the screen.
+            d.ask("print \\e[H\\e[2J\\e[3Jms5> ")
+            self.assertEqual((view(), rows()[0]), ([0, 0], "ms5>"))
+            d.labels()
+
+    def test_the_wheel_presses_arrows_for_a_program_with_the_whole_window(self):
+        with Desk() as d:
+            d.key("super+t")
+            x, y, w, h = d.front()
+            d.ask("print " + "".join(f"line {n}\\n" for n in range(60)) + "ms5> ")
+            d.ask("program \\e[?1049h\\e[H\\e[2Jpager")
+            d.ask("keys")
+            d.pointer(x + w//2, y + h//2, wheel=-1)
+            self.assertEqual(d.ask("keys"), ["keys [769, 769, 769]"])
+            d.pointer(x + w//2, y + h//2, wheel=1)
+            self.assertEqual(d.ask("keys"), ["keys [770, 770, 770]"])
+            # The rows of the shell do not move meanwhile, and the page keys go to the program.
+            self.assertEqual(d.ask("view")[0].split()[1], "0")
+            d.key("shift+pageup")
+            self.assertEqual((d.ask("view")[0].split()[1], d.ask("keys")), ("0", ["keys [777]"]))
+            d.ask("program \\e[?1049l")
+            d.pointer(x + w//2, y + h//2, wheel=-1)
+            self.assertEqual((d.ask("view")[0].split()[1], d.ask("keys")), ("3", ["keys []"]))
+            d.labels()
+
     def test_help_fits_the_window(self):
         with Desk() as d:
             d.key("super+t")

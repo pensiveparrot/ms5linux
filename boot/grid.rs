@@ -15,10 +15,11 @@ pub struct Shape {
 }
 
 /// Rearrange the cells and return the new shape. The cursor stays behind the
-/// same character. The oldest rows scroll off when the text no longer fits.
+/// same character. The oldest rows scroll off when the text no longer fits,
+/// and `lost` gets each of them, the oldest first.
 pub fn refit<T: Copy>(
     cells: &mut [T; CELLS], spare: &mut [T; CELLS], blank: T, empty: impl Fn(&T) -> bool,
-    old: Shape, cols: usize, rows: usize,
+    old: Shape, cols: usize, rows: usize, lost: &mut impl FnMut(&[T]),
 ) -> Shape {
     let (cols, rows) = (cols.clamp(1, STRIDE), rows.clamp(1, LINES));
     let width = old.cols.min(STRIDE);
@@ -60,6 +61,11 @@ pub fn refit<T: Copy>(
         }
     }
     let first = next.saturating_sub(rows).min(cursor.0).max(next.saturating_sub(LINES));
+    for line in next.saturating_sub(LINES)..first {
+        if let Some(row) = spare.chunks_exact(STRIDE).nth(line % LINES) {
+            lost(row);
+        }
+    }
     for (y, row) in cells.chunks_exact_mut(STRIDE).enumerate() {
         let line = first.saturating_add(y);
         row.fill(blank);
@@ -163,7 +169,7 @@ mod tests {
 
         fn fit(&mut self, cols: usize, rows: usize) {
             let mut spare = Box::new([0; CELLS]);
-            self.shape = refit(&mut self.cells, &mut spare, b' ', |&c| c == b' ', self.shape, cols, rows);
+            self.shape = refit(&mut self.cells, &mut spare, b' ', |&c| c == b' ', self.shape, cols, rows, &mut |_| {});
             // Nothing may linger outside the visible part.
             for (i, &cell) in self.cells.iter().enumerate() {
                 assert!(cell == b' ' || (i % STRIDE < cols && i / STRIDE < rows));
@@ -334,7 +340,7 @@ mod tests {
             for (cols, rows) in [(0, 0), (1, 1), (1, 80), (160, 1), (999, 999), (10, 3)] {
                 let mut copy = Grid { cells: grid.cells.clone(), shape: Shape { x, y, ..grid.shape } };
                 let mut spare = Box::new([0; CELLS]);
-                let shape = refit(&mut copy.cells, &mut spare, b' ', |&c| c == b' ', copy.shape, cols, rows);
+                let shape = refit(&mut copy.cells, &mut spare, b' ', |&c| c == b' ', copy.shape, cols, rows, &mut |_| {});
                 assert!(shape.x <= shape.cols && shape.y < shape.rows.max(LINES));
             }
         }

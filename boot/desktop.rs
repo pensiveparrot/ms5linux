@@ -334,10 +334,16 @@ pub unsafe fn dispatch(root: &mut Root, op: usize, arg: usize) -> usize {
         }
         abi::KEY => {
             if u32::try_from(arg).is_ok_and(|code| crate::input::inject(code)) {
+                // Whoever types wants to see where the letters go.
+                crate::console::view(0);
                 abi::OK
             } else {
                 abi::DENIED
             }
+        }
+        abi::VIEW => {
+            crate::console::view(arg);
+            abi::OK
         }
         abi::FILES => {
             root.tables(exchange);

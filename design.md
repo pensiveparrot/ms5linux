@@ -88,7 +88,11 @@ Programs of other systems expect a terminal. They color their text, draw frames,
 
 **Tidying up.** Before every prompt and every command the shell ends what a program may have left: the second screen, a hidden cursor, colors, a part that scrolls and half a sequence. A program that crashes leaves a terminal that works.
 
+**Rows that scrolled away.** The sheet keeps the last 1024 rows that left the first screen at its top, in a ring of 160 cells each, about 1 MB that starts as zeros. Keeping a row costs one copy of it. The view is a number: how many rows it is moved back. Both painters ask the sheet for the cells that a row of the display shows and never see the ring, so the text console and the Terminal window scroll with the same code. A view that is back grows by one with every row that scrolls away, so the text that someone reads does not move. The second screen has no such rows. In the text console Shift with Page Up or Page Down moves the view. The keyboard only notes the wish, and the one who reads the keys moves the view, because no interrupt handler calls the console. The Terminal window uses the scroll bar of all windows and tells the kernel where the view is.
+
 **The serial line** gets the text of programs without the sequences, as tests read it. A program therefore cannot draw on a terminal that is connected through COM1 alone.
+
+**What programs learn about each other.** `/proc` is text that the kernel makes when a program reads it (`boot/facts.rs`): a folder for every program, one for each of its threads, and a few files about the whole system. Processor time is counted where the scheduler takes the processor from a thread, as cycles since the thread got it, so it costs two additions per switch. `ps`, `top` and htop need nothing else. The command `trace` writes every call of the Linux programs to the serial line and is how a missing piece is found.
 
 **Clocks.** Programs that draw the screen also want to be woken. A program has an alarm clock and up to eight clocks of its own that send a signal once or again and again (`alarm`, `setitimer`, `timer_create`). The scheduler looks at them once a tick, which is every 16 ms. A thread can sleep until one of some signals waits and take it without a handler. The C library builds clocks that call a function on that.
 

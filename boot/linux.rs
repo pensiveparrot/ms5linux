@@ -49,7 +49,7 @@ pub unsafe fn call(state: &mut Program, call: usize, a: [usize; 6]) -> Outcome {
         // Only the call that sleeps for signals has some to sleep for.
         state.awaited = 0;
     }
-    match serve(state, call, a) {
+    let outcome = match serve(state, call, a) {
         Ok(outcome) => outcome,
         Err(problem) => {
             if problem as usize == Problem::Pipe as usize {
@@ -57,7 +57,82 @@ pub unsafe fn call(state: &mut Program, call: usize, a: [usize; 6]) -> Outcome {
             }
             failed(problem)
         }
+    };
+    if TRACE {
+        traced(state, call, a, &outcome);
     }
+    outcome
+}
+
+/// Whether the calls of programs are listed on the serial line.
+static mut TRACE: bool = false;
+
+/// Start or stop listing the calls. Returns whether they are listed now.
+pub unsafe fn trace() -> bool {
+    TRACE = !TRACE;
+    TRACE
+}
+
+/// One line for a call: the thread, the number of the call, its first three
+/// values, the name of a file if the call has one, and the answer.
+unsafe fn traced(state: &mut Program, call: usize, a: [usize; 6], outcome: &Outcome) {
+    let mut line = [0u8; 160];
+    let mut used = 0usize;
+    let mut push = |bytes: &[u8]| {
+        for &byte in bytes {
+            if let Some(slot) = line.get_mut(used) {
+                *slot = if byte.is_ascii_graphic() || byte == b' ' { byte } else { b'?' };
+                used = used.wrapping_add(1);
+            }
+        }
+    };
+    let hex = |value: usize, out: &mut [u8; 16]| -> usize {
+        let digits = (16usize).wrapping_sub(value.leading_zeros() as usize / 4).max(1);
+        for (slot, index) in out.iter_mut().zip((0..digits).rev()) {
+            let digit = value.wrapping_shr(index.wrapping_mul(4) as u32) as u8 & 15;
+            *slot = if digit < 10 { b'0' } else { b'a' - 10 }.wrapping_add(digit);
+        }
+        digits
+    };
+    push(b"call ");
+    push(crate::vfs::decimal(state.id as u64, &mut [0; 20]));
+    push(b" ");
+    push(crate::vfs::decimal(call as u64, &mut [0; 20]));
+    for value in a.iter().take(3) {
+        let mut digits = [0u8; 16];
+        let count = hex(*value, &mut digits);
+        push(b" ");
+        push(digits.get(..count).unwrap_or_default());
+    }
+    // The calls that begin with a name, and those that take a folder first.
+    let name = match call {
+        2 | 4 | 6 | 21 | 59 | 76 | 79 | 80 | 82..=90 | 92 | 137 => a[0],
+        257..=269 | 316 | 322 | 332 | 437 | 439 => a[1],
+        _ => 0,
+    };
+    let mut text = [0u8; 512];
+    if name != 0 {
+        if let Some(text) = state.text(name, &mut text) {
+            push(b" ");
+            push(text.get(..text.len().min(60)).unwrap_or_default());
+        }
+    }
+    match outcome {
+        Done(value) if (*value as isize) < 0 && (*value as isize) > -4096 => {
+            push(b" = -");
+            push(crate::vfs::decimal(value.wrapping_neg() as u64, &mut [0; 20]));
+        }
+        Done(value) => {
+            let mut digits = [0u8; 16];
+            let count = hex(*value, &mut digits);
+            push(b" = ");
+            push(digits.get(..count).unwrap_or_default());
+        }
+        Again(_) => push(b" waits"),
+        _ => push(b" ends or starts"),
+    }
+    crate::serial::log(line.get(..used).unwrap_or_default());
+    crate::serial::log(b"\r\n");
 }
 
 /// Write words one after another.
@@ -336,11 +411,12 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
         }
         89 | 267 => {
             let (folder, name, to, room) = if call == 89 { (HERE, a[0], a[1], a[2]) } else { (a[0], a[1], a[2], a[3]) };
-            let program = state.program;
-            let path;
-            let target = if state.text(name, &mut text).ok_or(Problem::Address)? == b"/proc/self/exe" { program.as_bytes() } else {
-                path = name_at(state, folder, name, false)?;
-                handles::target(&look(&path)?, &mut text).ok_or(Problem::Invalid)?
+            let path = name_at(state, folder, name, false)?;
+            // The link to the file that a program runs, or a link that someone made.
+            let program = crate::facts::runs(&path);
+            let target = match &program {
+                Some(program) => program.as_bytes(),
+                None => handles::target(&look(&path)?, &mut text).ok_or(Problem::Invalid)?,
             };
             let size = target.len().min(room);
             state.write(to, target.get(..size).unwrap_or_default()).ok_or(Problem::Address)?;
@@ -700,7 +776,8 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
         }
         95 => 0o22,
         140 => 20,
-        102 | 104 | 107 | 108 => 0,
+        // Everybody is the one user. The calls for files return who it was before.
+        102 | 104 | 107 | 108 | 122 | 123 => 0,
         // A program that asks for it finds everything on the disk.
         26 | 74 | 75 | 162 | 277 | 306 => {
             if !home::settle() {

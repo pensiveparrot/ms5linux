@@ -13,6 +13,10 @@ struct Queue {
     pointer: u32,
     uart: u32,
     lost: u32,
+    /// Pages that the view of the console shall move to older rows, or back.
+    turn: i8,
+    /// Someone typed on the keyboard since the view was looked after.
+    typed: bool,
 }
 
 const EMPTY: Queue = Queue {
@@ -25,6 +29,8 @@ const EMPTY: Queue = Queue {
     pointer: 0,
     uart: 0,
     lost: 0,
+    turn: 0,
+    typed: false,
 };
 
 static mut INPUT: Queue = EMPTY;
@@ -33,6 +39,9 @@ static mut INPUT: Queue = EMPTY;
 // because the second byte of a UTF-8 sequence is never 1, 2 or 3.
 /// Keys that are no letters travel as this plus their number in term.rs.
 pub const OTHER: u32 = 0x300;
+/// Nobody gets this one. It only wakes whoever reads the keys, so that the
+/// view of the console moves while a program is busy.
+const VIEW: u32 = OTHER | 11;
 
 /// What the shell of the system gets for an event. It knows the cursor keys
 /// by the codes of Ctrl with a letter, and has no use for the rest.
@@ -171,7 +180,27 @@ fn check_queue() -> bool {
 }
 
 pub unsafe fn next() -> Option<usize> {
-    (*addr_of_mut!(INPUT)).pop()
+    turn();
+    loop {
+        let event = (*addr_of_mut!(INPUT)).pop()?;
+        if event != VIEW as usize {
+            return Some(event);
+        }
+    }
+}
+
+/// Shift with Page Up or Page Down shows older rows of the text console, and
+/// typing returns to the screen. No interrupt handler calls the console, so
+/// this happens where the keys are read.
+pub unsafe fn turn() {
+    let q = &mut *addr_of_mut!(INPUT);
+    if core::mem::take(&mut q.typed) {
+        crate::console::view(0);
+    }
+    let pages = core::mem::take(&mut q.turn);
+    for _ in 0..pages.unsigned_abs() {
+        crate::console::page(pages > 0);
+    }
 }
 
 pub unsafe fn pending() -> bool {
@@ -293,7 +322,11 @@ unsafe fn controller(q: &mut Queue) {
         let event = keyboard::decode(byte).as_ref().map_or(0, code);
         if desktop::active() {
             desktop::key(byte, extended, event);
+        } else if keyboard::shifted() && [OTHER | u32::from(term::PAGE_UP), OTHER | u32::from(term::PAGE_DOWN)].contains(&event) {
+            q.turn = q.turn.saturating_add(if event == OTHER | u32::from(term::PAGE_UP) { 1 } else { -1 });
+            q.push(VIEW);
         } else if event != 0 {
+            q.typed = true;
             q.push(event);
         }
     }

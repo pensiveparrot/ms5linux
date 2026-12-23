@@ -118,8 +118,9 @@ struct Shown {
 }
 // The desktop reads the same bits out of the looks that it gets.
 const _: () = {
-    use crate::desktop::abi::{LOOK_BOLD, LOOK_COLOR, LOOK_SWAPPED, LOOK_UNDERLINED};
+    use crate::desktop::abi::{ARROW_DOWN, ARROW_UP, LOOK_BOLD, LOOK_COLOR, LOOK_SWAPPED, LOOK_UNDERLINED};
     assert!(LOOK_COLOR == COLOR as u16 && LOOK_BOLD == BOLD as u16 && LOOK_UNDERLINED == UNDERLINED as u16 && LOOK_SWAPPED == term::SWAPPED as u16);
+    assert!(ARROW_UP == crate::input::OTHER | term::UP as u32 && ARROW_DOWN == crate::input::OTHER | term::DOWN as u32);
 };
 const EMPTY: Shown = Shown { glyph: b' ' as u16, ink: TEXT, paper: 0 };
 const UNKNOWN: Shown = Shown { glyph: u16::MAX, ink: 0, paper: 0 };
@@ -431,7 +432,7 @@ impl Screen {
     /// Paint the cells of a row that do not show what they hold.
     fn bring(&self, y: usize) {
         let sheet = sheet();
-        let row = sheet.row(y);
+        let row = sheet.seen(y);
         // A program that draws the whole screen colors it itself.
         let tone = if sheet.second { PLAIN } else { Self::tone(row) };
         let shown = unsafe { &mut *addr_of_mut!(SHOWN) };
@@ -484,16 +485,15 @@ impl Screen {
                 self.bring(y);
             }
         }
-        if !sheet.hide {
-            let x = sheet.x.min(sheet.cols.saturating_sub(1));
+        if let Some((x, y)) = sheet.cursor() {
             self.rect(
                 x.saturating_mul(WIDTH).saturating_mul(self.scale).saturating_add(24),
-                sheet.y.saturating_mul(HEIGHT).saturating_add(16).saturating_mul(self.scale).saturating_add(72),
+                y.saturating_mul(HEIGHT).saturating_add(16).saturating_mul(self.scale).saturating_add(72),
                 10usize.saturating_mul(self.scale),
                 2usize.saturating_mul(self.scale),
                 MARK,
             );
-            self.cursor = Some((x, sheet.y));
+            self.cursor = Some((x, y));
         }
     }
 }
@@ -610,21 +610,59 @@ pub unsafe fn copy(state: &mut crate::desktop::abi::Console, cells: &mut [u16; 1
         return;
     };
     let sheet = sheet();
+    // With the view moved back, the cursor may stand below the last row.
+    let cursor = sheet.cursor();
+    let (x, y) = cursor.unwrap_or((0, 0));
     *state = crate::desktop::abi::Console {
         cols: sheet.cols as u32,
         rows: sheet.rows as u32,
-        x: sheet.x.min(sheet.cols.saturating_sub(1)) as u32,
-        y: sheet.y as u32,
+        x: x as u32,
+        y: y as u32,
         scale: screen.scale as u32,
         contrast: screen.contrast as u32,
         changes: CHANGES,
-        flags: if sheet.hide { crate::desktop::abi::CURSOR_HIDDEN } else { 0 }
+        flags: if cursor.is_none() { crate::desktop::abi::CURSOR_HIDDEN } else { 0 }
             | if sheet.second { crate::desktop::abi::WHOLE_SCREEN } else { 0 },
+        back: sheet.back() as u32,
+        past: sheet.held() as u32,
     };
-    for ((sign, look), cell) in cells.iter_mut().zip(looks.iter_mut()).zip(&sheet.cells).take(sheet.rows.saturating_mul(160)) {
-        *sign = cell.glyph;
-        *look = u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8;
+    for y in 0..sheet.rows {
+        let from = y.wrapping_mul(160);
+        let signs = cells.get_mut(from..from.wrapping_add(160)).unwrap_or_default();
+        let inks = looks.get_mut(from..from.wrapping_add(160)).unwrap_or_default();
+        // A row that scrolled away may be shorter than the sheet is wide now.
+        let mut row = sheet.seen(y).iter();
+        for (sign, look) in signs.iter_mut().zip(inks) {
+            let cell = row.next().copied().unwrap_or(crate::sheet::BLANK);
+            *sign = cell.glyph;
+            *look = u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8;
+        }
     }
+}
+
+/// Show the rows that stand so many rows above the screen. Zero shows the
+/// screen itself.
+pub fn view(back: usize) {
+    unsafe {
+        if !ACTIVE {
+            return;
+        }
+        ACTIVE = false;
+        if sheet().view(back) {
+            if let Some(screen) = &mut *addr_of_mut!(SCREEN) {
+                screen.sync();
+            }
+            CHANGES = CHANGES.wrapping_add(1);
+        }
+        ACTIVE = true;
+    }
+}
+
+/// A page towards older rows, or back towards the screen.
+pub fn page(older: bool) {
+    let step = sheet().rows.saturating_sub(1).max(1);
+    let back = sheet().back();
+    view(if older { back.saturating_add(step) } else { back.saturating_sub(step) });
 }
 
 // Only these four records are meaningful. Never interpret file bytes as commands.

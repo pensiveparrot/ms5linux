@@ -37,6 +37,7 @@ pub const TREE: usize = 79; // (operation | flags) runs Exchange::request on the
 pub const OPENED: usize = 80; // () moves the path of an OPEN event into Exchange::request
 pub const TASKS: usize = 81; // () fills Exchange::tasks -> number of programs
 pub const END: usize = 82; // (number) ends that program
+pub const VIEW: usize = 83; // (rows) shows the console so many rows back
 
 pub const WATCH_CONSOLE: usize = 1 << 32;
 pub const WAKE_INPUT: usize = 1;
@@ -171,7 +172,15 @@ pub struct Console {
     pub contrast: u32,
     pub changes: u32,
     pub flags: u32,
+    /// How many rows the view is moved back, and how many rows scrolled away.
+    pub back: u32,
+    pub past: u32,
 }
+
+/// The events of the two cursor keys that the wheel presses for a program
+/// which draws the whole window.
+pub const ARROW_UP: u32 = 0x301;
+pub const ARROW_DOWN: u32 = 0x302;
 
 /// Bits of Console::flags. A program hides the cursor, or it draws the whole
 /// screen itself and no row is tinted by how it begins.

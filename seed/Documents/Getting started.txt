@@ -57,6 +57,10 @@ The shell starts in your home folder. Type  help  for every command.
 The file Shell commands.txt in this folder shows the ones for
 folders and text.
 
+Lines that scrolled away are kept, a thousand of them. Turn the
+wheel, drag the bar at the right edge, or hold Shift and press
+Page Up or Page Down. Typing returns to the newest line.
+
 
 Windows
 

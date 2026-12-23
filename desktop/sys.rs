@@ -76,6 +76,11 @@ pub fn send_key(code: u32) {
     call(abi::KEY, code as usize);
 }
 
+/// Show the rows that stand so many rows above the screen of the console.
+pub fn view_console(back: u32) {
+    call(abi::VIEW, back as usize);
+}
+
 /// Copy both tables out and return the current generation.
 pub fn files(current: &mut [File; FILE_COUNT], previous: &mut [File; FILE_COUNT], older: &mut bool) -> u32 {
     call(abi::FILES, 0);

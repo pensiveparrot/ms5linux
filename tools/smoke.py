@@ -1284,12 +1284,19 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=2048, cpus=2, optical=N
 
 
 def forget(vm):
-    """Delete a test machine. VirtualBox holds it for a moment after it stops."""
+    """Forget a test machine and remove its folder. VirtualBox holds it for a
+    moment after it stops. Its disks are not its own: VirtualBox must never
+    delete them with it. On a busy computer a disk can still be attached at
+    this point, and the caller reads it afterwards."""
     for attempt in range(20):
-        if vbox("unregistervm", vm, "--delete", check=attempt == 19).returncode == 0:
+        if vbox("unregistervm", vm, check=attempt == 19).returncode == 0:
             break
         time.sleep(.5)
-    rmtree(OUT/vm, ignore_errors=True)  # one log can stay behind
+    for attempt in range(6):
+        rmtree(OUT/vm, ignore_errors=True)  # one log can stay behind for a moment
+        if not (OUT/vm).exists():
+            break
+        time.sleep(.5)
 
 
 def damage(path, phase, survivor=None):

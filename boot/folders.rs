@@ -25,7 +25,7 @@ const NAMED: &[u8] = b"cd mkdir rmdir touch tree trash open ls cat cp mv rm stat
 
 /// Commands of the shell itself. They come before programs with the same name.
 const OWN: &[u8] = b"menu files deleted recover new edit xargs preview replace previous restore revert rollback repair vm apps run pair calc \
-display layout irqs mem ticks probe probe-restart probe-desktop halt shutdown desktop console help pwd clear ls cat cp mv rm stat du df \
+display layout irqs mem ticks trace probe probe-restart probe-desktop halt shutdown desktop console help pwd clear ls cat cp mv rm stat du df \
 head tail wc sort write append find grep";
 /// Stages of a pipeline that the shell does itself.
 const FILTERS: &[u8] = b"sort head tail paste grep cut wc sed xargs awk uniq";

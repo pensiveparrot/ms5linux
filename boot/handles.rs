@@ -428,11 +428,12 @@ impl State {
         if name.is_empty() {
             return Err(Absent);
         }
-        if name == b"/proc/self/exe" && last {
-            return Ok(self.program);
-        }
         let unix = self.system != System::Windows;
         let path = place(folder, unix, name).ok_or(LongName)?;
+        // The link to the file that a program runs leads to that file.
+        if let Some(program) = facts::runs(&path).filter(|_| last) {
+            return Ok(program);
+        }
         if unix { follow(path, last) } else { Ok(path) }
     }
 

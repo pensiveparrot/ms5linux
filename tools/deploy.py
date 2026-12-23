@@ -185,7 +185,8 @@ Ten-minute tour
         cat Documents/hello.txt | sort > sorted.txt
         open sorted.txt
         tree
-    Type help for all commands.
+    Type help for all commands. Turn the wheel, drag the bar at the right
+    edge or press Shift+Page Up to see the lines that scrolled away.
  7. Run programs that were made for other systems. Each asks your name.
         Programs/hello-linux
         Programs/hello-windows.exe
@@ -230,13 +231,15 @@ vm media create 131072 for the RAM disk tools.
 
 What to expect
 - Notepad and shell pipelines handle up to 4 MB of text. Files can be larger.
-- Terminal keeps only the lines you see. Make the window larger for more.
+- Terminal keeps the last 1024 lines that scrolled away, until you type
+  clear.
 - There are no accounts, permissions, encryption or backups of old versions.
 - Programs of other systems have to be made for the command line. Linux
   programs may use threads, child processes and, with a distribution in
   /home/Linux, shared libraries. Others say what they are missing.
-- Programs that take the whole Terminal, such as Vim and less, work with
-  the keyboard. There is no mouse, scrolling back or Ctrl+Z in them yet.
+- Programs that take the whole Terminal, such as Vim, less and htop, work
+  with the keyboard, and the wheel presses their arrow keys. They do not
+  get the pointer, and Ctrl+Z does not stop them yet.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.
 - The live build keeps files in memory, up to a quarter of the RAM.

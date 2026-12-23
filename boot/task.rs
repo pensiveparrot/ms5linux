@@ -263,7 +263,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     "apps run APP ARGS pair APP | APP calc A + B\r\n",
                     "./PROGRAM ARGS  Run a file made for Linux, Windows or macOS. Ctrl+C stops it\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
-                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe-desktop probe probe-restart halt shutdown\r\n",
+                    "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks trace probe-desktop probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),
                     (2, b"pwd") => if let Some(root) = &*addr_of_mut!(ROOT) {
                         root.print_folder();
@@ -281,6 +281,11 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     },
                     (2, b"ticks") => report(ticks() as usize),
                     (2, b"mem") => report(crate::frames::free()),
+                    (2, b"trace") => serial::print(if crate::linux::trace() {
+                        b"The calls of Linux programs go to the serial line. Type trace again to stop.\r\n".as_slice()
+                    } else {
+                        b"The calls are no longer listed.\r\n".as_slice()
+                    }),
                     (2, b"irqs") => crate::input::report(),
                     _ => {
                         let Some(root) = &mut *addr_of_mut!(ROOT) else {

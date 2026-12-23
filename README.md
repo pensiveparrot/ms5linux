@@ -177,7 +177,11 @@ Notepad edits text files of up to 4 MB.
 
 ![The shell in a window](docs/images/terminal.png)
 
-Terminal shows the same shell session as the full-screen text console. The [shell manual](#shell-manual) explains the commands. `open NAME` shows a file or folder in its window. Ctrl+V pastes the first line of the clipboard. Lines that leave the top are gone, so make the window larger for long output.
+Terminal shows the same shell session as the full-screen text console. The [shell manual](#shell-manual) explains the commands. `open NAME` shows a file or folder in its window. Ctrl+V pastes the first line of the clipboard.
+
+![Older lines in the Terminal window, with the bar at the right edge](docs/images/scrollback.png)
+
+The last 1024 lines that left the top are kept. Turn the wheel, drag the bar at the right edge, or hold Shift and press Page Up or Page Down. New output does not move the lines that you read, and typing returns to the newest line. `clear` drops the kept lines with the screen.
 
 ![Colors, frames and text that the cursor placed](docs/images/colors.png)
 
@@ -185,7 +189,7 @@ Programs can do here what they do in the terminal of any other system. Type `Pro
 
 - **Colors and letters.** Sixteen colors in the tones of the desktop, bold and underlined letters, and letters with ink and paper swapped. A program that asks for one of 256 colors, or for a color by its parts, gets the nearest of the sixteen.
 - **Frames.** Lines, corners, blocks and shades are drawn from edge to edge of a letter, so the lines of a frame meet at every text size.
-- **The whole window.** A program can send the cursor anywhere, erase and scroll parts of the window and switch to a second screen. When it ends, the lines from before are back. Editors and viewers work this way.
+- **The whole window.** A program can send the cursor anywhere, erase and scroll parts of the window and switch to a second screen. When it ends, the lines from before are back. Editors and viewers work this way. The wheel presses their arrow keys, so it scrolls in `less` and Vim.
 - **Keys.** The cursor keys, Home, End, Insert, Delete, Page Up and Page Down reach the program.
 - **Size.** A program knows the columns and rows of the window and hears when you change them.
 - **A terminal that stays usable.** Before every prompt the shell ends what a program left behind, such as colors or a hidden cursor, also when the program crashed.
@@ -194,7 +198,9 @@ Programs can do here what they do in the terminal of any other system. Type `Pro
 
 ![After Vim and htop: the lines from before are back, Python colors what you type](docs/images/session.png)
 
-The two pictures above come from a disk with packages of Alpine Linux, which the [next chapter](#linux-windows-and-macos-programs) explains. The same works in the [text console](#text-console). What is missing: the mouse inside programs, lines that scrolled away, slanted and blinking letters, and letters that are two cells wide. Over the serial line a program writes text only.
+![htop lists the programs with the processor time that each of them had](docs/images/htop.png)
+
+The three pictures above come from a disk with packages of Alpine Linux, which the [next chapter](#linux-windows-and-macos-programs) explains. The same works in the [text console](#text-console). What is missing: the pointer inside programs, slanted and blinking letters, and letters that are two cells wide. Over the serial line a program writes text only.
 
 ### Linux, Windows and macOS programs
 
@@ -207,6 +213,7 @@ ms5linux runs complete command-line programs of other systems as they are: ELF f
 - **Ctrl+C** stops what runs in front. If a program fails, only that program ends, and the shell says why. [Task Manager](#task-manager) lists every program and ends the one you select.
 - Linux programs start other programs, run threads, catch signals, set alarms and clocks, and talk through pipes. A text file that begins with `#!` runs with the interpreter that it names.
 - They [color their text and draw the whole window](#terminal), so editors such as Vim and nano work.
+- They find each other in `/proc`, as on Linux: every program and thread with its state, memory, arguments and processor time. `ps`, `top` and htop show them.
 - A program sees your home folder and the terminal, nothing else of the system.
 - What such a program writes is collected for up to a second and saved as one change, or at once when the program asks for it (`fsync`, `sync`) or ends. Each change still arrives completely or not at all. Commands of the shell save at once, as before.
 - `/home/Programs` holds one small sample for each system. They greet you, use files and memory, and can crash on request: try `Programs/hello-linux crash`, `divide`, `loop` or `memory`.
@@ -242,13 +249,14 @@ ms5linux contains none of these programs and none of their code. They are downlo
 | Program | Made for | Result |
 | --- | --- | --- |
 | `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, pipelines, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
-| `tools/programs_smoke.py` checker | Linux | 126 of 126 checks of files, folders, memory, time, rights, pipes, child processes, threads, signals, clocks and the terminal pass |
+| `tools/programs_smoke.py` checker | Linux | 137 of 137 checks of files, folders, memory, time, rights, pipes, child processes, threads, signals, clocks, the terminal and `/proc` pass |
 | BusyBox 1.38.0 of Alpine Linux | Linux | Shell scripts with pipes, loops, traps, background jobs, `timeout`, `gzip` and `zcat`, `tar`, `find`, `awk`, `sed`, `xargs`, `ps`, `free`, `df` and `dd` |
 | Bash 5.3.9 of Alpine Linux | Linux | Arrays, brace expansion and `<(...)` |
 | Python 3.14.11 of Alpine Linux | Linux | `json`, `hashlib`, `subprocess`, `threading`, `tempfile` and `sqlite3`. The prompt colors what you type |
 | SQLite 3.54.1 and Lua 5.4.9 of Alpine Linux | Linux | Tables in a file, queries, scripts. `.mode box` draws tables with frames |
 | Vim 9.2, GNU nano 9.4 and `vi` of BusyBox, from Alpine Linux | Linux | Open a file, type, save and leave. They draw the whole window and give it back |
 | `less` 710 and `top` of BusyBox, from Alpine Linux | Linux | Page through a file, watch the programs that run |
+| htop 3.5.3 of Alpine Linux | Linux | Lists programs and threads with their memory, state and processor time. The meters follow a busy program |
 | [yq](https://github.com/mikefarah/yq) 4.55.1 and [fzf](https://github.com/junegunn/fzf) 0.76.0, official builds in Go | Linux | Read YAML, write JSON, filter lists. Go starts several threads |
 | [BusyBox](https://busybox.net) 1.35.0, [jq](https://jqlang.github.io/jq/) 1.7.1 and [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official static builds | Linux | Commands, JSON and searching in files |
 
@@ -257,7 +265,7 @@ All of them are unchanged downloads from their projects. They only served as tes
 **What does not work yet**
 
 - Networks and sockets, graphics, windows and sound.
-- Programs that read much of `/proc`, such as htop. Only a small part of that folder exists.
+- Programs that need more of `/proc` than the system makes up: the list of programs and threads with their state, memory, time and arguments, and the load, memory and processor of the system. There is no `/sys`.
 - Installing packages from inside the system, because that needs a network. Packages come onto a disk with `tools/deploy.py --linux`.
 - Windows programs that use the C runtime library or open a window, and ordinary macOS programs, which need Apple's libraries. They are refused with a message, or the first missing function is named.
 - Programs for ARM or 32-bit processors.
@@ -429,7 +437,7 @@ ms5p
 42
 ~~~
 
-`pair PROGRAM ... | PROGRAM ...` runs two programs side by side in separate address spaces. `mem`, `irqs` and `ticks` show free memory, interrupts and the timer. [Add your own program](BOOT.md#adding-a-native-program) to a new disk without rebuilding the kernel.
+`pair PROGRAM ... | PROGRAM ...` runs two programs side by side in separate address spaces. `mem`, `irqs` and `ticks` show free memory, interrupts and the timer. `trace` lists every call of the Linux programs that run after it on the serial line, with the names of the files and the answers, until you type it again. That shows what a program misses when it gives up without a word. [Add your own program](BOOT.md#adding-a-native-program) to a new disk without rebuilding the kernel.
 
 ### Settings files
 
@@ -445,7 +453,7 @@ The [reference](#reference) links to a detailed page for each.
 
 ![The full-screen text console](docs/images/console.png)
 
-Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop, and it tints its lines as the Terminal window does: the folder of a prompt in pale gold, its mark in crimson, a failure in light red and a notice of the kernel in a dimmer gold. Programs color and draw here [as in the Terminal window](#terminal).
+Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop, and it tints its lines as the Terminal window does: the folder of a prompt in pale gold, its mark in crimson, a failure in light red and a notice of the kernel in a dimmer gold. Programs color and draw here [as in the Terminal window](#terminal). Shift with Page Up or Page Down shows the lines that scrolled away, and typing returns to the newest one.
 
 - `menu` or F5 opens a menu with numbered shortcuts.
 - `display large` doubles the letters, `display contrast` turns on white and bright crimson on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk. In high contrast only the mark of the prompt and the cursor are crimson. Everything else is white, in the console and in the Terminal window.
@@ -470,6 +478,7 @@ Choose **Text console** in the launch menu or type `console`. `desktop` or F7 go
 | F1, F3, F4 | US, Greek, Korean keyboard |
 | Alt+F2 | Type a Unicode number |
 | F5, F6, F7 in the text console | Shortcuts, settings files, desktop |
+| Shift+Page Up, Shift+Page Down in Terminal and the text console | Older lines, newer lines |
 
 ## Disks, backups and recovery
 
@@ -596,7 +605,7 @@ The tests are part of the design:
 - One user, no login, permissions, encryption, links, quotas or older versions of files under `/home`.
 - One window per application. All windows share one process, so a crash closes them all.
 - Foreign programs are for x86-64 and the command line, without networks. [The list](#linux-windows-and-macos-programs) says what is missing.
-- The terminal has sixteen colors and no mouse, and lines that scrolled away are gone.
+- The terminal has sixteen colors and gives programs no pointer. It keeps 1024 lines that scrolled away, in the width that they had.
 - No sound, network, printing, screen reader or animations that can be reduced.
 - Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
 - Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.

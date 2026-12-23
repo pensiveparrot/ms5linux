@@ -210,6 +210,7 @@ unsafe fn stack(state: &mut State, texts: &Texts, facts: &[(usize, usize)]) -> O
         state.store(at.wrapping_sub(8), &value.to_le_bytes(), 0)
     };
     word(state, count(texts.arguments))?;
+    state.said = (text, lists[0].len());
     for list in lists {
         state.store(text, list, 0)?;
         let entries = list.strip_suffix(b"\0").map(|list| list.split(|&b| b == 0));

@@ -110,6 +110,19 @@ static mut LAST: usize = 0;
 // Requests a context switch on return from the current system call.
 pub static mut YIELD: bool = false;
 static mut IDLE: u64 = 0;
+/// Count of the processor's cycles when the current task got the processor.
+static mut SINCE: u64 = 0;
+/// An early tick, and the count of the processor's cycles at that tick.
+static mut PACE: (u64, u64) = (0, 0);
+
+/// How many cycles the processor counts in a hundredth of a second. The
+/// count began before the system did, so both are measured from one moment.
+pub unsafe fn pace() -> u64 {
+    let (tick, cycles) = PACE;
+    let ticks = crate::task::ticks().saturating_sub(tick).max(1);
+    let spent = core::arch::x86_64::_rdtsc().wrapping_sub(cycles);
+    ((spent / ticks).saturating_mul(10_000_000) / crate::linux::TICK).max(1)
+}
 
 /// The desktop sits after the child slots and outside their batch lifetime.
 const DESKTOP: usize = TASKS + 1;
@@ -174,6 +187,13 @@ unsafe fn threads() -> impl Iterator<Item = &'static mut Program> {
 /// Number of the foreign program that makes the current call.
 pub unsafe fn current() -> Option<usize> {
     foreign().map(|program| program.group)
+}
+
+/// Visit every thread of every foreign program.
+pub unsafe fn every(visit: &mut dyn FnMut(&mut Program)) {
+    for program in threads() {
+        visit(program);
+    }
 }
 
 /// Visit every foreign program once, however many threads it has.
@@ -421,6 +441,7 @@ unsafe fn serve(program: &'static mut Program, frame: &mut Context) -> bool {
 /// The shell sleeps until its program has ended and then tells why.
 pub unsafe fn watch() -> usize {
     if running() {
+        crate::input::turn();
         let interrupts = (*addr_of_mut!(crate::handles::TERMINAL)).interrupts();
         if let Some(key) = crate::input::interrupted(interrupts) {
             crate::serial::print(if key == 3 { b"^C\r\n" } else { b"^\\\r\n" });
@@ -594,6 +615,9 @@ unsafe fn ready(task: usize) -> bool {
 unsafe fn alarms() {
     static mut LOOKED: u64 = 0;
     let now = crate::task::ticks();
+    if (*addr_of_mut!(PACE)).1 == 0 {
+        PACE = (now, core::arch::x86_64::_rdtsc());
+    }
     if core::mem::replace(&mut *addr_of_mut!(LOOKED), now) == now {
         return;
     }
@@ -887,6 +911,10 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
     let yielding = core::mem::take(&mut *addr_of_mut!(YIELD));
     let previous = CURRENT;
     let slots = &mut *addr_of_mut!(CHILDREN);
+    // The time since it got the processor counts for the thread that had it.
+    if let Some(program) = slots.get_mut(previous.wrapping_sub(1)).and_then(Child::program) {
+        program.spent = program.spent.wrapping_add(core::arch::x86_64::_rdtsc().wrapping_sub(SINCE));
+    }
     match previous {
         0 => {
             if !yielding && !running() && !desktop_running() {
@@ -968,6 +996,7 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
         crate::halt();
     };
     CURRENT = next;
+    SINCE = core::arch::x86_64::_rdtsc();
     let stopped = if SEAT.stop { (*addr_of_mut!(SEAT.space)).take() } else { None };
     if finished.is_some() || stopped.is_some() {
         // Only the kernel's tables show all memory. Nothing uses the old ones now.

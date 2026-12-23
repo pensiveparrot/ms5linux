@@ -92,6 +92,10 @@ pub struct State {
     pub timers: [Timer; TIMERS],
     /// Signals that such a clock sent and nobody took yet.
     pub timed: u64,
+    /// Tick of the system at which the program started.
+    pub born: u64,
+    /// Where its arguments stand in its own memory, and how many bytes they are.
+    pub said: (usize, usize),
 }
 
 /// A clock of a program. It counts in ticks of the system.
@@ -174,6 +178,8 @@ pub struct Program {
     pub spare: (usize, usize),
     /// Signals that the thread sleeps for without a handler.
     pub awaited: u64,
+    /// Cycles of the processor that the thread had so far.
+    pub spent: u64,
 }
 
 impl Deref for Program {
@@ -238,7 +244,7 @@ impl Program {
         // The buffer is large enough and started as zeros.
         addr_of_mut!((*state).own).write(Some(own));
         let mut program = Self::thread_of(state);
-        (program.root, program.system, program.next) = (root, system, MAPPINGS);
+        (program.root, program.system, program.next, program.born) = (root, system, MAPPINGS, crate::task::ticks());
         // The first GiB needs its own directory. The next three are shared.
         let shared = process::supervisor();
         let pointers = frame()?;
@@ -254,7 +260,7 @@ impl Program {
         (*state).threads = (*state).threads.wrapping_add(1);
         Self {
             state, id: 0, entry: 0, stack: 0, bases: (0, 0), wait: Wait::Nothing, wake: 0, woken: false, repeating: false,
-            clear: 0, mask: 0, pending: 0, before: None, spare: (0, 0), awaited: 0,
+            clear: 0, mask: 0, pending: 0, before: None, spare: (0, 0), awaited: 0, spent: 0,
         }
     }
 
@@ -274,8 +280,8 @@ impl Program {
         addr_of_mut!((*new.state).own).write(own);
         (new.id, new.bases, new.mask, new.spare) = (number_next(false), self.bases, self.mask, self.spare);
         (new.root, new.threads, new.signals, new.group, new.parent) = (root, 1, 0, new.id, self.group);
-        // The clocks of a program stay with it.
-        (new.timers, new.timed) = ([NO_TIMER; TIMERS], 0);
+        // The clocks of a program stay with it, and its life begins now.
+        (new.timers, new.timed, new.born) = ([NO_TIMER; TIMERS], 0, crate::task::ticks());
         new.share();
         Some(new)
     }

@@ -27,6 +27,42 @@ impl Cell {
     }
 }
 
+/// How many rows that scrolled away are kept.
+pub const PAST: usize = 1024;
+
+/// The rows that left the first screen at its top, as a ring. The newest row
+/// is the last one.
+struct Past {
+    rows: [[Cell; STRIDE]; PAST],
+    /// Place of the oldest row, and how many there are.
+    oldest: usize,
+    held: usize,
+}
+
+impl Past {
+    const NEW: Self = Self { rows: [[NOTHING; STRIDE]; PAST], oldest: 0, held: 0 };
+
+    fn keep(&mut self, cells: &[Cell]) {
+        let place = self.oldest.wrapping_add(self.held) % PAST;
+        if let Some(row) = self.rows.get_mut(place) {
+            row.fill(BLANK);
+            for (slot, cell) in row.iter_mut().zip(cells) {
+                *slot = *cell;
+            }
+        }
+        if self.held < PAST {
+            self.held = self.held.wrapping_add(1);
+        } else {
+            self.oldest = self.oldest.wrapping_add(1) % PAST;
+        }
+    }
+
+    /// A row by its age: zero is the oldest.
+    fn row(&self, index: usize) -> &[Cell] {
+        self.rows.get(self.oldest.wrapping_add(index) % PAST).map_or(&[], |row| row.as_slice())
+    }
+}
+
 /// Everything starts as zeros, so a sheet that the kernel keeps for good adds
 /// nothing to its image.
 pub struct Sheet {
@@ -72,6 +108,10 @@ pub struct Sheet {
     pub dirty: u128,
     parser: Parser,
     decoder: Decoder,
+    past: Past,
+    /// How many rows the view is moved back into those that scrolled away.
+    /// Zero shows the screen as it is.
+    back: usize,
 }
 
 impl Sheet {
@@ -98,6 +138,8 @@ impl Sheet {
         dirty: 0,
         parser: Parser::NEW,
         decoder: Decoder::EMPTY,
+        past: Past::NEW,
+        back: 0,
     };
 
     /// An empty sheet of this size, with nothing left of what was before.
@@ -106,17 +148,81 @@ impl Sheet {
         self.cells.fill(BLANK);
         (self.cols, self.rows) = (cols.clamp(1, STRIDE), rows.clamp(1, LINES));
         (self.x, self.y, self.saved, self.dirty) = (0, 0, (0, 0), u128::MAX);
+        self.forget();
     }
 
-    /// The visible cells of one row.
+    /// The visible cells of one row of the screen.
     pub fn row(&self, y: usize) -> &[Cell] {
         let from = y.wrapping_mul(STRIDE);
         self.cells.get(from..from.wrapping_add(self.cols.min(STRIDE))).unwrap_or_default()
     }
 
-    /// The rows that changed since the last call.
+    /// The cells that a row of the display shows. With the view moved back,
+    /// rows that scrolled away stand above the first rows of the screen.
+    pub fn seen(&self, y: usize) -> &[Cell] {
+        if y >= self.back {
+            return self.row(y.wrapping_sub(self.back));
+        }
+        let row = self.past.row(self.past.held.wrapping_sub(self.back).wrapping_add(y));
+        row.get(..self.cols.min(STRIDE)).unwrap_or_default()
+    }
+
+    /// How many rows scrolled away and can be shown again.
+    pub fn held(&self) -> usize {
+        self.past.held
+    }
+
+    /// How many rows the view is moved back.
+    pub fn back(&self) -> usize {
+        self.back
+    }
+
+    /// Move the view so many rows back. True if it shows something else now.
+    pub fn view(&mut self, back: usize) -> bool {
+        let back = if self.second { 0 } else { back.min(self.past.held) };
+        if back == self.back {
+            return false;
+        }
+        (self.back, self.dirty) = (back, u128::MAX);
+        true
+    }
+
+    /// Where the cursor shows, if it does. A program may hide it, and with
+    /// the view moved back it may stand below the last row.
+    pub fn cursor(&self) -> Option<(usize, usize)> {
+        let y = self.y.wrapping_add(self.back);
+        (!self.hide && y < self.rows).then(|| (self.x.min(self.cols.saturating_sub(1)), y))
+    }
+
+    /// The rows that changed since the last call. With the view moved back,
+    /// every row of the display may show another one.
     pub fn changed(&mut self) -> u128 {
-        core::mem::take(&mut self.dirty)
+        let dirty = core::mem::take(&mut self.dirty);
+        if self.back != 0 && dirty != 0 { u128::MAX } else { dirty }
+    }
+
+    /// Drop the rows that scrolled away.
+    fn forget(&mut self) {
+        (self.past.oldest, self.past.held) = (0, 0);
+        if core::mem::take(&mut self.back) != 0 {
+            self.dirty = u128::MAX;
+        }
+    }
+
+    /// Rows are about to leave at the top. Those of the first screen are
+    /// kept. A view that is moved back stays on the rows that it shows.
+    fn leave(&mut self, top: usize, bottom: usize, count: usize) {
+        if top != 0 || self.second {
+            return;
+        }
+        let cols = self.cols.min(STRIDE);
+        for y in 0..count.min(bottom.saturating_add(1)) {
+            let from = y.wrapping_mul(STRIDE);
+            self.past.keep(self.cells.get(from..from.wrapping_add(cols)).unwrap_or_default());
+            if self.back != 0 {
+                self.back = self.back.saturating_add(1).min(self.past.held);
+            }
+        }
     }
 
     fn touch(&mut self, y: usize) {
@@ -142,12 +248,17 @@ impl Sheet {
         } else {
             self.refit(Shape { cols: self.cols, rows: self.rows, x: self.x, y: self.y }, cols, rows);
         }
-        (self.top, self.end, self.dirty) = (0, 0, u128::MAX);
+        (self.top, self.end, self.back, self.dirty) = (0, 0, 0, u128::MAX);
     }
 
-    /// Lay the text of a sheet of another size into this many columns and rows.
+    /// Lay the text of a sheet of another size into this many columns and
+    /// rows. Rows that no longer fit go to those that scrolled away.
     fn refit(&mut self, old: Shape, cols: usize, rows: usize) {
-        let new = grid::refit(&mut self.cells, &mut self.spare, BLANK, Cell::empty, old, cols, rows);
+        let past = &mut self.past;
+        let width = old.cols.min(STRIDE);
+        let new = grid::refit(&mut self.cells, &mut self.spare, BLANK, Cell::empty, old, cols, rows, &mut |row| {
+            past.keep(row.get(..width).unwrap_or_default());
+        });
         (self.cols, self.rows, self.x, self.y) = (new.cols, new.rows, new.x, new.y);
     }
 
@@ -165,11 +276,13 @@ impl Sheet {
         left
     }
 
-    /// Nothing but the cursor in the first cell.
+    /// Nothing but the cursor in the first cell. The rows that scrolled away
+    /// are gone too.
     pub fn clear(&mut self) {
         self.calm();
         self.cells.fill(BLANK);
         (self.x, self.y, self.dirty) = (0, 0, u128::MAX);
+        self.forget();
     }
 
     /// Take text. That of the system itself starts a new line with every line
@@ -238,6 +351,7 @@ impl Sheet {
     fn linefeed(&mut self) {
         let (top, bottom) = self.edges();
         if self.y == bottom {
+            self.leave(top, bottom, 1);
             self.roll(top, bottom, 1, true);
         } else if self.y.saturating_add(1) < self.rows {
             self.y = self.y.saturating_add(1);
@@ -250,7 +364,7 @@ impl Sheet {
         if self.second == on {
             return;
         }
-        self.second = on;
+        (self.second, self.back) = (on, 0);
         for (here, there) in self.cells.iter_mut().zip(self.other.iter_mut()) {
             core::mem::swap(here, there);
         }
@@ -365,8 +479,8 @@ impl Sheet {
                 0 => self.wipe((x, self.y), (0, self.rows)),
                 1 => self.wipe((0, 0), (x.saturating_add(1), self.y)),
                 2 => self.wipe((0, 0), (0, self.rows)),
-                // Rows that scrolled away are not kept, so there are none to erase.
-                _ => {}
+                // The rows that scrolled away.
+                _ => self.forget(),
             },
             Command::EraseLine(part) => match part {
                 0 => self.wipe((x, self.y), (self.cols, self.y)),
@@ -382,7 +496,10 @@ impl Sheet {
             Command::InsertCells(count) => self.shift(x, count, true),
             Command::DeleteCells(count) => self.shift(x, count, false),
             Command::EraseCells(count) => self.wipe((x, self.y), (x.saturating_add(count).min(self.cols), self.y)),
-            Command::ScrollUp(count) => self.roll(top, bottom, count, true),
+            Command::ScrollUp(count) => {
+                self.leave(top, bottom, count);
+                self.roll(top, bottom, count, true);
+            }
             Command::ScrollDown(count) => self.roll(top, bottom, count, false),
             Command::Region(first, end) => {
                 let end = end.min(last);
@@ -438,6 +555,7 @@ impl Sheet {
                 self.calm();
                 self.cells.fill(BLANK);
                 (self.x, self.y, self.saved, self.dirty) = (0, 0, (0, 0), u128::MAX);
+                self.forget();
             }
         }
     }
@@ -449,7 +567,8 @@ mod tests {
     use crate::term::{BOLD, SWAPPED, UNDERLINED};
 
     fn sheet(cols: usize, rows: usize) -> Box<Sheet> {
-        let mut sheet = Box::new(Sheet::NEW);
+        // A sheet is too large for the stack of a test. One of zeros is new.
+        let mut sheet: Box<Sheet> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Sheet>()).cast()) };
         sheet.start(cols, rows);
         sheet
     }
@@ -697,9 +816,118 @@ mod tests {
             if round % 500 == 0 {
                 s.reshape(1 + (state >> 8) as usize % 170, 1 + (state >> 24) as usize % 90);
             }
+            if round % 7 == 0 {
+                // Someone looks at older rows in the meantime.
+                s.view((state >> 40) as usize % 2000);
+            }
             assert!(s.x <= s.cols && s.y < s.rows && (1..=STRIDE).contains(&s.cols) && (1..=LINES).contains(&s.rows));
+            assert!(s.back() <= s.held() && s.held() <= PAST && (0..s.rows).all(|y| s.seen(y).len() == s.cols));
+            assert!(s.cursor().map_or(true, |(x, y)| x < s.cols && y < s.rows));
         }
         s.calm();
         rows(&s);
+    }
+
+    /// What the display shows, with the view where it is.
+    fn seen(sheet: &Sheet) -> Vec<String> {
+        let text = |row: &[Cell]| row.iter().map(|cell| char::from_u32(cell.glyph.max(32).into()).unwrap()).collect::<String>().trim_end().to_string();
+        (0..sheet.rows).map(|y| text(sheet.seen(y))).collect()
+    }
+
+    #[test]
+    fn rows_that_scroll_away_can_be_seen_again() {
+        let mut s = sheet(8, 3);
+        own(&mut s, "one\ntwo\nthree\nfour\nfive");
+        assert_eq!((rows(&s), s.held(), s.back()), (vec!["three".to_string(), "four".into(), "five".into()], 2, 0));
+        assert_eq!(s.cursor(), Some((4, 2)));
+        // One row back: the newest of the old rows stands above the screen.
+        assert!(s.view(1) && !s.view(1));
+        assert_eq!(seen(&s), ["two", "three", "four"]);
+        // The cursor went down with its row and left the display.
+        assert_eq!(s.cursor(), None);
+        // No further than there are rows.
+        assert!(s.view(9));
+        assert_eq!((seen(&s), s.back()), (vec!["one".to_string(), "two".into(), "three".into()], 2));
+        // New text does not move what someone reads.
+        s.changed();
+        own(&mut s, "\nsix");
+        assert_eq!((seen(&s), s.back(), s.held()), (vec!["one".to_string(), "two".into(), "three".into()], 3, 3));
+        assert_eq!(s.changed(), u128::MAX);
+        // Back at the screen, everything is as the programs left it.
+        assert!(s.view(0));
+        assert_eq!(seen(&s), ["four", "five", "six"]);
+        assert_eq!(s.cursor(), Some((3, 2)));
+        // The colors of a row stay with it.
+        run(&mut s, "\r\n\x1b[31mred\x1b[m\r\n\r\n\r\n");
+        s.view(1);
+        assert_eq!((seen(&s)[0].as_str(), s.seen(0)[0].look.ink), ("red", 2));
+    }
+
+    #[test]
+    fn only_the_first_screen_keeps_rows() {
+        let mut s = sheet(8, 3);
+        own(&mut s, "a\nb\nc\nd");
+        assert_eq!(s.held(), 1);
+        s.view(1);
+        // A program that takes the whole screen starts at the screen itself,
+        // and nothing that it scrolls is kept.
+        run(&mut s, "\x1b[?1049h");
+        assert_eq!(s.back(), 0);
+        run(&mut s, "1\r\n2\r\n3\r\n4\r\n5");
+        assert!(!s.view(1));
+        assert_eq!((seen(&s), s.held()), (vec!["3".to_string(), "4".into(), "5".into()], 1));
+        run(&mut s, "\x1b[?1049l");
+        assert!(s.view(1));
+        assert_eq!(seen(&s), ["a", "b", "c"]);
+        s.view(0);
+        // Rows that leave a part in the middle are gone. Rows that leave a
+        // part that begins at the top are kept, also when a program asks.
+        run(&mut s, "\x1b[2;3r\x1b[3;1H\r\nx\r\ny");
+        assert_eq!(s.held(), 1);
+        run(&mut s, "\x1b[r\x1b[2S");
+        assert_eq!(s.held(), 3);
+        // Deleting rows is no scrolling.
+        run(&mut s, "\x1b[H\x1b[2M");
+        assert_eq!(s.held(), 3);
+        // A program can drop the old rows, and so does a cleared sheet.
+        s.view(2);
+        run(&mut s, "\x1b[3J");
+        assert_eq!((s.held(), s.back()), (0, 0));
+        own(&mut s, "\n\n\n\n");
+        assert!(s.held() > 0);
+        s.clear();
+        assert_eq!(s.held(), 0);
+    }
+
+    #[test]
+    fn the_oldest_rows_make_room_and_a_smaller_sheet_keeps_what_left() {
+        let mut s = sheet(8, 2);
+        for number in 0..PAST + 10 {
+            own(&mut s, &format!("{number}\n"));
+        }
+        // The screen holds the last number and an empty row.
+        assert_eq!((s.held(), rows(&s)), (PAST, vec![format!("{}", PAST + 9)]));
+        s.view(PAST + 5);
+        assert_eq!((s.back(), seen(&s)), (PAST, vec!["9".to_string(), "10".into()]));
+        // At the far end, new rows push the oldest out.
+        own(&mut s, "x\n");
+        assert_eq!((s.back(), seen(&s)), (PAST, vec!["10".to_string(), "11".into()]));
+        // A sheet that gets smaller hands its upper rows over.
+        let mut s = sheet(8, 4);
+        own(&mut s, "a\nb\nc\nd");
+        s.reshape(8, 2);
+        assert_eq!((rows(&s), s.held()), (vec!["c".to_string(), "d".into()], 2));
+        s.view(2);
+        assert_eq!(seen(&s), ["a", "b"]);
+        // Another size shows the screen again.
+        s.reshape(8, 3);
+        assert_eq!(s.back(), 0);
+    }
+
+    #[test]
+    fn a_new_sheet_is_nothing_but_zeros() {
+        static NEW: Sheet = Sheet::NEW;
+        let bytes = unsafe { core::slice::from_raw_parts((&raw const NEW).cast::<u8>(), core::mem::size_of::<Sheet>()) };
+        assert!(bytes.iter().all(|&byte| byte == 0));
     }
 }

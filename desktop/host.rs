@@ -153,7 +153,7 @@ mod sys {
         previous: [NO_FILE; FILE_COUNT],
         generation: 0,
         older: false,
-        console: abi::Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 1, flags: 0 },
+        console: abi::Console { cols: 80, rows: 24, x: 0, y: 0, scale: 1, contrast: 0, changes: 1, flags: 0, back: 0, past: 0 },
         sheet: Sheet::NEW,
         keys: Vec::new(),
         shown: Vec::new(),
@@ -255,17 +255,36 @@ mod sys {
     pub fn console() -> (abi::Console, &'static [u16], &'static [u16]) {
         let kernel = kernel();
         let sheet = &kernel.sheet;
+        let cursor = sheet.cursor();
+        let (x, y) = cursor.unwrap_or((0, 0));
         let state = abi::Console {
             cols: sheet.cols as u32,
             rows: sheet.rows as u32,
-            x: sheet.x.min(sheet.cols - 1) as u32,
-            y: sheet.y as u32,
-            flags: if sheet.hide { abi::CURSOR_HIDDEN } else { 0 } | if sheet.second { abi::WHOLE_SCREEN } else { 0 },
+            x: x as u32,
+            y: y as u32,
+            flags: if cursor.is_none() { abi::CURSOR_HIDDEN } else { 0 } | if sheet.second { abi::WHOLE_SCREEN } else { 0 },
+            back: sheet.back() as u32,
+            past: sheet.held() as u32,
             ..kernel.console
         };
-        let cells: Vec<u16> = sheet.cells.iter().map(|cell| cell.glyph).collect();
-        let looks: Vec<u16> = sheet.cells.iter().map(|cell| u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8).collect();
+        // The rows that the view shows, as the kernel copies them.
+        let mut cells = vec![0u16; abi::CELL_STRIDE * abi::CELL_ROWS];
+        let mut looks = cells.clone();
+        for y in 0..sheet.rows {
+            let mut row = sheet.seen(y).iter();
+            for x in 0..abi::CELL_STRIDE {
+                let cell = row.next().copied().unwrap_or(crate::sheet::BLANK);
+                cells[y * abi::CELL_STRIDE + x] = cell.glyph;
+                looks[y * abi::CELL_STRIDE + x] = u16::from(cell.look.ink) | u16::from(cell.look.paper) << 8;
+            }
+        }
         (state, cells.leak(), looks.leak())
+    }
+    pub fn view_console(back: u32) {
+        let kernel = &mut *kernel();
+        if kernel.sheet.view(back as usize) {
+            kernel.console.changes += 1;
+        }
     }
     pub fn resize_console(cols: i32, rows: i32) {
         let kernel = &mut *kernel();
@@ -275,6 +294,10 @@ mod sys {
     pub fn send_key(code: u32) {
         let mut kernel = kernel();
         kernel.keys.push(code);
+        // Whoever types wants to see where the letters go.
+        if kernel.sheet.view(0) {
+            kernel.console.changes += 1;
+        }
         if code == 13 {
             kernel.print("\r\nms5> ");
         } else if let Some(ch) = char::from_u32(code).filter(|c| (' '..='~').contains(c)) {
@@ -509,14 +532,19 @@ fn main() {
             "look" => {
                 // Ink and paper of one cell: column and row.
                 let (x, y) = rest.split_once(' ').unwrap();
-                let cell = kernel().sheet.row(y.parse().unwrap())[x.parse::<usize>().unwrap()];
+                let cell = kernel().sheet.seen(y.parse().unwrap())[x.parse::<usize>().unwrap()];
                 println!("look {} {}", cell.look.ink, cell.look.paper);
+            }
+            // How many rows the view is moved back, and how many scrolled away.
+            "view" => {
+                let kernel = kernel();
+                println!("view {} {}", kernel.sheet.back(), kernel.sheet.held());
             }
             "files" => kernel().lines = { let k = kernel(); sys::table(&k) },
             "grid" => {
                 let kernel = kernel();
                 for y in 0..kernel.sheet.rows {
-                    let text: String = kernel.sheet.row(y).iter().map(|cell| char::from_u32(cell.glyph.max(32) as u32).unwrap()).collect();
+                    let text: String = kernel.sheet.seen(y).iter().map(|cell| char::from_u32(cell.glyph.max(32) as u32).unwrap()).collect();
                     println!("row {}", text.trim_end());
                 }
             }

@@ -132,11 +132,62 @@ def card(shell, name):
         raise RuntimeError(f"{name} colors: {wrong} in {picture}")
 
 
+def older(shell):
+    """Rows that left the text console come back with Shift and Page Up, and
+    Shift with Page Down shows the screen again, point for point."""
+    shell.ask("clear")
+    for line in ("help", "Programs/hello-linux colors", "help", "ls -l Programs", "help"):
+        shell.ask(line)
+
+    def text(step):
+        """The points of every row of letters."""
+        time.sleep(.7)
+        picture = OUT/f"programs-rows-{step}.png"
+        vbox("controlvm", shell.vm, "screenshotpng", picture)
+        _, height, points = read_png(picture)
+        count = (height - 118)//LETTER[1]
+        return [[bytes(row) for row in points[FIRST[1] + y*LETTER[1]:FIRST[1] + (y + 1)*LETTER[1]]] for y in range(count)]
+
+    def press(key):
+        # Left Shift, the key with its prefix, and both released again.
+        vbox("controlvm", shell.vm, "keyboardputscancode", "2a", "e0", key, "e0", f"{int(key, 16) | 0x80:02x}", "aa")
+    screen = text("screen")
+    press("49")
+    back = text("back")
+    # A page is one row less than the display has: its first row is the last one now.
+    if back[-1] != screen[0] or back == screen:
+        raise RuntimeError("Shift and Page Up did not show the rows that scrolled away")
+    press("49")
+    if text("further")[-1] != back[0]:
+        raise RuntimeError("the second page back does not join the first")
+    press("51")
+    press("51")
+    if text("forth") != screen:
+        raise RuntimeError("Shift and Page Down did not return to the screen")
+    # Whoever types sees the prompt again. Backspace takes the letter back.
+    press("49")
+    vbox("controlvm", shell.vm, "keyboardputscancode", "26", "a6")
+    typed = text("typed")
+    if typed[:-1] != screen[:-1] or typed[-1] == screen[-1]:
+        raise RuntimeError("typing did not return to the screen")
+    vbox("controlvm", shell.vm, "keyboardputscancode", "0e", "8e")
+    if text("rubbed") != screen:
+        raise RuntimeError("the display differs after typing and taking it back")
+    # A cleared console has no older rows. The serial line still holds the
+    # letter that was typed and taken back, in front of the command.
+    shell.ask("clear", typed="clear")
+    empty = text("cleared")
+    press("49")
+    if text("nothing") != empty:
+        raise RuntimeError("clear kept rows that scrolled away")
+
+
 def calls(shell, _):
     samples(shell, _)
     shell.expect("Programs/check one two", re.compile(r"(?s).*writev works\r\n(\d+) checks passed, 0000 failed"))
     for name in ("hello-linux", "hello-macos", "hello-windows.exe"):
         card(shell, name)
+    older(shell)
     # A script names its interpreter, and a link names its target.
     shell.expect("write Programs/again #!/home/Programs/hello-linux script", shell.saved)
     shell.expect("again more", "Arguments: [script] [/home/Programs/again] [more]")

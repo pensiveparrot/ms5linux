@@ -204,6 +204,11 @@ pub fn poll() -> Option<(u8, bool)> {
     None
 }
 
+/// A Shift key is held down.
+pub fn shifted() -> bool {
+    unsafe { SHIFT != 0 }
+}
+
 /// True after an extended prefix, until the next scan code arrives.
 pub fn extended() -> bool {
     unsafe { EXT }
