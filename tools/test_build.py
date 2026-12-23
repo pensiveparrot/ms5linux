@@ -342,8 +342,9 @@ class Installer(unittest.TestCase):
                             OUT.parent/"boot/main.rs", "-o", obj], check=True)
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
-            # Every write and flush fails in six ways. Allow for a busy host.
-            subprocess.run([exe], check=True, timeout=180)
+            # Every write and flush fails in six ways. That took 200 s on a busy
+            # host, since the installation holds the pictures and the samples.
+            subprocess.run([exe], check=True, timeout=600)
 
     def test_target_creation_is_exclusive(self):
         from prepare_target import prepare
@@ -501,8 +502,11 @@ class LiveOptical(unittest.TestCase):
         self.assertEqual(table, volume[13*512:25*512])
         self.assertEqual(volume[25*512:25*512+11], b"EFI        ")
         base = 57*512
+        # Four sectors to a cluster, so that 8 MiB fit under the limit of FAT12.
+        size_of_cluster = volume[13]*512
+        self.assertEqual(size_of_cluster, 2048)
         self.assertEqual(volume[base+64:base+75], b"BOOT       ")
-        entry = base+1024+64
+        entry = base+size_of_cluster+64
         self.assertEqual(volume[entry:entry+11], b"BOOTX64 EFI")
         cluster, size = unpack_from("<HI", volume, entry+26)
         firmware = bytearray()
@@ -510,9 +514,9 @@ class LiveOptical(unittest.TestCase):
         while cluster != 0xfff:
             self.assertNotIn(cluster, visited)
             visited.add(cluster)
-            offset = base+(cluster-2)*1024
-            self.assertTrue(base <= offset <= len(volume)-1024)
-            firmware.extend(volume[offset:offset+1024])
+            offset = base+(cluster-2)*size_of_cluster
+            self.assertTrue(base <= offset <= len(volume)-size_of_cluster)
+            firmware.extend(volume[offset:offset+size_of_cluster])
             pair = unpack_from("<H", table, cluster*3//2)[0]
             cluster = (pair >> (4 if cluster % 2 else 0)) & 0xfff
         self.assertEqual(firmware[:size], (OUT/"live/boot.efi").read_bytes())
@@ -522,9 +526,11 @@ class LiveOptical(unittest.TestCase):
 
     def test_payload_limits_and_repeatability(self):
         from live_iso import iso
-        for payload in (b"", bytes(4*1024*1024)):
+        for payload in (b"", bytes(8*1024*1024)):
             with self.assertRaises(ValueError):
                 iso(payload)
+        # The installer with everything it installs has outgrown 4 MiB.
+        self.assertEqual(len(iso(bytes(6*1024*1024))), 24*2048 + 8*1024*1024)
         self.assertEqual(iso((OUT/"live/boot.efi").read_bytes()),
                          (OUT/"ms5linux-x86_64.iso").read_bytes())
 
@@ -656,7 +662,7 @@ class ShellAudit(unittest.TestCase):
 
     def test_shell_page_limits_and_entry(self):
         text = self.pe + 264
-        for pages in range(1, 6):
+        for pages in range(1, 7):
             with self.subTest(pages=pages):
                 payload = self.payload.copy()
                 size = pages * 4096
@@ -664,7 +670,7 @@ class ShellAudit(unittest.TestCase):
                 pack_into("<IIII", payload, text+8, size, 4096, size, len(payload))
                 pack_into("<I", payload, text+40+12, 4096+size)
                 payload.extend(b"x"*size)
-                if pages > 4:
+                if pages > 5:
                     with self.assertRaisesRegex(ValueError, "extent"):
                         user_image(payload, shell=True)
                     continue
@@ -676,7 +682,7 @@ class ShellAudit(unittest.TestCase):
                     user_image(payload, shell=True)
 
     def test_reject_bad_user_image(self):
-        for offset, value in [(40, 4095), (48, 1), (144, 1), (264+8, 16385),
+        for offset, value in [(40, 4095), (48, 1), (144, 1), (264+8, 5*4096+1),
                               (304+12, 4096), (304+8, 4097),
                               (264+36, 0xe0000020), (304+36, 0x60000040)]:
             with self.subTest(offset=offset):
@@ -1091,7 +1097,8 @@ class Rescue(unittest.TestCase):
                 self.assertEqual(before, self.source.read_bytes())
                 upgraded = rescue(target)
                 self.assertNotIn("previous_layout", upgraded)
-                self.assertEqual((upgraded["home"]["generation"], upgraded["home"]["items"]), (2, 6))
+                # Four folders, the trash, two documents and three sample programs.
+                self.assertEqual((upgraded["home"]["generation"], upgraded["home"]["items"]), (2, 10))
                 self.assertEqual(read_sector(target, ESP+LENGTH+1), saved[512:1024])
                 self.assertEqual(read_sector(target, ESP+LENGTH+34+4*17)[12:16], b"ms5p")
 
