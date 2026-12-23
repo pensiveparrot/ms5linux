@@ -1,9 +1,11 @@
 """Run every VirtualBox suite in stages that fit a computer with 16 GB of memory.
 
-Suites of one stage run side by side. One that already passed on the current
-build is skipped, so an interrupted run can simply be started again."""
+Suites of one stage run side by side, or one after another while other programs
+need the memory. One that already passed on the current build is skipped, so an
+interrupted run can simply be started again."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from pathlib import Path
 import subprocess
 import sys
@@ -11,25 +13,44 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT/"build/suites"
+RESERVE = 4096
+# The numbers are what the machines of a suite reserve at one time, in MiB.
 STAGES = (
-    (("folder_smoke",), ("desktop_smoke",)),
-    (("smoke", "console"), ("smoke", "files"), ("live_smoke",)),
-    (("smoke", "history"), ("smoke", "transfer"), ("smoke", "modes")),
-    (("smoke", "upgrade"), ("rescue_smoke", "--ram-mib", "1024")),
-    (("install_smoke",),),
-    (("machine_smoke",),),  # its manager wants 5 GB of free memory
-    (("power_test",),),  # rebuilds shared programs, so nothing may run beside it
+    ((2048, "folder_smoke"), (2048, "desktop_smoke")),
+    ((2048, "smoke", "console"), (2048, "smoke", "files"), (2048, "live_smoke")),
+    ((2048, "smoke", "history"), (2048, "smoke", "transfer"), (2048, "smoke", "upgrade")),
+    ((4096, "smoke", "modes"), (1024, "rescue_smoke", "--ram-mib", "1024")),
+    ((3072, "install_smoke"),),
+    ((1024, "machine_smoke"),),
+    ((3072, "power_test"),),  # rebuilds shared programs, so nothing may run beside it
 )
 
 
-def run(suite):
+def spare():
+    """MiB that Windows can hand out before its page file has to grow, which
+    could fill the system drive."""
+    status = (ctypes.c_uint64 * 8)()  # MEMORYSTATUSEX
+    status[0] = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError()
+    return status[4] >> 20
+
+
+def run(entry):
     """Returns True if the suite passed. Its output goes to build/suites."""
+    need, *suite = entry
     name = "-".join(suite[:2] if suite[0] == "smoke" else suite[:1])
     log, passed = LOGS/f"{name}.txt", LOGS/f"{name}.ok"
     if passed.exists() and passed.stat().st_mtime > (ROOT/"build/manifest.json").stat().st_mtime:
         print(f"{name}: passed before", flush=True)
         return True
     passed.unlink(missing_ok=True)
+    start = time.monotonic()
+    while spare() < need + RESERVE:
+        if time.monotonic() - start > 900:
+            print(f"{name}: FAILED, other programs left only {spare()} MiB of memory", flush=True)
+            return False
+        time.sleep(5)
     start = time.monotonic()
     with log.open("w", encoding="utf-8") as output:
         code = subprocess.run([sys.executable, ROOT/f"tools/{suite[0]}.py", *suite[1:]],
@@ -47,6 +68,7 @@ if __name__ == "__main__":
     LOGS.mkdir(parents=True, exist_ok=True)
     results = []
     for stage in STAGES:
-        with ThreadPoolExecutor(len(stage)) as pool:
+        together = spare() >= RESERVE + sum(entry[0] for entry in stage)
+        with ThreadPoolExecutor(len(stage) if together else 1) as pool:
             results += pool.map(run, stage)
     sys.exit(0 if all(results) else 1)

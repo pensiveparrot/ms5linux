@@ -290,6 +290,7 @@ def organize(b):
     b.type("TEA")
     b.forget_toast()
     b.frame("search")
+    b.key("esc", "ctrl+f")
     b.click("Trash")
     b.item("essentials 2.txt")
     b.frame("trash")
@@ -300,6 +301,7 @@ def organize(b):
     b.twin.ask("open /home/Documents/Getting started.txt")
     b.key("ctrl+f")
     b.type("trash")
+    b.key("ctrl+h")  # the second row must not cover the match
     b.forget_toast()
     b.frame("find")
     b.key("esc", "alt+f4")

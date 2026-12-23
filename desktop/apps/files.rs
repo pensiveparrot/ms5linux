@@ -918,28 +918,47 @@ impl Files {
         } else {
             self.crumbs(ui, line);
         }
+        // The button that clears the text lies on the field. A click goes to
+        // the first control under the pointer, so the button comes first.
+        let before = self.query.text;
+        let close = rect(search.right() - look.u(28), search.y + 1, look.u(28) - 1, search.h - 2);
+        if before.is_empty() {
+            ui.skip(1);
+        } else if ui.touchable(close, false).clicked {
+            self.query.set("");
+        }
         if self.wanted == Some(true) {
             ui.focus_next();
             self.wanted = None;
         }
-        let before = self.query.text;
-        ui.field(search, &mut self.query, "Search names and text");
+        let mut leave = ui.field(search, &mut self.query, "Search names and text");
+        if let (true, Some(press)) = (ui.focused(), ui.key()) {
+            // Esc clears the text first and then returns to the list.
+            if press.key == Key::Escape && !self.query.text.is_empty() {
+                self.query.set("");
+                ui.handled = true;
+            } else if matches!(press.key, Key::Down | Key::Escape) {
+                leave = true;
+                ui.handled = true;
+                ui.touch();
+            }
+        }
         if before.as_bytes() != self.query.text.as_bytes() {
             (self.stale, self.offset, self.cursor) = (true, 0, 0);
             self.pick.clear();
             self.sync(shared);
             ui.touch();
         }
+        if leave {
+            self.arrived = true;
+            if self.total() == 0 {
+                self.select(0, false, false);
+            }
+        }
         if !self.query.text.is_empty() {
             let size = look.u(12);
-            let close = rect(search.right() - look.u(28), search.y, look.u(28), search.h);
-            if ui.touchable(close, false).clicked {
-                self.query.set("");
-                self.stale = true;
-            }
+            ui.box_fill(close.shrink(look.u(4)), c.field); // over long text
             ui.icon(Icon::Close, close.middle(size, size), c.muted);
-        } else {
-            ui.skip(1);
         }
     }
 

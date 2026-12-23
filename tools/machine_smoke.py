@@ -144,10 +144,10 @@ def exercise(conn, log, phase, token, vm):
 
 def run_manager(root, *args):
     command = [sys.executable, machine.__file__, "--root", root, *args]
-    for _ in range(24):
+    for _ in range(120):
         result = subprocess.run(command, capture_output=True, timeout=30)
         # The manager refuses while other programs hold the memory. Wait for them.
-        if b"insufficient host memory" not in result.stderr:
+        if b"insufficient host memory" not in result.stderr and b"MiB of guest RAM" not in result.stderr:
             break
         time.sleep(5)
     sys.stderr.write(result.stderr.decode(errors="replace"))

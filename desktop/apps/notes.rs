@@ -72,6 +72,8 @@ pub struct Notes {
     /// Escape lets the next Tab leave the text instead of indenting.
     leaving: bool,
     offset: i32,
+    /// Height of the page in the last pass.
+    height: i32,
     goal: Option<i32>,
     /// Revision in the draft, zero without one, and when to write the next.
     drafted: u64,
@@ -117,6 +119,7 @@ impl Notes {
             flowing: false,
             leaving: false,
             offset: 0,
+            height: 0,
             goal: None,
             drafted: 0,
             due: 0,
@@ -799,9 +802,11 @@ impl Notes {
         }
         let lines = self.doc.wrap(face, page.w);
         let row = self.doc.row_of(self.doc.caret);
-        if place != (self.doc.caret, self.doc.anchor) || revision != self.doc.revision {
+        let y = row as i32 * line_h;
+        let before = core::mem::replace(&mut self.height, page.h);
+        let covered = page.h < before && y >= self.offset && y + line_h <= self.offset + before;
+        if place != (self.doc.caret, self.doc.anchor) || revision != self.doc.revision || covered {
             // Scroll just enough to keep the caret in view.
-            let y = row as i32 * line_h;
             self.offset = self.offset.min(y).max(y + line_h - page.h);
         }
         self.offset = ui.scroll(sheet, lines as i32 * line_h + look.u(16), self.offset, line_h);

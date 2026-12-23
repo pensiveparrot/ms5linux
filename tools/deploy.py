@@ -148,7 +148,7 @@ Ten-minute tour
  3. Right-click hello.txt and choose Duplicate. Select the copy, press
     Delete, open Trash on the left, select the copy and click Restore.
  4. Press Ctrl+F in Files and type a word from your note. The search also
-    looks inside text files.
+    looks inside text files. Esc clears it.
  5. Open Getting started.txt. Press Ctrl+F and type trash. Try Ctrl+H to
     replace text and Ctrl+Z to undo it.
  6. Open Terminal and run these lines. Tab completes names.

@@ -287,6 +287,11 @@ impl<'a, 'b> Ui<'a, 'b> {
         self.mem.focus = self.next + 1;
     }
 
+    /// Whether the control laid out last receives the keys.
+    pub fn focused(&self) -> bool {
+        self.front && self.mem.focus == self.next
+    }
+
     /// Leave numbers unused where controls are absent or disabled. The focus
     /// then stays on the same control when they come back.
     pub fn skip(&mut self, count: u16) {

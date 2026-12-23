@@ -2,6 +2,7 @@
 from pathlib import Path
 from build import HOME, ROOT_SECTORS, SNAPSHOT
 import re
+from shutil import rmtree
 import socket
 from vdi import clone, compare, inspect_disk, read_sector, write_sector
 from struct import unpack
@@ -1208,7 +1209,7 @@ def exercise(conn, log, phase, token, vm):
     receive(b"MS5 halted\r\n", b"MS5 halted")
 
 
-def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=None, control=None, display=None):
+def boot(disk, phase, token, runner=exercise, *, ram_mib=2048, cpus=2, optical=None, control=None, display=None):
     vm = "ms5-test-" + uuid.uuid4().hex
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -1253,7 +1254,16 @@ def boot(disk, phase, token, runner=exercise, *, ram_mib=4096, cpus=2, optical=N
                 if medium is not None:
                     vbox("storageattach", vm, "--storagectl", "SATA", "--port", port,
                          "--device", "0", "--medium", "none", check=False)
-            vbox("unregistervm", vm, "--delete")
+            forget(vm)
+
+
+def forget(vm):
+    """Delete a test machine. VirtualBox holds it for a moment after it stops."""
+    for attempt in range(20):
+        if vbox("unregistervm", vm, "--delete", check=attempt == 19).returncode == 0:
+            break
+        time.sleep(.5)
+    rmtree(OUT/vm, ignore_errors=True)  # one log can stay behind
 
 
 def damage(path, phase, survivor=None):
@@ -1323,7 +1333,7 @@ def migrated_boot():
             vbox("closemedium", "disk", target, check=False)
 
 
-def run_copy(image, phases, token, runner=exercise, ram_mib=4096):
+def run_copy(image, phases, token, runner=exercise, ram_mib=2048):
     disk = OUT/(uuid.uuid4().hex + ".vdi")
     # Boot fixed clones for the control pair and dynamic clones for persistence.
     shared(clone, image, disk, fixed=phases[0] == "control")
@@ -1444,8 +1454,8 @@ def extended_boot(token):
             run_copy(extended, (phase,), token)
 
 
-def copies(*sequences):
-    return lambda token: [run_copy(OUT/"ms5linux-x86_64.vdi", phases, token) for phases in sequences]
+def copies(*sequences, ram_mib=2048):
+    return lambda token: [run_copy(OUT/"ms5linux-x86_64.vdi", phases, token, ram_mib=ram_mib) for phases in sequences]
 
 
 # No group depends on another, so several can run at the same time.
@@ -1454,7 +1464,8 @@ GROUPS = {
     "files": copies(("write", "restart", "recover", "repaired", "shutdown", "reboot")),
     "transfer": lambda token: compact_boot(OUT/"ms5linux-x86_64.vdi", token),
     "history": copies(ROLLBACK_PHASES, DISPLAY_PHASES),
-    "modes": copies(*((phase,) for phase in MODES)),
+    # Part of this memory lies above the 4 GiB border, where the kernel stops.
+    "modes": copies(*((phase,) for phase in MODES), ram_mib=4096),
     "upgrade": lambda token: (migrated_boot(), extended_boot(token)),
 }
 

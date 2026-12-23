@@ -28,8 +28,13 @@ struct Window {
     open: bool,
     hidden: bool,
     area: Rect,
+    /// Place of the window while it is neither maximized nor snapped.
     saved: Rect,
     fit: Fit,
+    /// Place chosen by the user with the interface size at that time, and
+    /// what the present size made of it.
+    chosen: (Rect, i32),
+    styled: Rect,
     mem: Memory,
 }
 
@@ -175,7 +180,7 @@ pub struct Desk {
 }
 
 const CLOSED: Window = Window {
-    open: false, hidden: false, area: Rect::EMPTY, saved: Rect::EMPTY, fit: Fit::Free,
+    open: false, hidden: false, area: Rect::EMPTY, saved: Rect::EMPTY, fit: Fit::Free, chosen: (Rect::EMPTY, 100), styled: Rect::EMPTY,
     mem: Memory { focus: 0, hot: 0, held: 0, keys: false, changed: false, back: None, reveal: Rect::EMPTY },
 };
 
@@ -268,16 +273,27 @@ impl Desk {
             wallpaper::paint(&mut Canvas::new(layers.wallpaper, w, h), settings.wallpaper);
             wallpaper::frost(layers.frosted, layers.wallpaper, layers.work, w, h);
         }
-        // Windows grow and shrink with their contents and stay on the screen.
+        // Windows grow and shrink around their middle and stay on the screen.
+        // A window that was not moved since returns to its old place later.
         let work = self.work_area();
         for i in 0..self.count {
             let Some(&app) = self.order.get(i) else { break };
             let window = self.slot(app);
-            for area in [&mut window.area, &mut window.saved] {
-                let (w, h) = ((area.w * percent / before).min(work.w), (area.h * percent / before).min(work.h));
-                *area = rect(limit(area.x, 0, work.right() - w), limit(area.y, 0, work.bottom() - h), w, h);
+            let now = if window.fit == Fit::Free { window.area } else { window.saved };
+            if now != window.styled {
+                window.chosen = (now, before);
             }
+            let (from, size) = (window.chosen.0, window.chosen.1.max(1));
+            let (w, h) = ((from.w * percent / size).min(work.w), (from.h * percent / size).min(work.h));
+            let (x, y) = (from.x + (from.w - w) / 2, from.y + (from.h - h) / 2);
+            let next = rect(limit(x, 0, work.right() - w), limit(y, 0, work.bottom() - h), w, h);
+            (window.area, window.saved) = (next, next);
             self.refit(app);
+            let window = self.slot(app);
+            if window.fit == Fit::Free {
+                window.saved = window.area;
+            }
+            window.styled = window.saved;
         }
         self.damage_all();
     }

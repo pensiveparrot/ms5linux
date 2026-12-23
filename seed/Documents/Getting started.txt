@@ -17,7 +17,8 @@ Files
   Select several      Hold Ctrl or Shift while you click, or Ctrl+A
   Delete              Delete moves items to the trash
   Undo                Ctrl+Z reverts the last move, rename or delete
-  Search              Ctrl+F looks at names and inside text files
+  Search              Ctrl+F looks at names and inside text files,
+                      Esc clears it
   Go to a path        Ctrl+L
 
 Settings and virtual machine plans are separate small files. You

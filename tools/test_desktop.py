@@ -4,8 +4,10 @@ Every `labels` call also compares the display with a full repaint, so a missed
 repaint fails whichever test touches it."""
 from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_HALF_EVEN, Context, Decimal
+from pathlib import Path
 import random
 import re
+from tempfile import TemporaryDirectory
 import unittest
 
 from build import ROOT
@@ -202,6 +204,25 @@ class Notes(unittest.TestCase):
             d.type("nothing")
             self.assertIn("No match", d.texts())
 
+    def test_replace_row_leaves_the_match_visible(self):
+        with TemporaryDirectory() as folder, Desk() as d:
+            image = Path(folder)/"screen.ppm"
+
+            def marked(top):
+                """Pixels in the color of a selection, below a line of the display."""
+                d.shot(image)
+                rows = image.read_bytes().split(b"255\n", 1)[1][top*d.size[0]*3:]
+                return sum(rows[at:at+3] == b"\x70\x15\x26" for at in range(0, len(rows), 3))
+            for line in range(10, 22):
+                d.tree("write", f"/home/{line}.txt", "\n".join(["-"]*line + ["needle"] + ["-"]*40))
+                d.ask(f"open /home/{line}.txt")
+                d.key("ctrl+f")
+                d.type("needle")
+                d.key("ctrl+h")
+                row = d.find("Replace with")
+                self.assertGreater(marked(row.y + row.h), 300, f"line {line} is hidden")
+                d.key("esc")
+
     def test_untouched_bytes_survive(self):
         with Desk() as d:
             crlf, mark = "one\r\ntwo\r\n", "\ufeffmarked\n"
@@ -277,6 +298,38 @@ class Notes(unittest.TestCase):
             d.ask("tree fill\t/home/huge.txt\t5000000")
             d.ask("open /home/huge.txt")
             self.assertIn("Notepad opens files of up to 4 MB.", " ".join(d.texts()))
+
+    def test_pointer_only(self):
+        with Desk() as d:
+            d.key("super+n")
+            d.type("one two")
+            page = d.find("one two")
+            text = (page.x - page.w//2 + 20, page.y - page.h//2 + 8)
+
+            def menu(action):
+                d.click(text, buttons=2)
+                d.click(action)
+            menu("Select all")
+            menu("Copy")
+            menu("Cut")
+            menu("Paste")
+            menu("Paste")
+            self.assertIn("one twoone two", d.texts())
+            menu("Undo")
+            menu("Undo")
+            self.assertIn("0 bytes", " ".join(d.texts()))
+            menu("Redo")
+            self.assertIn("one two", d.texts())
+            d.click("Save as")
+            d.type("pointer")
+            d.click("Save")
+            self.assertEqual(d.home()["Documents/pointer.txt"], "one two")
+            d.click("New")
+            self.assertIn("Notepad  -  untitled", d.texts())
+            d.click("Open")
+            d.row("pointer.txt")
+            d.click("Open")
+            self.assertIn("Notepad  -  pointer.txt", d.texts())
 
     def test_word_selection_and_drag(self):
         with Desk() as d:
@@ -506,6 +559,97 @@ class Files(unittest.TestCase):
             d.key("ctrl+f", "ctrl+a")
             d.type("zzz")
             self.assertIn("Nothing matches your search", d.texts())
+
+    def test_pointer_only(self):
+        """Every entry of both context menus and the toolbar, without shortcuts."""
+        with Desk() as d:
+            self.folders(d)
+            row = d.place("loose.txt")
+            empty = (row.x, row.y + 120)
+
+            def menu(target, action):
+                d.click(target, buttons=2)
+                d.click(action)
+            menu(d.place("loose.txt"), "Duplicate")
+            self.assertEqual(d.home()["loose 2.txt"], "alone")
+            menu(d.place("loose 2.txt"), "Move to trash")
+            self.assertNotIn("loose 2.txt", d.home())
+            menu(empty, "Undo")
+            self.assertIn("loose 2.txt", d.home())
+            menu(d.place("loose 2.txt"), "Delete forever")
+            d.click("Delete")
+            self.assertNotIn("loose 2.txt", d.home())
+            menu(d.place("loose.txt"), "Copy")
+            menu(d.place("Work"), "Open")
+            menu(empty, "Paste")
+            self.assertEqual(d.home()["Work/loose.txt"], "alone")
+            menu(d.place("loose.txt"), "Rename")
+            d.type("moved")
+            d.click("Rename")
+            self.assertIn("Work/moved.txt", d.home())
+            menu(d.place("moved.txt"), "Cut")
+            menu(empty, "Go up")
+            menu(empty, "Paste")
+            self.assertEqual(d.home()["moved.txt"], "alone")
+            menu(empty, "Go back")
+            self.assertEqual(d.items(), ["file 10.txt", "plan.txt"])
+            menu(empty, "Select all")
+            self.assertIn("2 of 2 items selected", " ".join(d.texts()))
+            menu(empty, "Details")
+            self.assertNotIn("Select an item to see it here", d.texts())
+            menu(empty, "Details")
+            menu(empty, "New folder")
+            d.type("Inner")
+            d.click("Create")
+            self.assertIn("Work/Inner", d.home())
+            menu(empty, "New note")
+            d.type("fresh")
+            d.click("Create")
+            self.assertEqual(d.home()["Work/fresh.txt"], "")
+            self.assertIn("Notepad  -  fresh.txt", d.texts())
+            d.key("alt+f4")
+            menu(empty, "Refresh")
+            # The toolbar.
+            d.item("plan.txt")
+            d.click("Copy")
+            d.click("Home")
+            d.click("Paste")
+            self.assertEqual(d.home()["plan.txt"], "Ship it")
+            d.click("Cut")
+            d.item("Work", 2)
+            d.item("Inner", 2)
+            d.click("Paste")
+            self.assertEqual(d.home()["Work/Inner/plan.txt"], "Ship it")
+            d.click("Rename")
+            d.type("done")
+            d.click("Rename")
+            self.assertIn("Work/Inner/done.txt", d.home())
+            d.click("System")
+            self.assertIn("settings files", " ".join(d.texts()))
+
+    def test_leaving_the_search(self):
+        with Desk() as d:
+            self.folders(d)
+            everything = d.items()
+            d.key("ctrl+f")
+            d.type("file 1")
+            self.assertEqual(d.items(), ["Work/file 10.txt"])
+            field = d.find("file 1", 0)
+            d.click((field.x + field.w//2 - 14, field.y))  # the button inside the field
+            self.assertEqual(d.items(), everything)
+            d.type("loose")
+            self.assertEqual(d.items(), ["loose.txt"])
+            d.key("esc")
+            self.assertEqual(d.items(), everything)
+            for leave in ("down", "enter"):
+                d.key("ctrl+f")
+                d.type("ship")
+                d.key(leave, "enter")
+                self.assertIn("Notepad  -  plan.txt", d.texts())
+                d.key("alt+f4", "ctrl+f", "esc")
+                self.assertEqual(d.items(), everything)
+            d.key("esc", "w", "enter")  # the second Esc went to the list
+            self.assertEqual(d.items(), ["file 10.txt", "plan.txt"])
 
     def test_settings_and_earlier_versions(self):
         with Desk(files=[NOTE, PLAN]) as d:
@@ -783,6 +927,24 @@ class Settings(unittest.TestCase):
             after = d.find("Save settings")
             self.assertLessEqual(max(abs(before.w-after.w), abs(before.h-after.h)), 1)
 
+    def test_windows_return_to_their_place(self):
+        with Desk() as d:
+            d.key("super+e", "super+n", "super+up", "super+i")
+            before = d.labels()
+            for size in ("150%", "200%", "125%", "100%"):
+                d.click(size)
+            self.assertEqual(d.labels(), before)
+            # A window that moved in between keeps its new place instead.
+            d.click("125%")
+            d.drag("Settings", (420, 60))
+            place = d.find("Interface size")
+            d.click("Cloud sea")
+            self.assertEqual(d.find("Interface size"), place)
+            d.click("100%")
+            self.assertNotIn(d.find("Interface size"), before)
+            d.click("125%")
+            self.assertEqual(d.find("Interface size"), place)
+
     def test_damaged_settings_are_ignored(self):
         for text in ("MS5DESKTOP1 scale=99", "MS5DESKTOP1 wallpaper=9", "MS5DESKTOP1 speed=0",
                      "MS5DESKTOP1 contrast=2", "MS5DESKTOP1 other=1", "MS5DESKTOP1 seconds",
@@ -905,6 +1067,25 @@ class Windows(unittest.TestCase):
 
     def test_context_menu_and_console(self):
         with Desk() as d:
+            for entry, log in (("New note", "Notepad"), ("Browse files", "Files"), ("Open terminal", "Terminal"),
+                               ("Desktop settings", "Settings"), ("System monitor", "System Monitor")):
+                d.click((1200, 720), buttons=2)
+                d.click(entry)
+                self.assertEqual(d.log[-1], "log open " + log)
+                d.key("alt+f4")
+            for entry, title in (("Read the guide", "Notepad  -  Getting started.txt"), ("Terminal", "Terminal")):
+                d.click(entry)
+                self.assertIn(title, d.texts())
+                d.key("alt+f4")
+            for section in ("About", "Appearance", "Storage"):
+                d.key("super+i")
+                d.click(section)
+            d.click("Open trash")
+            self.assertIn("The trash is empty", d.texts())
+            d.key("super+i")
+            d.click("Open Files")
+            self.assertIn("Documents", d.items())
+            d.key("super+d")
             d.click((1000, 700), buttons=2)
             d.click("Full-screen console")
             self.assertEqual(d.log[-1], "exit 1")

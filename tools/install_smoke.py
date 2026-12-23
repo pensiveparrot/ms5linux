@@ -137,11 +137,11 @@ class Lab:
         medium.write_bytes(iso(payload, installer=True))
         return medium
 
-    def setup(self, phase, target, label, *, other=None, medium=None, ram_mib=1024):
+    def setup(self, phase, target, label, *, other=None, medium=None):
         other, medium = other or self.control, medium or self.optical
         try:
             boot(target, phase, label, partial(exercise, review=inspect_target(target)),
-                 optical=medium, control=other, ram_mib=ram_mib)
+                 optical=medium, control=other, ram_mib=1024)
         finally:
             vbox("closemedium", "dvd", medium, check=False)
             for path in (target, other):
@@ -200,7 +200,7 @@ def refusals(lab, export=None):
     if digest(second) != occupied:
         raise RuntimeError("occupied disk changed")
     clean, label = lab.target("clean")
-    lab.setup("install-clean", clean, label, ram_mib=4096)
+    lab.setup("install-clean", clean, label)
     verify_disk(clean)
     if export is not None:
         vdi.clone(clean, export)
