@@ -1,5 +1,6 @@
 //! Filters over rows of text. Settings files hold one row each. Files under
 //! /home bring their own memory and any number of rows.
+use crate::search::Search;
 use super::{number, print, unpack, valid_name, Cut, Root, Snapshot, Substitution, TEXT_BYTES};
 
 #[path = "awk.rs"]
@@ -19,14 +20,11 @@ fn grep(rows: &mut [&[u8]], args: &[u8]) -> Option<usize> {
     if pattern.is_empty() {
         return None;
     }
+    let mut search = Search::new(pattern, true)?;
     let mut kept = 0usize;
     for i in 0..rows.len() {
         let row = *rows.get(i)?;
-        let matches = if exact {
-            row == pattern
-        } else {
-            row.windows(pattern.len()).any(|w| w == pattern)
-        };
+        let matches = if exact { row == pattern } else { search.within(row) };
         if matches != invert {
             *rows.get_mut(kept)? = row;
             kept = kept.checked_add(1)?;

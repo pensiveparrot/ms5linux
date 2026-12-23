@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -104,6 +105,14 @@ class Format(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.image = self.folder/"volume.bin"
+
+    def test_large_folders_cost_no_more_than_small_ones(self):
+        lines = check("growth", 16_000).stdout.splitlines()
+        self.assertEqual([line.split()[0] for line in lines], ["1000", "4000", "16000"])
+        for line in lines:
+            reads = [float(n) for n in re.findall(r"([\d.]+) reads", line)]
+            self.assertEqual(len(reads), 6)
+            self.assertLessEqual(max(reads), 2.5, line)  # the scan before needed 1,000
 
     def test_python_reads_what_the_kernel_code_wrote(self):
         for seed in range(6):

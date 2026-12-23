@@ -1,10 +1,10 @@
 # ms5linux
 
-![The ms5linux desktop with its welcome window](docs/images/desktop.png)
+![The ms5linux desktop with Tsukiyo and the red moon](docs/images/tsukiyo.png)
 
 ms5linux is an operating system written from scratch. The boot loader, kernel, drivers, filesystem, shell, desktop, fonts, icons and the characters on the desktop all come from this repository. The running system contains no external library.
 
-The goal is a daily driver with a black and red desktop, its own productivity tools, support for Linux, Windows and macOS programs, and messages between nearby computers when the Internet is down. Today it is an experimental system for virtual machines. This page is the manual for what works now. [The specification](SPEC.md) describes where it is going.
+The goal is a daily driver with a quiet black and red desktop, its own productivity tools, Linux, Windows and macOS programs, and messages between nearby computers when the Internet is down. Today it is an experimental system for virtual machines. This page is the manual for what works now. [The specification](SPEC.md) describes where it is going.
 
 **Use it only in a disposable virtual machine.** The images are unsigned and have been tested on one computer with VirtualBox 7.2.24.
 
@@ -12,13 +12,12 @@ The goal is a daily driver with a black and red desktop, its own productivity to
 
 - [What works today](#what-works-today)
 - [Start in five minutes](#start-in-five-minutes)
-- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [backgrounds](#backgrounds), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
+- [Desktop manual](#desktop-manual): [windows](#windows-taskbar-and-launch-menu), [backgrounds](#backgrounds), [Files](#files), [Notepad](#notepad), [Terminal](#terminal), [programs](#linux-windows-and-macos-programs), [Virtual Machines](#virtual-machines), [Calculator](#calculator), [Settings](#settings-and-accessibility), [System Monitor](#system-monitor), [crashes](#when-something-crashes)
 - [Shell manual](#shell-manual): [first steps](#first-steps), [folders](#folders-and-files), [text](#text-and-pipelines), [trash and checks](#trash-find-and-checks), [programs](#programs), [settings files](#settings-files), [text console](#text-console)
 - [Keyboard reference](#keyboard-reference)
 - [Disks, backups and recovery](#disks-backups-and-recovery)
 - [How the system works](#how-the-system-works)
 - [Speed](#speed)
-- [Linux, Windows and macOS programs](#linux-windows-and-macos-programs)
 - [Build and test](#build-and-test)
 - [Map of the repository](#map-of-the-repository)
 - [Troubleshooting](#troubleshooting)
@@ -32,9 +31,10 @@ The goal is a daily driver with a black and red desktop, its own productivity to
 - **A shell** with pipelines, wildcards, name completion and more than 50 commands.
 - **Three ways to run it**: a live ISO that keeps everything in memory, a ready disk that keeps your files, and an installer for an empty virtual disk.
 - **Recovery** with a rescue ISO and with tools on the host that read, check and repair a stopped disk.
+- **Programs made for other systems.** Complete command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. The unchanged BusyBox for Linux works.
 - **Virtual machine plans** that you create and review in the guest and turn into stopped machines on the host.
 
-Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and programs made for other systems. [Limits](#limits) has the full list.
+Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and foreign programs with windows, threads or shared libraries. [Limits](#limits) has the full list.
 
 ## Start in five minutes
 
@@ -50,7 +50,7 @@ You need a 64-bit PC with VirtualBox 7.2 and 2 GB of free memory.
 2. Open `deploy/ms5linux-live-HASH/ms5linux-live-HASH.vbox` in VirtualBox and click **Start**. The desktop appears after a few seconds. Your mouse moves in and out of the window freely.
 3. Follow `PLAYTEST.txt` in the same folder. The tour takes about ten minutes.
 
-The folder holds two machines with the same system:
+Prefer your own machine? Attach `deploy/ms5linux-playtest-HASH.vdi` to SATA port 0 of a machine with EFI, I/O APIC and at least 1 GB of memory. The folder holds two machines with the same system:
 
 | Machine | Behavior |
 | --- | --- |
@@ -70,6 +70,19 @@ Keep the folder together. Windows may keep the Windows key and Alt+Tab for itsel
 - **Snap** by dragging a title to the left, right or top edge, or with Super and an arrow key.
 - **Switch** with Alt+Tab or the taskbar. Hover over a taskbar icon to see a live preview.
 - **Super+D** or the right corner of the taskbar shows the desktop. Right-click the desktop for shortcuts.
+- The small moon beside the clock shows the phase of **tonight's moon**.
+
+The first start opens **Welcome**, with the shortcuts and three things to try:
+
+![The desktop with its welcome window](docs/images/desktop.png)
+
+Type in the launch menu to search:
+
+![Searching in the launch menu](docs/images/menu-search.png)
+
+**Shut down** asks first and writes everything to the disk:
+
+![The question before shutting down](docs/images/power.png)
 
 ![Two windows side by side](docs/images/snapped.png)
 
@@ -77,21 +90,24 @@ Keep the folder together. Windows may keep the Windows key and Alt+Tab for itsel
 
 ### Backgrounds
 
-Three characters live on the desktop. **Hotaru** is the dragon's friend and greets you at the first start.
+Three characters watch over the desktop, each under another moon. **Tsukiyo**, the moonlit night, greets you at the first start. **Akane** has the pale moon behind her.
 
-![Hotaru and the dragon](docs/images/hotaru.png)
+![Akane under a pale moon](docs/images/akane.png)
 
-**Akari** waits by the shrine gate under the lanterns.
+**Mikazuki**, the crescent, wears a hat and stands before an eclipse.
 
-![Akari with lanterns and a shrine gate](docs/images/akari.png)
+![Mikazuki before an eclipse](docs/images/mikazuki.png)
 
-**Tsubaki** stands in the bamboo with a red umbrella.
+Without a character: **Dragon**, **Circle**, **Phases** and **Plain black**.
 
-![Tsubaki with a red umbrella](docs/images/tsubaki.png)
+![The dragon](docs/images/dragon.png)
+
+![A moon in a circle of phases](docs/images/circle.png)
+
+![The month in one line](docs/images/phases.png)
 
 - Right-click the empty desktop and choose **Next background** to try them one after another.
-- Open **Settings** to choose one from small previews and keep it. **Every hour** lets the three take turns.
-- Dragon moon, Cloud sea, Embers and Plain black are quieter.
+- Open **Settings** to choose one from small previews and keep it. **Every hour** lets the three characters take turns.
 
 These are original drawings. The system paints them from curves at the size of your screen, so they are sharp everywhere and need no image files.
 
@@ -128,6 +144,10 @@ Files browses your home folder, the trash and the system's settings files. Selec
 
 If a name is already taken, Files asks whether to keep both, replace, skip or cancel, for one item or for all of them. Folders are never replaced.
 
+![A name that is already taken](docs/images/clash.png)
+
+A **program** made for Linux, Windows or macOS starts with a double-click. See [programs](#linux-windows-and-macos-programs).
+
 **System** on the left shows up to 32 small settings files. **Earlier versions** there brings back what the last change replaced.
 
 ### Notepad
@@ -150,11 +170,52 @@ Notepad edits text files of up to 4 MB.
 - Windows line endings and byte order marks stay as they were.
 - **Fixed** and **Text** switch between letters of equal and of natural width.
 
+![The dialog that opens a file](docs/images/open.png)
+
 ### Terminal
 
 ![The shell in a window](docs/images/terminal.png)
 
 Terminal shows the same shell session as the full-screen text console. The [shell manual](#shell-manual) explains the commands. `open NAME` shows a file or folder in its window. Ctrl+V pastes the first line of the clipboard. Lines that leave the top are gone, so make the window larger for long output.
+
+### Linux, Windows and macOS programs
+
+![Programs made for three systems in one terminal](docs/images/programs.png)
+
+ms5linux runs complete command-line programs of other systems as they are: ELF files for Linux, `.exe` files for Windows and Mach-O files for macOS, all for x86-64. Nothing is emulated and no foreign system is inside. The kernel reads the three formats and answers the calls itself.
+
+- Double-click a program in Files, or type its path in Terminal, such as `Programs/hello-linux` or `./tool.exe "two words"`.
+- **Ctrl+C** stops it. If a program fails, only that program ends, and the shell says why.
+- A program sees your home folder and the terminal, nothing else of the system.
+- `/home/Programs` holds one small sample for each system. They greet you, use files and memory, and can crash on request: try `Programs/hello-linux crash`, `divide`, `loop` or `memory`.
+
+![Files shows what a program was made for](docs/images/program.png)
+
+**What has been tested**
+
+| Program | Made for | Result |
+| --- | --- | --- |
+| `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
+| `tools/programs_smoke.py` checker | Linux | 52 of 52 checks of files, folders, memory, time and rights pass |
+| [BusyBox](https://busybox.net) 1.35.0, official musl build | Linux | 32 of 38 commands tried work, among them `ls`, `awk`, `sed`, `grep`, `sort`, `find`, `tar`, `gzip`, `sha256sum`, `date` and a shell with loops. `df`, `ps` and `free` want `/proc`. `zcat`, `timeout` and pipes inside its shell want child processes |
+| [jq](https://jqlang.github.io/jq/) 1.7.1, official build | Linux | Reads, filters and sorts JSON |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official musl build | Linux | Searches files |
+
+The last three are unchanged downloads from their projects. They only served as tests and are not part of ms5linux.
+
+**What does not work yet**
+
+- Threads, signals, child processes, sockets, graphics, and `|` or `>` together with such programs.
+- Programs that need shared libraries: most programs that a Linux distribution installs, all ordinary macOS programs, and Windows programs that use the C runtime library or open a window. They are refused with a message, or the first missing function is named.
+- Programs for ARM or 32-bit processors.
+
+To bring your own programs, put them into a folder on the host and build a disk that contains them:
+
+~~~powershell
+python tools/deploy.py --add C:/path/to/folder
+~~~
+
+This writes `deploy/ms5linux-playtest-HASH-with-folder.vdi`. Attach it like the playtest disk and find the files in `/home/Programs`. The technical side is in [the design](design.md#programs-of-other-systems).
 
 ### Virtual Machines
 
@@ -170,6 +231,8 @@ Create, edit and delete plans for virtual machines: name, processors, memory, an
 
 **Standard** computes in decimal with 32 digits, so `0.1 + 0.2` is exactly `0.3`. **Programmer** works with 64-bit numbers in hexadecimal, decimal, octal and binary. Type on the keyboard or click.
 
+![A number in four bases](docs/images/programmer.png)
+
 ### Settings and accessibility
 
 ![Appearance settings](docs/images/settings.png)
@@ -180,11 +243,17 @@ Create, edit and delete plans for virtual machines: name, processors, memory, an
 - On an installed disk, **Start with the desktop** opens the desktop at every boot.
 - Changes apply at once. **Save settings** keeps them in `desktop.cfg`.
 
+![Pointer settings](docs/images/pointer.png)
+
+![Keyboard layouts and shortcuts](docs/images/keyboard.png)
+
 High contrast at 150 percent:
 
 ![High contrast at a larger size](docs/images/contrast.png)
 
 ![Storage after a check of every file](docs/images/storage.png)
+
+![About this system](docs/images/about.png)
 
 Tab, Shift+Tab, Enter, Space and Esc reach and use every control. Focus always has a visible ring.
 
@@ -379,6 +448,7 @@ UEFI firmware
 
 - **Boot.** One EFI program loads the kernel, checks the hardware it needs and takes over the screen.
 - **Isolation.** The shell, the desktop and every program run in user mode with their own memory. Code is never writable and data never runs. A fault ends only the task that caused it.
+- **Foreign programs.** The kernel reads ELF, PE and Mach-O files and answers the calls of their systems. Their page tables hide the kernel's view of memory, and every pointer they pass is checked page by page.
 - **Desktop.** One task draws everything into its own buffer: shapes, letters, icons, wallpaper and shadows. The kernel copies finished parts to the screen and checks every request.
 - **Files.** `/home` is a tree of 4 KiB blocks. A change writes new blocks and then switches one header, so nothing that is still needed is ever overwritten. Each pointer holds the checksum of its target.
 - **Drivers.** SATA, PS/2 keyboard and mouse, serial port, framebuffer, clock and the power switch of VirtualBox.
@@ -396,11 +466,17 @@ Measured in VirtualBox on a Ryzen 5 5600X with 1 GB for the machine:
 | Check every checksum | 1,600 MB/s | 170 MB/s | 28 MB/s |
 | Save a small file | 2 ms | 3 ms | 5 to 9 ms |
 
-Moving a folder takes the same time whatever it contains. Sorting n lines takes on the order of n log n steps.
+The work does not grow with what is already there:
 
-## Linux, Windows and macOS programs
+| Operation | Before | Now |
+| --- | --- | --- |
+| Create a file in a folder of 1,000 | 0.12 ms | 0.02 ms |
+| Create a file in a folder of 16,000 | 3.5 ms, 543 block reads | 0.02 ms, no block read |
+| Fill a folder with 16,000 files | 24.5 s | 0.2 s |
+| Type a letter in a note of 4 MB | 8 ms | under 2 ms |
+| Paint a background | about 60 ms | about 35 ms |
 
-This is the long-term goal of [milestone M5](SPEC.md#3-application-compatibility). Today only programs written for ms5linux run. The plan starts with small command-line programs of each format, moves on to real applications and reports each result separately. Running a whole foreign system in a virtual machine does not count as compatibility.
+These five were measured with the system's own code on the build computer, without a disk. Finding a free page of memory, a free disk block or a file takes the same number of steps however full things are, and a text search looks at every byte once. [The design](design.md#cost-of-operations) lists the cost of each operation and how the tests check it.
 
 ## Build and test
 
@@ -411,6 +487,7 @@ python tools/build.py              # four images and the first disk, about a min
 python tools/test_desktop.py       # every window with real key codes and pointer events
 python tools/test_volume.py        # the filesystem against a model, with replayed power cuts
 python tools/run_suites.py         # every VirtualBox suite, 20 to 30 minutes
+python tools/programs_smoke.py     # programs for Linux, Windows and macOS
 python tools/tour.py               # follow PLAYTEST.txt word for word in VirtualBox
 python tools/reproduce.py --local  # rebuild in an empty folder and compare every byte
 ~~~
@@ -431,6 +508,7 @@ The tests are part of the design:
 | `desktop/` | Desktop, window toolkit, fonts, icons, wallpapers and applications |
 | `user/` | The shell's input line and the small programs |
 | `seed/` | First files of `/home` |
+| `samples/` | One small program that is built for Linux, Windows and macOS |
 | `protocol/` | Library for the MS5P message format |
 | `tools/` | Build, packaging, recovery, machine manager and all tests |
 | `docs/images/` | Pictures of this manual |
@@ -450,6 +528,7 @@ The tests are part of the design:
 
 - One user, no login, permissions, encryption, links, quotas or older versions of files under `/home`.
 - One window per application. All windows share one process, so a crash closes them all.
+- Foreign programs have to be complete, for x86-64 and for the command line. [The list](#linux-windows-and-macos-programs) says what is missing.
 - No sound, network, printing, screen reader or animations that can be reduced.
 - Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
 - Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.

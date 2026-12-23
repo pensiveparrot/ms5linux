@@ -834,8 +834,15 @@ pub extern "win64" fn shell() -> ! {
             print(command);
             print(b"\r\n");
         }
-        if !command.is_empty() && call(36, command.as_ptr() as usize, command.len()) == 1 {
-            continue;
+        if !command.is_empty() {
+            let known = call(36, command.as_ptr() as usize, command.len());
+            if known == 2 {
+                // Sleep until the program has ended.
+                while call(37, 0, 0) == usize::MAX {}
+            }
+            if known != 0 {
+                continue;
+            }
         }
         match command {
             b"" => {}

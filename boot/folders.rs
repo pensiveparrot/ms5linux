@@ -170,6 +170,11 @@ fn is_path(word: &[u8]) -> bool {
     word == b"~" || word.iter().any(|&b| b == b'/')
 }
 
+/// A command with a slash is a file to run.
+fn names_program(word: &[u8]) -> bool {
+    word.iter().any(|&b| b == b'/')
+}
+
 type Reply = Result<(), &'static [u8]>;
 
 pub fn explain(result: usize) -> &'static [u8] {
@@ -194,7 +199,7 @@ pub fn explain(result: usize) -> &'static [u8] {
     }
 }
 
-fn number(value: u64) {
+pub fn number(value: u64) {
     print(decimal(value, &mut [0; 20]));
 }
 
@@ -350,7 +355,10 @@ impl Root {
             b"ls" | b"cat" | b"cp" | b"mv" | b"rm" | b"stat" | b"du" | b"df" | b"head" | b"tail" | b"wc" | b"sort" | b"edit" | b"new" => here || named(1),
             b"write" | b"append" | b"find" => here || words.as_ref().and_then(|w| w.get(1)).is_some_and(is_path),
             b"grep" => here || named(2),
-            _ => false,
+            b"run" => named(1) || words.as_ref().and_then(|w| w.get(1)).is_some_and(|name| {
+                Path::resolve(&self.folder, name).is_some_and(|path| path.in_home() && self.tree().stat(&path).is_ok())
+            }),
+            _ => words.as_ref().and_then(|w| w.get(0)).is_some_and(names_program),
         };
         if ours {
             let result = match words {
@@ -410,8 +418,39 @@ impl Root {
                 }
                 Ok(())
             }
+            _ if op == b"run" || words.get(0).is_some_and(names_program) => {
+                if destination.is_some() || cut(body, b'|').1.is_some() {
+                    return Err(b"error: programs of other systems cannot use | or > yet\r\n");
+                }
+                self.execute(words, (op == b"run") as usize)
+            }
             _ => self.stream(op, words, body, destination),
         }
+    }
+
+    /// Start a program that was made for Linux, Windows or macOS.
+    fn execute(&mut self, words: &Words, first: usize) -> Reply {
+        let path = self.resolve(words.get(first).unwrap_or_default())?;
+        let item = self.tree().stat(&path).map_err(explain)?;
+        if item.kind == abi::DIRECTORY {
+            return Err(b"error: this is a folder. cd enters it\r\n");
+        }
+        let below = path.below(vfs::HOME).ok_or(&b"error: this file is not a program\r\n"[..])?;
+        let (mut arguments, mut used) = ([0u8; 280], 0usize);
+        for word in (first..32).map_while(|i| words.get(i)) {
+            // A zero stays behind each word.
+            for (slot, byte) in arguments.get_mut(used..).unwrap_or_default().iter_mut().zip(word) {
+                *slot = *byte;
+            }
+            used = used.wrapping_add(word.len()).wrapping_add(1);
+        }
+        let arguments = arguments.get(..used.wrapping_sub(1)).unwrap_or_default();
+        let folder = if self.folder.in_home() { self.folder } else { Path::from(vfs::HOME) };
+        unsafe {
+            let node = crate::home::volume().stat(below).map_err(|_| explain(abi::ABSENT))?;
+            crate::schedule::start(crate::loader::load(&path, &folder, &node, arguments)?);
+        }
+        Ok(())
     }
 
     /// Resolve the names of a command from one of its words on.

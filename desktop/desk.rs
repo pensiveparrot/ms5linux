@@ -320,6 +320,12 @@ impl Desk {
         }
     }
 
+    /// Where the front window is, for the pictures of the manual.
+    #[allow(dead_code)]
+    pub fn front_area(&self) -> Rect {
+        self.front().map_or(self.screen(), |app| self.window(app).area)
+    }
+
     // --- Geometry --------------------------------------------------------
 
     fn screen(&self) -> Rect {
@@ -412,7 +418,7 @@ impl Desk {
     fn clock_area(&self) -> Rect {
         let mut bar = self.bar();
         bar.cut_right(self.look.u(12));
-        bar.cut_right(self.look.u(108))
+        bar.cut_right(self.look.u(136))
     }
 
     fn icon_area(&self, index: usize) -> Rect {
@@ -792,6 +798,22 @@ impl Desk {
                 Request::Plan(name) => {
                     self.open(App::Machines);
                     self.apps.machines.show(name);
+                }
+                Request::Run(path) => {
+                    self.open(App::Terminal);
+                    for byte in b"run " {
+                        sys::send_key(*byte as u32);
+                    }
+                    for letter in crate::typeface::text_of(path.as_bytes()).chars() {
+                        // The shell gives these a meaning of their own.
+                        if matches!(letter, ' ' | '"' | '\'' | '\\' | '*' | '?' | '|' | '<' | '>' | '~') {
+                            sys::send_key(b'\\' as u32);
+                        }
+                        let mut bytes = [0; 4];
+                        letter.encode_utf8(&mut bytes);
+                        sys::send_key(u32::from_le_bytes(bytes));
+                    }
+                    sys::send_key(13);
                 }
                 Request::Command(line) => {
                     self.open(App::Terminal);
@@ -1577,8 +1599,10 @@ impl Desk {
             }
             let chosen = self.icon_focus && self.selected_icon == i;
             if chosen || self.hover == Spot::Icon(i) {
-                g.plate(area, look.u(8), if chosen { rgba(look.c.accent, 96) } else { rgba(0xffffff, 26) });
-                g.outline(area, look.u(8), if chosen { rgba(look.c.accent, 220) } else { rgba(0xffffff, 44) });
+                g.plate(area, look.u(8), rgba(0xffffff, if chosen { 26 } else { 16 }));
+                if chosen {
+                    g.outline(area, look.u(8), rgba(look.c.focus, 150));
+                }
             }
             let size = look.u(48);
             icons::draw(g, about.icon, rect(area.x + (area.w - size) / 2, area.y + look.u(7), size, size), look.c.text);
@@ -1601,12 +1625,12 @@ impl Desk {
         let saved = g.clip;
         let mut title = area;
         let title = title.cut_top(title_h);
-        let radius = if window.fit == Fit::Free { look.u(9) } else { 0 };
+        let radius = if window.fit == Fit::Free { look.u(7) } else { 0 };
         if !title.and(saved).is_empty() {
             g.glass_top(title, radius, frosted, if front { c.glass } else { c.glass_idle });
         }
-        // Side and bottom frame, one pixel, brighter on the front window.
-        let edge = if front { rgb(0xa81a30) } else { c.line };
+        // One quiet line all around, a little brighter on the front window.
+        let edge = if front { rgb(0x45414b) } else { c.line };
         let edge = if look.contrast { c.line } else { edge };
         g.clip = saved.and(title);
         g.outline(rect(area.x, area.y, area.w, area.h + radius), radius, edge);
@@ -1614,12 +1638,6 @@ impl Desk {
         g.fill(rect(area.x, title.bottom(), 1, area.h - title_h), edge);
         g.fill(rect(area.right() - 1, title.bottom(), 1, area.h - title_h), edge);
         g.fill(rect(area.x, area.bottom() - 1, area.w, 1), edge);
-        if front && !look.contrast {
-            // A bright thread along the top fades to the right.
-            let thread = rect(area.x + radius, area.y, area.w - 2 * radius, look.u(2));
-            let wide = thread.w.max(1) as f32;
-            g.shade(thread, |x, _| (rgb(0xff3a52), 1.0 - (x - thread.x) as f32 / wide));
-        }
         if !title.and(saved).is_empty() {
             let about = app.about();
             let size = look.u(20);
@@ -1660,14 +1678,14 @@ impl Desk {
         let bar = self.bar();
         let look = &self.look;
         let c = look.c;
-        g.glass(bar, frosted, self.size.0, if look.contrast { rgb(0) } else { rgba(0x070405, 214) });
-        g.fill(rect(bar.x, bar.y, bar.w, 1), if look.contrast { c.line } else { rgba(0xe51f39, 150) });
+        g.glass(bar, frosted, self.size.0, if look.contrast { rgb(0) } else { rgba(0x0c0b0e, 238) });
+        g.fill(rect(bar.x, bar.y, bar.w, 1), if look.contrast { c.line } else { rgb(0x211f25) });
         let start = self.start_area();
         let lit = self.hover == Spot::Start || self.overlay == Overlay::Menu;
         let (x, y) = start.center();
         let r = look.u(18) as f32;
         if lit {
-            g.disc(x as f32, y as f32, r + 4.0, rgba(0xff4a5c, 90));
+            g.disc(x as f32, y as f32, r + 3.0, rgba(0xffffff, 26));
         }
         icons::emblem(g, (x as f32, y as f32), r);
         let front = self.front();
@@ -1678,11 +1696,9 @@ impl Desk {
             let hot = self.hover == Spot::Task(app);
             let inner = rect(area.x + 2, area.y + look.u(4), area.w - 4, area.h - look.u(8));
             if front == Some(app) {
-                g.round(inner, look.u(6), rgba(0x3a0a14, 120), rgba(0xb3142c, 130));
-                g.outline(inner, look.u(6), rgba(0xe51f39, 150));
+                g.plate(inner, look.u(6), if look.contrast { c.select } else { rgba(0xffffff, 26) });
             } else if hot {
-                g.plate(inner, look.u(6), rgba(0xffffff, 30));
-                g.outline(inner, look.u(6), rgba(0xffffff, 40));
+                g.plate(inner, look.u(6), rgba(0xffffff, 16));
             }
             let size = look.u(30);
             let lift = if window.open { look.u(2) } else { 0 };
@@ -1713,18 +1729,26 @@ impl Desk {
             let month = MONTHS.get((now[4] as usize).wrapping_sub(1)).copied().unwrap_or("");
             date.number(now[3] as u64).push(" ").push(month).push(" ").number(year);
         }
+        if self.shared.info.clock != 0 && !look.contrast {
+            // The moon of this night stands beside the time.
+            let (x, y, r) = ((clock.x + look.u(17)) as f32, (clock.y + clock.h / 2) as f32, look.u(7) as f32);
+            let age = moon(self.shared.info.clock);
+            g.disc(x, y, r, rgb(0x29262d));
+            let (angle, lit) = if age < 0.5 { (0.0, age * 2.0) } else { (3.14159, (1.0 - age) * 2.0) };
+            crate::portrait::crescent(g, (x, y), r, angle, lit, c.gold);
+        }
         let half = clock.h / 2;
-        look.bold.label(g, &look.ink, rect(clock.x, clock.y + look.u(4), clock.w, half - look.u(2)), time.as_str(), c.text, Align::Center);
-        look.small.label(g, &look.ink, rect(clock.x, clock.y + half - look.u(1), clock.w, half - look.u(2)), date.as_str(), c.muted, Align::Center);
+        let words = rect(clock.x + look.u(28), clock.y, clock.w - look.u(28), clock.h);
+        look.bold.label(g, &look.ink, rect(words.x, words.y + look.u(4), words.w, half - look.u(2)), time.as_str(), c.text, Align::Center);
+        look.small.label(g, &look.ink, rect(words.x, words.y + half - look.u(1), words.w, half - look.u(2)), date.as_str(), c.muted, Align::Center);
         let layout = ["US", "UK", "DV", "GR", "KO"].get(self.shared.info.layout as usize).copied().unwrap_or("??");
         let mut x = clock.x - look.u(44);
         look.bold.label(g, &look.ink, rect(x, bar.y, look.u(40), bar.h), layout, c.muted, Align::Center);
         if self.shared.info.live != 0 && x > self.task_area(used).x + look.u(92) {
             x -= look.u(86);
             let badge = rect(x, bar.y + (bar.h - look.u(24)) / 2, look.u(80), look.u(24));
-            g.plate(badge, badge.h / 2, rgba(c.deep, 170));
-            g.outline(badge, badge.h / 2, c.accent);
-            look.small.label(g, &look.ink, badge, "LIVE  RAM", c.text, Align::Center);
+            g.outline(badge, badge.h / 2, c.line);
+            look.small.label(g, &look.ink, badge, "LIVE  RAM", c.muted, Align::Center);
         }
         let show = self.show_area();
         g.fill(rect(show.x, show.y + look.u(8), 1, show.h - look.u(16)), rgba(0xffffff, 60));
@@ -1738,7 +1762,7 @@ impl Desk {
         let area = self.preview_area(app);
         g.shadow(area, 14, 140, 0);
         g.plate(area, look.u(8), look.c.side);
-        g.outline(area, look.u(8), if look.contrast { look.c.line } else { rgb(0x8a1428) });
+        g.outline(area, look.u(8), look.c.line);
         let mut inner = area.shrink(look.u(8));
         let label = inner.cut_top(look.u(16));
         look.bold.label(g, &look.ink, label, app.about().name, look.c.text, if self.window(app).open { Align::Left } else { Align::Center });
@@ -1787,7 +1811,7 @@ impl Desk {
             Overlay::Switcher(_) => self.switcher_area(),
         };
         if self.overlay == Overlay::Power {
-            g.fill(self.screen(), rgba(0x080305, 170));
+            g.fill(self.screen(), rgba(0x060507, 170));
         }
         if area.grow(26).and(g.clip).is_empty() {
             return;
@@ -1798,9 +1822,9 @@ impl Desk {
         if look.contrast {
             g.plate(area, radius, look.c.base);
         } else {
-            g.glass_round(area, radius, frosted, rgba(0x0b0709, 232));
+            g.glass_round(area, radius, frosted, rgba(0x111014, 246));
         }
-        g.outline(area, radius, if look.contrast { look.c.line } else { rgb(0x8a1428) });
+        g.outline(area, radius, look.c.line);
         if let Overlay::Switcher(choice) = self.overlay {
             self.paint_switcher(g, previews, choice);
         } else {
@@ -1891,7 +1915,7 @@ impl Desk {
                     }
                 }
                 let line = side.cut_bottom(look.u(40));
-                if ui.button(line.shrink(look.u(2)), Some(Icon::Power), "Shut down", Kind::Primary, true) {
+                if ui.button(line.shrink(look.u(2)), Some(Icon::Power), "Shut down", Kind::Danger, true) {
                     chosen = Some(Request::Power);
                 }
                 if ui.key().is_some() || matches!(input, Input::Key(_)) {
@@ -1984,7 +2008,7 @@ impl Desk {
                 g.line(a, b, 2.6 * k, rgb(0x120206));
             }
         }
-        g.polygon(&[&points], |_, py| crate::gfx::between(rgb(0xffffff), rgb(0xffc9ce), (py as f32 - y) / (20.0 * k)));
+        g.polygon(&[&points], |_, py| crate::gfx::between(rgb(0xffffff), rgb(0xe3dbe0), (py as f32 - y) / (20.0 * k)));
     }
 }
 
@@ -2016,4 +2040,13 @@ pub fn holds(text: &str, query: &str) -> bool {
     query.is_empty() || (0..text.len()).any(|i| {
         text.get(i..i + query.len()).is_some_and(|part| part.eq_ignore_ascii_case(query))
     })
+}
+
+/// Age of the moon as a part of its month: zero is new, a half is full. Counts
+/// average months from the new moon of 6 January 2000, 18:14 in Greenwich, which
+/// can differ from the sky by some hours.
+fn moon(clock: u64) -> f32 {
+    const MONTH: u64 = 2_551_443;
+    let passed = crate::date::seconds(clock).wrapping_sub(947_182_440) % MONTH;
+    passed as f32 / MONTH as f32
 }

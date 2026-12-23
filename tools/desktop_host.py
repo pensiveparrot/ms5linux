@@ -116,6 +116,10 @@ class Desk:
                 found.append(Label(int(x), int(y), int(w), int(h), text))
         return found
 
+    def front(self):
+        """Place and size of the front window."""
+        return tuple(map(int, self.ask("front")[0].split()[1:]))
+
     def texts(self):
         return [label.text for label in self.labels()]
 

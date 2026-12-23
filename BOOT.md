@@ -18,6 +18,7 @@ python tools/test_desktop.py
 python tools/test_deploy.py
 python tools/desktop_smoke.py
 python tools/folder_smoke.py
+python tools/programs_smoke.py
 python tools/smoke.py
 python tools/power_test.py
 python tools/machine_smoke.py
@@ -28,7 +29,7 @@ python tools/rescue_smoke.py
 
 `python tools/run_suites.py` runs the `*_smoke.py` commands above and then `power_test.py`, several at a time where memory allows, in about 20 minutes. It skips suites that already passed on the current build. To repeat one group, use for example `python tools/smoke.py files` or `python tools/install_smoke.py lost`. Run `power_test.py` last because it rebuilds shared files.
 
-After all fifteen commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It runs the [pinned clean rebuild](#pinned-clean-rebuild), includes tools/build-lock.json and build/reproduction.json, checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
+After all sixteen commands pass on a clean checkout, run `python tools/evidence.py` to package local evidence. It runs the [pinned clean rebuild](#pinned-clean-rebuild), includes tools/build-lock.json and build/reproduction.json, checks build hashes, rejects missing or stale captures and cross-checks the random volume and profile markers. It builds an echo VDI from the same EFI and writes build/ms5linux-experimental-REV.zip with the revision, both VDIs, live, installer and recovery ISOs, the installation plan, manifests, logs, screenshots and SHA-256 inventory. REV is the first seven characters of HEAD. Existing archives are preserved. The packager does not rerun the tests, sign the output or upload files.
 
 The builder replaces build/ms5linux-x86_64.vdi, build/ms5linux-x86_64.iso, build/ms5linux-installer-x86_64.iso and build/ms5linux-recovery-x86_64.iso. Keep the generated media pristine. The runner makes verified disposable clones with unique media IDs (fixed for control and local, dynamic for persistence), registers fresh headless machines, captures display and serial evidence, powers off and removes its fixtures. Each VM uses EFI64, two CPUs, 1024 or 2048 MiB RAM (4096 MiB for the two display modes), VMSVGA with 128 MiB, SATA port zero for hard disks, SATA port one for optical media and no NIC. At the prompt, type in the VirtualBox window with the virtual PS/2 keyboard. COM1 at 115200 8N1 is optional. Both inputs feed the same shell. Type `help` for the commands. Halt stops the CPU and leaves power control to VirtualBox. Shutdown requests ACPI S5 after a SATA flush on the persistent guest. The live guest discards RAM files.
 
@@ -100,7 +101,7 @@ Use the Windows x86-64 tools listed above. The normal developer build records ve
 python tools/reproduce.py --local --output build/reference.json
 ~~~
 
-The verifier copies the Rust sources from boot, user and desktop (without its host test harness) plus protocol/ms5p/lib.rs, the first files of /home from seed, tools/build.py, tools/home.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 92 source files and 24 generated outputs, including the application catalog, desktop image, first home volume, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
+The verifier copies the Rust sources from boot, user and desktop (without its host test harness) plus protocol/ms5p/lib.rs, the first files of /home from seed, tools/build.py, tools/home.py, tools/live_iso.py and tools/vdi.py into an empty temporary directory. It normalizes CRLF to LF in those copies, runs the ordinary image builder with Python site packages disabled and repeats the static archive rejection test. It hashes the files independently and checks the exact manifest inventory. The current report covers 101 source files and 24 generated outputs, including the application catalog, desktop image, first home volume, user binaries, four EFI object and executable pairs, installer plan, recovery GPT, live program data, three ISOs and persistent VDI. The temporary images are discarded. The working media stay untouched.
 
 The format 3 report includes a `links` inventory for the persistent, live, installer and recovery EFI executables, the desktop, the shell and five built-in programs. Regenerate format 1 and 2 references before comparison. The verifier relinks each clean object alone in an empty directory using the pinned LLD with default libraries disabled. It requires identical executable bytes and a matching link map. It checks public and static symbols for the expected object and entry point, allowing the linker-defined image base. It also repacks each user executable and compares it to the corresponding program binary.
 
@@ -1907,6 +1908,34 @@ boot/process.rs lends each child four page-table frames, its code and constant f
 ### Persistent storage
 
 A disk has two writable volumes. MS5FS002 holds the settings files in 34 sectors, described under [SATA completion interrupts](#sata-completion-interrupts). MS5FS003 holds everything under `/home`. boot/vfs.rs joins them into one tree for the shell and the desktop.
+
+### Programs for Linux, macOS and Windows
+
+Type the path of a program, or `run NAME ARGUMENTS`. A command with a slash is always a file. The kernel looks at the first bytes and accepts these files:
+
+| Format | Accepted | Refused with a reason |
+| --- | --- | --- |
+| ELF64 for x86-64 | Fixed (`ET_EXEC`) from 64 KiB to 1 GiB or above 4 GiB, and position independent without an interpreter | `PT_INTERP`, other processors, parts that overlap or lie outside the file |
+| PE32+ for x86-64 | Console subsystem. Imports are matched with 65 functions of kernel32.dll. Others may be imported but not called | Other subsystems and processors |
+| Mach-O for x86-64 | Executables that start with `LC_UNIXTHREAD` | Files that name a loader or a library |
+
+**Linux calls**
+
+- Files: read, write, readv, writev, pread64, pwrite64, open, openat, close, stat, fstat, lstat, newfstatat, lseek, truncate, ftruncate, access, faccessat, faccessat2, dup, dup2, dup3, fcntl, utimensat, and readlink for the program's own file.
+- Folders: getdents64, getcwd, chdir, mkdir, mkdirat, rmdir, unlink, unlinkat, rename, renameat and renameat2.
+- Terminal: ioctl for mode and size, and poll.
+- Memory: brk, mmap, mprotect, munmap and madvise.
+- Time: clock_gettime, clock_getres, gettimeofday, time, nanosleep and clock_nanosleep.
+- Identity and limits: uname, sysinfo, getpid, gettid, getppid, the user and group numbers, getrlimit, prlimit64, sched_getaffinity, sched_yield, arch_prctl, set_tid_address, set_robust_list, futex for a single thread, getrandom, exit and exit_group.
+- Accepted without an effect: signal calls, chmod, chown, umask, setsid, fsync, fdatasync and sync, because every write is on the disk already.
+
+Everything else returns "function not implemented". If the program then fails, the shell names the first such call.
+
+**Differences from Linux:** `/home` is the only folder, plus `/dev/null` and `/dev/tty`. There are no owners, links or modes. Mappings that are writable and executable at the same time are refused. A write is on the disk when the call returns. Time that is not the time of day advances in steps of 16 ms. `getrandom` needs the RDRAND instruction and fails without it.
+
+A program may use all memory except 16 MB that the system keeps, 192 separate areas, 16 open files and 280 bytes of arguments. Its stack is 8 MB. One such program runs at a time.
+
+`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, and `samples/check.rs` with its 52 checks. Files placed in `build/third-party` join the test disk.
 
 ### Home volume (MS5FS003)
 

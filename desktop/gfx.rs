@@ -201,15 +201,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn gradient(&mut self, area: Rect, top: u32, bottom: u32) {
-        let r = area.and(self.bounds());
-        let span = (area.h - 1).max(1) as f32;
-        for y in r.y..r.bottom() {
-            let color = between(top, bottom, (y - area.y) as f32 / span);
-            self.fill(rect(r.x, y, r.w, 1), color);
-        }
-    }
-
     /// Rounded box. The gradient runs from top to bottom.
     pub fn round(&mut self, area: Rect, radius: i32, top: u32, bottom: u32) {
         let r = area.and(self.bounds());

@@ -4,6 +4,7 @@
 use crate::{
     edit::{group_after, group_before, line_end, line_start},
     gfx::{Canvas, Rect},
+    search::Search,
     typeface::{Face, Ink},
     utf8::{printable, Decoder, Groups},
 };
@@ -129,10 +130,17 @@ pub struct Document {
     pub revision: u64,
     typing: bool,
     history: History,
-    /// Byte offset where each displayed line starts.
+    /// Where each displayed line starts. The first `head` entries count bytes
+    /// from the beginning of the text. The others sit at the end of the table
+    /// and count from the end of the text, so an edit leaves them alone.
     starts: &'static mut [u32],
+    head: usize,
     lines: usize,
+    /// Revision, width, font and text length that the lines belong to.
     laid: (u64, i32, i32),
+    length: usize,
+    /// Bytes at both ends of the text that did not change since then.
+    same: (usize, usize),
 }
 
 /// What a file looked like before its text was normalized.
@@ -158,8 +166,11 @@ impl Document {
             typing: false,
             history: History { bytes: &mut [], end: 0, at: 0, saved: Some(0) },
             starts: &mut [],
-            lines: 1,
-            laid: (u64::MAX, 0, 0),
+            head: 0,
+            lines: 0,
+            laid: (0, 0, 0),
+            length: 0,
+            same: (0, 0),
         }
     }
 
@@ -233,6 +244,7 @@ impl Document {
         self.used = used;
         (self.caret, self.anchor, self.composing, self.typing) = (0, 0, 0, false);
         self.revision += 1;
+        self.forget_lines();
         self.history.clear();
         Some(format)
     }
@@ -278,6 +290,7 @@ impl Document {
         let text = self.bytes.get_mut(HEAD..).unwrap_or_default();
         let Some(used) = splice(text, self.used, from, to, piece.as_bytes()) else { return false };
         self.used = used;
+        self.touched(from, from + piece.len());
         self.caret = from + piece.len();
         self.anchor = self.caret;
         self.composing = 0;
@@ -339,6 +352,7 @@ impl Document {
             let text = self.bytes.get_mut(HEAD..).unwrap_or_default();
             if let Some(used) = splice(text, self.used, edit.start, edit.start + edit.inserted, removed) {
                 self.used = used;
+                self.touched(edit.start, edit.start + edit.removed);
             }
             self.history.at = start;
             self.revision += 1;
@@ -357,6 +371,7 @@ impl Document {
             let text = self.bytes.get_mut(HEAD..).unwrap_or_default();
             if let Some(used) = splice(text, self.used, edit.start, edit.start + edit.removed, inserted) {
                 self.used = used;
+                self.touched(edit.start, edit.start + edit.inserted);
             }
             self.history.at = first + edit.inserted + EDGE;
             self.revision += 1;
@@ -441,34 +456,38 @@ impl Document {
 
     // --- Search ----------------------------------------------------------
 
-    fn matches(&self, at: usize, query: &[u8], exact: bool) -> bool {
-        let part = self.as_bytes().get(at..at + query.len()).unwrap_or_default();
-        !query.is_empty() && if exact { part == query } else { part.eq_ignore_ascii_case(query) }
+    /// Starts of all matches in order, also of those that overlap.
+    fn matches<'a>(&'a self, query: &'a str, exact: bool) -> impl Iterator<Item = usize> + 'a {
+        let mut search = Search::new(query.as_bytes(), exact);
+        self.as_bytes().iter().enumerate().filter_map(move |(at, &byte)| {
+            search.as_mut()?.feed(byte).then(|| at + 1 - query.len())
+        })
     }
 
     /// Next match from a position, continuing at the other end.
     pub fn find(&self, from: usize, query: &str, exact: bool, forward: bool) -> Option<usize> {
-        let query = query.as_bytes();
-        let last = self.used.checked_sub(query.len())?;
-        let hit = |at: &usize| self.matches(*at, query, exact);
-        if forward {
-            (from.min(last + 1)..=last).chain(0..from.min(last + 1)).find(hit)
-        } else {
-            (0..from.min(last + 1)).rev().chain((from.min(last + 1)..=last).rev()).find(hit)
+        let (mut first, mut before, mut last) = (None, None, None);
+        for at in self.matches(query, exact) {
+            if at >= from && forward {
+                return Some(at);
+            }
+            if at < from {
+                before = Some(at);
+            }
+            first = first.or(Some(at));
+            last = Some(at);
         }
+        if forward { first } else { before.or(last) }
     }
 
     /// Number of matches and how many start at or before a position.
     pub fn count(&self, query: &str, exact: bool, upto: usize) -> (usize, usize) {
-        let query = query.as_bytes();
-        let (mut all, mut before, mut at) = (0, 0, 0);
-        while at + query.len() <= self.used && !query.is_empty() {
-            if self.matches(at, query, exact) {
+        let (mut all, mut before, mut next) = (0, 0, 0);
+        for at in self.matches(query, exact) {
+            if at >= next {
                 all += 1;
                 before += (at <= upto) as usize;
-                at += query.len();
-            } else {
-                at += 1;
+                next = at + query.len();
             }
         }
         (all, before)
@@ -477,22 +496,22 @@ impl Document {
     /// Replace every match as one step. Returns the number of matches, or
     /// None if the result would be too long.
     pub fn replace_all(&mut self, query: &str, with: &str, exact: bool, scratch: &mut [u8]) -> Option<usize> {
-        let query = query.as_bytes();
         let (mut from, mut to, mut hits) = (0, 0, 0);
-        while from < self.used {
-            let piece = if self.matches(from, query, exact) {
-                from += query.len();
-                hits += 1;
-                with.as_bytes()
-            } else {
-                from += 1;
-                self.as_bytes().get(from - 1..from)?
-            };
-            for (slot, byte) in scratch.get_mut(to..to + piece.len())?.iter_mut().zip(piece) {
-                *slot = *byte;
-            }
+        let text = self.as_bytes();
+        let mut put = |piece: &[u8]| {
+            scratch.get_mut(to..to + piece.len())?.iter_mut().zip(piece).for_each(|(slot, byte)| *slot = *byte);
             to += piece.len();
+            Some(())
+        };
+        for at in self.matches(query, exact) {
+            if at >= from {
+                put(text.get(from..at)?)?;
+                put(with.as_bytes())?;
+                from = at + query.len();
+                hits += 1;
+            }
         }
+        put(text.get(from..)?)?;
         if hits == 0 {
             return Some(0);
         }
@@ -520,30 +539,107 @@ impl Document {
 
     // --- Display ---------------------------------------------------------
 
-    /// Wrap the text for a width. Repeated calls without changes are free.
+    /// Lay out the whole text again next time.
+    pub fn forget_lines(&mut self) {
+        (self.head, self.lines, self.laid) = (0, 0, (0, 0, 0));
+    }
+
+    /// An edit put new text between these two places.
+    fn touched(&mut self, from: usize, to: usize) {
+        self.same = (self.same.0.min(from), self.same.1.min(self.used - to));
+    }
+
+    /// Entry of a line, from the beginning or the end of the text.
+    fn entry(&self, row: usize) -> (usize, bool) {
+        let front = row < self.head;
+        let at = if front { row } else { self.starts.len() + row - self.lines };
+        (self.starts.get(at).map_or(0, |&s| s as usize), front)
+    }
+
+    fn start(&self, row: usize) -> usize {
+        let (bytes, front) = self.entry(row);
+        if front { bytes } else { self.used - bytes }
+    }
+
+    /// Number of lines that start before a place, by a rule for their starts.
+    fn rows(&self, before: impl Fn(usize) -> bool) -> usize {
+        let (mut low, mut high) = (0, self.lines);
+        while low < high {
+            let middle = (low + high) / 2;
+            if before(middle) { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+
+    /// Keep the lines of all paragraphs that no edit touched. Returns where
+    /// the others start, where they end, and if a known line follows.
+    fn reopen(&mut self) -> (usize, usize, bool) {
+        let front = self.same.0.min(self.used);
+        let tail = self.same.1.min(self.used - front);
+        let first = line_start(self.as_bytes(), front);
+        let stop = line_end(self.as_bytes(), self.used - tail);
+        let follows = stop < self.used;
+        let end = if follows { stop + 1 } else { self.used };
+        // The starts of kept lines after the edit are known from the end.
+        let length = self.length;
+        let old = |doc: &Self, row: usize| {
+            let (bytes, front) = doc.entry(row);
+            if front { bytes } else { length - bytes }
+        };
+        let keep = self.rows(|row| old(self, row) < first);
+        let rest = if follows { self.rows(|row| old(self, row) + (self.used - end) < length) } else { self.lines };
+        let room = self.starts.len();
+        for row in (rest..self.head).rev() {
+            let bytes = (length - old(self, row)) as u32;
+            if let Some(slot) = self.starts.get_mut(room + row - self.lines) {
+                *slot = bytes;
+            }
+        }
+        for row in self.head..keep {
+            let bytes = old(self, row) as u32;
+            if let Some(slot) = self.starts.get_mut(row) {
+                *slot = bytes;
+            }
+        }
+        (self.head, self.lines) = (keep, keep + self.lines - rest);
+        (first, end, follows)
+    }
+
+    /// Wrap the text for a width. Repeated calls without changes are free, and
+    /// after an edit only the paragraphs around it are measured again.
     pub fn wrap(&mut self, face: &Face, room: i32) -> usize {
         let state = (self.revision, room, face.height << 8 | face.cell);
         if self.laid == state {
             return self.lines;
         }
+        let known = self.lines != 0 && (self.laid.1, self.laid.2) == (state.1, state.2);
+        if !known {
+            (self.head, self.lines) = (0, 0);
+        }
+        let (first, end, follows) = if known { self.reopen() } else { (0, self.used, false) };
         self.laid = state;
+        (self.length, self.same) = (self.used, (usize::MAX, usize::MAX));
+        // Lines after this part, and the space in front of them.
+        let after = self.lines - self.head;
+        let most = self.starts.len() - after;
         let tab = tab_width(face);
         let mut widths = [0; 128];
         for (code, width) in widths.iter_mut().enumerate() {
             *width = face.advance(code as u8 as char);
         }
-        let text = self.bytes.get(HEAD..HEAD + self.used).unwrap_or_default();
-        let starts = &mut *self.starts;
-        let mut lines = 1;
-        if let Some(first) = starts.first_mut() {
-            *first = 0;
+        let text = self.bytes.get(HEAD..HEAD + end).unwrap_or_default();
+        let starts = self.starts.get_mut(..most).unwrap_or_default();
+        let mut lines = self.head;
+        if let Some(slot) = starts.get_mut(lines) {
+            *slot = first as u32;
+            lines += 1;
         }
-        let mut begin = 0;
+        let mut begin = first;
         let mut x = 0;
         // End of the last space on this line and the width up to there.
         let mut space = (0, 0);
         let mut groups = Groups::Empty;
-        let mut at = 0;
+        let mut at = first;
         while let Some(&byte) = text.get(at) {
             let mut size = 1;
             let wide = match byte {
@@ -573,6 +669,9 @@ impl Document {
             if let Some((start, rest)) = next {
                 begin = start;
                 x = rest;
+                if follows && start == end {
+                    break;
+                }
                 let Some(slot) = starts.get_mut(lines) else { break };
                 *slot = start as u32;
                 lines += 1;
@@ -585,20 +684,18 @@ impl Document {
                 space = (at, x);
             }
         }
-        self.lines = lines;
-        lines
+        (self.head, self.lines) = (lines, lines + after);
+        self.lines
     }
 
     /// Displayed line that holds a position.
     pub fn row_of(&self, at: usize) -> usize {
-        let starts = self.starts.get(..self.lines).unwrap_or_default();
-        starts.partition_point(|&start| start as usize <= at).saturating_sub(1)
+        self.rows(|row| self.start(row) <= at).saturating_sub(1)
     }
 
     pub fn range(&self, row: usize) -> (usize, usize) {
-        let starts = self.starts.get(..self.lines).unwrap_or_default();
-        let start = starts.get(row).map_or(self.used, |&s| s as usize);
-        (start, starts.get(row + 1).map_or(self.used, |&s| s as usize))
+        let start = |row: usize| if row < self.lines { self.start(row) } else { self.used };
+        (start(row), start(row + 1))
     }
 
     /// Text of a displayed line without its line break.

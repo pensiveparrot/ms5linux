@@ -1,19 +1,18 @@
-//! Original anime characters for the wallpapers, drawn from curves at any size.
+//! Original anime characters for the backgrounds, drawn from curves at any size:
+//! flat colors, hard shadows and thin lines, seen from the side under the moon.
 //! Points use the 1280 by 800 design space of the wallpapers. A closed shape
 //! runs smoothly through its points. A repeated point makes a sharp corner.
 use crate::{
-    gfx::{between, floor_rect, rgb, rgba, Canvas, Point},
-    rt::{cos, mix, sin, sqrt, unit, Noise},
+    gfx::{between, rgb, rgba, Canvas, Point},
+    rt::{cos, mix, sin, sqrt, unit},
 };
 
 const LIMIT: usize = 640;
 const STEPS: usize = 10;
 
-const INK: u32 = rgb(0x1a060b);
-const LINE: u32 = rgb(0x7a2430);
-const SKIN: u32 = rgb(0xffe8dc);
-const WARM: u32 = rgb(0xffd2be);
-const SHADE: u32 = rgb(0xe8a79b);
+const INK: u32 = rgb(0x120d11);
+const SKIN: u32 = rgb(0xf3dfd6);
+const SHADE: u32 = rgb(0xd3a9a6);
 
 /// Draws in design coordinates that are moved, scaled and turned.
 pub struct Pen<'a, 'b> {
@@ -157,521 +156,304 @@ impl<'a, 'b> Pen<'a, 'b> {
         self.g.disc(x, y, radius * self.scale, color);
     }
 
-    /// Light that fades out from a point.
-    fn glow(&mut self, center: Point, radius: f32, color: u32, strength: f32) {
-        let ((x, y), reach) = (self.at(center), radius * self.scale);
-        self.g.shade(floor_rect((x, y), reach), |px, py| {
-            let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
-            let near = unit(1.0 - sqrt(dx * dx + dy * dy) / reach);
-            (color, near * near * strength)
-        });
-    }
-}
-
-/// Mirror image to the left for side -1.
-fn side<const N: usize>(side: f32, points: [Point; N]) -> [Point; N] {
-    points.map(|(x, y)| (x * side, y))
-}
-
-/// What makes one character's head different from the others.
-struct Head {
-    /// Hair at the crown, in the middle and at the tips.
-    crown: u32,
-    hair: u32,
-    tips: u32,
-    /// Lines between strands, light along the outside and gloss.
-    line: u32,
-    rim: u32,
-    shine: u32,
-    brow: u32,
-    /// Iris from its dark top to the light at the bottom.
-    iris: [u32; 3],
-    mouth: Mouth,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mouth {
-    Open,
-    Fang,
-    Smile,
+enum Style {
+    /// Long and straight, with a pin.
+    Court,
+    /// To the shoulders, under a wide hat.
+    Hat,
+    /// Tied up high.
+    Tail,
 }
 
-impl Head {
-    /// Hair darkens below the crown and takes the color of the tips there.
-    fn at(&self, y: f32, from: f32, to: f32) -> u32 {
-        let base = between(self.crown, self.hair, (y + 150.0) / 170.0);
-        let t = unit((y - from) / (to - from));
-        between(base, self.tips, t * t)
+/// What makes one character different from the others.
+pub struct Look {
+    style: Style,
+    hair: u32,
+    sheen: u32,
+    strand: u32,
+    rim: u32,
+    /// Iris from its dark top to the light at the bottom.
+    iris: [u32; 3],
+    lips: [u32; 2],
+    coat: u32,
+    lapel: [u32; 2],
+    tie: u32,
+}
+
+/// Night with a moon.
+pub const TSUKIYO: Look = Look {
+    style: Style::Court,
+    hair: rgb(0x131015), sheen: rgb(0x382a35), strand: rgb(0x2c232c), rim: rgb(0xc42c40),
+    iris: [rgb(0x2a0710), rgb(0xb0203a), rgb(0xff8f78)], lips: [rgb(0xb0565e), rgb(0xcf7d80)],
+    coat: rgb(0x17141a), lapel: [rgb(0xa01d30), rgb(0x741525)], tie: rgb(0x1c181f),
+};
+
+/// The new crescent, silver and quiet.
+pub const MIKAZUKI: Look = Look {
+    style: Style::Hat,
+    hair: rgb(0xe4dce3), sheen: rgb(0xfaf7fa), strand: rgb(0xa99dac), rim: rgb(0xc42c40),
+    iris: [rgb(0x2a0710), rgb(0xa51d35), rgb(0xff8f78)], lips: [rgb(0xa85a62), rgb(0xc98184)],
+    coat: rgb(0x17141a), lapel: [rgb(0x221d25), rgb(0x1b171e)], tie: rgb(0x8f1b2d),
+};
+
+/// Deep red, like the sky before the sun.
+pub const AKANE: Look = Look {
+    style: Style::Tail,
+    hair: rgb(0x6e1524), sheen: rgb(0xa23245), strand: rgb(0x430b16), rim: rgb(0xe9ddd6),
+    iris: [rgb(0x2b1408), rgb(0xb9782c), rgb(0xffdf9a)], lips: [rgb(0xa94c50), rgb(0xcb7774)],
+    coat: rgb(0x17141a), lapel: [rgb(0xa01d30), rgb(0x741525)], tie: rgb(0x1c181f),
+};
+
+/// A moon between new and full. The lit side points along the angle.
+pub fn crescent(g: &mut Canvas, center: Point, radius: f32, angle: f32, phase: f32, color: u32) {
+    const HALF: usize = 20;
+    let mut outline = [(0.0, 0.0); HALF * 2];
+    let (c, s) = (cos(angle), sin(angle));
+    for (i, slot) in outline.iter_mut().enumerate() {
+        // Out along the bright edge and back along the border of the shadow.
+        let back = i >= HALF;
+        let t = (if back { 2 * HALF - 1 - i } else { i }) as f32 / (HALF - 1) as f32 * 3.14159;
+        let (x, y) = (sin(t) * radius * if back { 1.0 - 2.0 * phase } else { 1.0 }, -cos(t) * radius);
+        *slot = (center.0 + x * c - y * s, center.1 + x * s + y * c);
+    }
+    g.polygon(&[&outline], |_, _| color);
+}
+
+impl Pen<'_, '_> {
+    fn moon(&mut self, center: Point, radius: f32, angle: f32, phase: f32, color: u32) {
+        let place = self.at(center);
+        crescent(self.g, place, radius * self.scale, angle, phase, color);
     }
 
-    /// Lock of hair with an outline and a few lighter strands.
-    fn lock<const N: usize>(&self, pen: &mut Pen, shape: &[Point; N], from: f32, to: f32) {
-        pen.fill(shape, |p| self.at(p.1, from, to));
-        pen.edge(shape, 2.0, self.line);
-    }
-
-    fn strands(&self, pen: &mut Pen, lines: &[[Point; 4]], width: f32, light: bool) {
-        let color = if light { rgba(self.shine, 130) } else { rgba(self.line, 215) };
-        for line in lines {
-            pen.stroke(line, (0.4, width, 0.4), color);
-        }
-    }
-
-    /// Gloss that follows the crown in broken pieces.
-    fn gloss(&self, pen: &mut Pen) {
-        const PIECES: [[Point; 8]; 4] = [
-            [(-82.0, -62.0), (-82.0, -62.0), (-64.0, -92.0), (-48.0, -102.0), (-50.0, -84.0), (-62.0, -58.0), (-62.0, -58.0), (-70.0, -72.0)],
-            [(-44.0, -104.0), (-22.0, -112.0), (-6.0, -114.0), (-12.0, -92.0), (-28.0, -68.0), (-28.0, -68.0), (-32.0, -88.0), (-44.0, -84.0)],
-            [(2.0, -114.0), (28.0, -111.0), (40.0, -106.0), (40.0, -88.0), (30.0, -72.0), (30.0, -72.0), (22.0, -92.0), (6.0, -92.0)],
-            [(46.0, -103.0), (66.0, -90.0), (84.0, -62.0), (84.0, -62.0), (72.0, -72.0), (64.0, -58.0), (64.0, -58.0), (56.0, -84.0)],
-        ];
-        for piece in &PIECES {
-            pen.fill(piece, |(x, _)| between(self.shine, self.crown, x.abs() / 130.0));
-        }
-    }
-
-    fn eye(&self, pen: &mut Pen, s: f32) {
-        let white = side(s, [(16.0, 27.0), (27.0, 4.0), (45.0, -4.0), (63.0, 5.0), (71.0, 25.0), (63.0, 47.0), (45.0, 56.0), (27.0, 49.0)]);
-        pen.fill(&white, |(_, y)| between(rgb(0xe2b4b4), rgb(0xfffaf7), (y + 4.0) / 24.0));
-        let (x, [top, middle, light]) = (44.5 * s, self.iris);
-        pen.oval((x, 26.5), 20.6, 27.5, |_| rgb(0x26050b));
-        pen.oval((x, 26.5), 18.6, 25.5, |(_, y)| {
-            if y < 26.0 { between(top, middle, (y - 2.0) / 24.0) } else { between(middle, light, (y - 26.0) / 24.0) }
+    fn eye(&mut self, look: &Look, white: &[Point], iris: (Point, f32, f32), lash: &[Point]) {
+        self.fill(white, |(_, y)| between(rgb(0xb7a3ac), rgb(0xf6f1f1), (y + 12.0) / 14.0));
+        let ((cx, cy), rx, ry) = iris;
+        self.oval(iris.0, rx, ry, |(x, y)| {
+            let (dx, dy) = ((x - cx) / rx, (y - cy) / ry);
+            let d = sqrt(dx * dx + dy * dy);
+            // The light in the eye is a crescent, like the moon.
+            let lower = sqrt(dx * dx + (dy + 0.34) * (dy + 0.34));
+            let base = between(look.iris[0], look.iris[1], (dy + 0.75) / 1.3);
+            let lit = between(base, look.iris[2], unit((0.74 - d) * 9.0) * unit((lower - 0.76) * 9.0) * 0.8);
+            let pupil = sqrt(dx * dx * 7.0 + (dy + 0.08) * (dy + 0.08) * 4.6);
+            between(between(lit, look.iris[0], unit((d - 0.8) * 8.0)), rgb(0x12040a), unit((1.02 - pupil) * 6.0))
         });
-        pen.oval((x, 25.0), 7.6, 12.0, |_| rgb(0x1c0308));
-        pen.oval((x, 43.0), 11.5, 6.0, |_| rgba(0xffe4b8, 120));
-        // The light comes from the same direction for both eyes.
-        pen.oval((x - 7.5, 13.5), 6.8, 7.8, |_| rgb(0xffffff));
-        pen.dot((x + 8.0, 36.0), 3.1, rgba(0xffffff, 235));
-        pen.dot((x - 9.0, 39.0), 1.7, rgba(0xffffff, 190));
-        // Upper lashes as one shape with a flick at the outer corner.
-        let lash = side(s, [
-            (12.5, 30.0), (12.5, 30.0), (20.0, 8.0), (43.0, -5.5), (64.0, 4.0), (71.0, 19.0), (75.0, 23.0), (75.0, 23.0),
-            (86.0, 11.0), (86.0, 11.0), (77.0, 5.0), (64.0, -11.0), (42.0, -17.0), (20.0, -6.0),
-        ]);
-        pen.flat(&lash, INK);
-        pen.stroke(&side(s, [(23.0, -19.0), (42.0, -27.0), (64.0, -18.0)]), (0.8, 2.0, 0.8), rgba(0xa85a55, 210));
-        pen.stroke(&side(s, [(31.0, 56.0), (47.0, 59.0), (63.0, 50.0)]), (0.6, 2.0, 1.2), rgba(0x5a1a20, 220));
+        self.dot((cx - rx * 0.36, cy - ry * 0.36), rx * 0.21, rgb(0xffffff));
+        self.dot((cx + rx * 0.42, cy + ry * 0.36), rx * 0.1, rgba(0xffffff, 210));
+        self.flat(lash, INK);
     }
+}
 
-    fn face(&self, pen: &mut Pen) {
-        const OUTLINE: [Point; 14] = [
-            (0.0, -96.0), (58.0, -84.0), (84.0, -40.0), (83.0, 14.0), (75.0, 52.0), (50.0, 90.0), (20.0, 112.0),
-            (0.0, 117.0), (-20.0, 112.0), (-50.0, 90.0), (-75.0, 52.0), (-83.0, 14.0), (-84.0, -40.0), (-58.0, -84.0),
-        ];
-        pen.fill(&OUTLINE, |(x, y)| {
-            // Shadow of the hair, then a soft turn of the cheeks.
-            let cheek = unit((x.abs() - 52.0) / 40.0);
-            between(between(SKIN, WARM, cheek), SHADE, unit((26.0 - y) / 46.0) * 0.55)
-        });
-        pen.edge(&OUTLINE, 2.2, LINE);
-        for s in [-1.0, 1.0] {
-            pen.glow((55.0 * s, 68.0), 25.0, rgb(0xff5a55), 0.55);
-            for i in 0..3 {
-                let x = (47.0 + 7.0 * i as f32) * s;
-                pen.stroke(&[(x + 2.0, 65.0), (x - 2.0, 73.0)], (1.4, 1.6, 0.8), rgba(0xe0554f, 150));
+/// Long hair that falls over the shoulders.
+const BACK: [Point; 18] = [
+    (0.0, -188.0), (76.0, -180.0), (132.0, -138.0), (162.0, -62.0), (173.0, 30.0), (184.0, 140.0), (206.0, 260.0), (226.0, 370.0), (236.0, 480.0), (236.0, 480.0),
+    (-160.0, 480.0), (-160.0, 480.0), (-154.0, 340.0), (-143.0, 220.0), (-138.0, 110.0), (-134.0, 0.0), (-128.0, -80.0), (-88.0, -150.0),
+];
+
+/// Head and shoulders, turned to the left, with the eyes on the viewer.
+pub fn lady(pen: &mut Pen, look: &Look) {
+    // Hair behind everything.
+    match look.style {
+        Style::Court => pen.flat(&BACK, look.hair),
+        Style::Hat => {
+            let bob = [
+                (0.0, -188.0), (76.0, -180.0), (134.0, -138.0), (168.0, -62.0), (184.0, 20.0), (190.0, 90.0), (180.0, 148.0), (150.0, 182.0), (150.0, 182.0), (142.0, 160.0), (112.0, 178.0), (112.0, 178.0),
+                (60.0, 120.0), (-60.0, 120.0), (-112.0, 162.0), (-112.0, 162.0), (-118.0, 138.0), (-146.0, 150.0), (-146.0, 150.0), (-152.0, 80.0), (-142.0, 0.0), (-130.0, -80.0), (-88.0, -150.0),
+            ];
+            pen.part(&bob, between(look.hair, look.strand, 0.45), rgb(0x5d5162), 1.6);
+        }
+        Style::Tail => {
+            let tail = [
+                (60.0, -178.0), (120.0, -214.0), (200.0, -196.0), (252.0, -110.0), (262.0, 20.0), (244.0, 140.0), (262.0, 250.0), (300.0, 330.0), (300.0, 330.0), (232.0, 300.0), (240.0, 360.0), (240.0, 360.0),
+                (190.0, 280.0), (180.0, 170.0), (196.0, 60.0), (190.0, -50.0), (150.0, -120.0), (100.0, -140.0),
+            ];
+            pen.part(&tail, look.hair, look.strand, 1.8);
+            for line in [[(120.0, -190.0), (206.0, -130.0), (224.0, 10.0), (212.0, 160.0)], [(130.0, -200.0), (236.0, -120.0), (246.0, 30.0), (228.0, 190.0)], [(112.0, -172.0), (186.0, -110.0), (206.0, 20.0), (196.0, 150.0)]] {
+                pen.stroke(&line, (0.6, 2.0, 0.6), look.strand);
             }
-            self.eye(pen, s);
-        }
-        pen.stroke(&[(-1.0, 64.0), (2.0, 68.0)], (1.6, 2.4, 1.0), rgb(0xc9776a));
-        if self.mouth == Mouth::Smile {
-            pen.stroke(&[(-14.0, 84.0), (-6.0, 90.0), (0.0, 87.0), (6.0, 90.0), (14.0, 84.0)], (1.2, 2.6, 1.2), rgb(0x8a2a2c));
-            return;
-        }
-        pen.flat(&[(-15.0, 82.0), (-15.0, 82.0), (0.0, 86.0), (15.0, 82.0), (15.0, 82.0), (9.0, 97.0), (0.0, 101.0), (-9.0, 97.0)], rgb(0x8f1626));
-        pen.oval((0.0, 98.0), 7.5, 4.6, |_| rgb(0xff8d85));
-        if self.mouth == Mouth::Fang {
-            pen.flat(&[(6.0, 84.0), (6.0, 84.0), (12.0, 83.0), (12.0, 83.0), (9.0, 91.0), (9.0, 91.0)], rgb(0xffffff));
-        }
-        pen.stroke(&[(-17.0, 81.0), (0.0, 86.0), (17.0, 81.0)], (1.4, 2.4, 1.4), rgb(0x5a1018));
-    }
-
-    /// Brows stay visible through the fringe, as is usual in this style.
-    fn brows(&self, pen: &mut Pen, lift: f32) {
-        for s in [-1.0, 1.0] {
-            pen.stroke(&side(s, [(24.0, -36.0 - lift), (45.0, -45.0 - lift), (69.0, -34.0 - lift)]), (2.2, 3.8, 1.2), rgba(self.brow, 200));
+            pen.stroke(&[(150.0, -196.0), (224.0, -130.0), (238.0, -40.0)], (0.6, 5.0, 0.6), look.sheen);
+            pen.flat(&[(0.0, -188.0), (76.0, -180.0), (132.0, -138.0), (158.0, -62.0), (150.0, 20.0), (120.0, 70.0), (60.0, 90.0), (-60.0, 60.0), (-128.0, 60.0), (-134.0, 0.0), (-128.0, -80.0), (-88.0, -150.0)], look.hair);
         }
     }
-}
+    // Neck with the shadow of the head.
+    pen.flat(&[(-14.0, 88.0), (28.0, 80.0), (68.0, 50.0), (71.0, 104.0), (80.0, 164.0), (56.0, 214.0), (0.0, 214.0), (-24.0, 176.0), (-13.0, 132.0)], SHADE);
+    pen.flat(&[(-14.0, 98.0), (0.0, 106.0), (3.0, 130.0), (-4.0, 164.0), (4.0, 206.0), (4.0, 206.0), (-24.0, 180.0), (-13.0, 134.0)], SKIN);
+    pen.stroke(&[(32.0, 108.0), (30.0, 146.0), (18.0, 186.0)], (0.5, 1.6, 0.5), rgb(0xa87a7a));
 
-/// Camellia with five petals and gold stamens.
-fn camellia(pen: &mut Pen, center: Point, radius: f32) {
-    for i in 0..5 {
-        let mut petal = pen.turned(center, i as f32 * 1.2566 + 0.3, radius / 30.0);
-        let shape = [(0.0, 4.0), (-15.0, -8.0), (-19.0, -24.0), (-8.0, -33.0), (0.0, -29.0), (8.0, -33.0), (19.0, -24.0), (15.0, -8.0)];
-        petal.fill(&shape, |(_, y)| between(rgb(0xff5464), rgb(0xa80f26), (y + 34.0) / 36.0));
-        petal.edge(&shape, 1.5, rgb(0x5c0a16));
-        petal.stroke(&[(0.0, -4.0), (1.0, -16.0), (0.0, -25.0)], (1.4, 1.0, 0.3), rgba(0x7c0c1c, 180));
-    }
-    pen.dot(center, radius * 0.27, rgb(0xb06a12));
-    for i in 0..8 {
-        let turn = i as f32 * 0.785;
-        pen.dot((center.0 + cos(turn) * radius * 0.2, center.1 + sin(turn) * radius * 0.2), radius * 0.075, rgb(0xffd66b));
-    }
-}
-
-/// Round paper lantern with ribs, caps, a flower crest and a tassel.
-fn lantern(pen: &mut Pen, center: Point, size: f32, lit: f32) {
-    pen.glow(center, size * 3.2, rgb(0xff6a2a), 0.5 * lit);
-    let mut pen = pen.turned(center, 0.03, size / 50.0);
-    let shell = [
-        (0.0, -46.0), (28.0, -42.0), (47.0, -22.0), (50.0, 0.0), (47.0, 22.0), (28.0, 42.0),
-        (0.0, 46.0), (-28.0, 42.0), (-47.0, 22.0), (-50.0, 0.0), (-47.0, -22.0), (-28.0, -42.0),
-    ];
-    let (heart, paper) = (between(rgb(0xc03028), rgb(0xffe79a), lit), between(rgb(0x4c0a14), rgb(0xd81f2c), lit));
-    pen.fill(&shell, |(x, y)| {
-        let d = sqrt(x * x + y * y) / 52.0;
-        between(heart, paper, d * d * 1.15)
-    });
-    for y in [-30.0, -15.0, 0.0, 15.0, 30.0f32] {
-        let half = 50.0 * sqrt(unit(1.0 - y * y / 2300.0));
-        pen.stroke(&[(-half, y), (0.0, y + 6.0), (half, y)], (1.0, 1.8, 1.0), rgba(0x7c0c18, 170));
-    }
-    pen.edge(&shell, 2.0, rgb(0x5a0c14));
-    for i in 0..5 {
-        let turn = i as f32 * 1.2566 - 1.5708;
-        pen.dot((cos(turn) * 12.0, 2.0 + sin(turn) * 12.0), 7.6, rgb(0x8a0f1c));
-    }
-    pen.dot((0.0, 2.0), 4.4, rgb(0x8a0f1c));
-    for y in [-51.0, 45.0] {
-        let cap = [(-20.0, y), (-20.0, y), (20.0, y), (20.0, y), (18.0, y + 7.0), (18.0, y + 7.0), (-18.0, y + 7.0), (-18.0, y + 7.0)];
-        pen.part(&cap, rgb(0x1c0a0e), rgb(0xe0a23a), 1.4);
-    }
-    for i in 0..5 {
-        let x = -6.0 + 3.0 * i as f32;
-        pen.stroke(&[(x * 0.4, 52.0), (x, 72.0), (x * 1.3, 90.0)], (1.8, 1.6, 0.8), rgb(0xd62f45));
-    }
-}
-
-/// Lanterns on a cord that sags between two points.
-pub fn lanterns(pen: &mut Pen, from: Point, to: Point, sag: f32, sizes: &[f32]) {
-    let on = |t: f32| (mix(from.0, to.0, t), mix(from.1, to.1, t) + sag * 4.0 * t * (1.0 - t));
-    pen.stroke(&[on(0.0), on(0.2), on(0.4), on(0.6), on(0.8), on(1.0)], (2.4, 2.4, 2.4), rgb(0x3a1218));
-    for (i, &size) in sizes.iter().enumerate() {
-        let (x, y) = on((i as f32 + 0.5) / sizes.len() as f32);
-        pen.stroke(&[(x, y), (x, y + size * 0.35)], (1.8, 1.8, 1.8), rgb(0x3a1218));
-        lantern(pen, (x, y + size * 1.35), size, 1.0);
-    }
-}
-
-fn neck(pen: &mut Pen) {
-    let shape = [(-20.0, 96.0), (-20.0, 96.0), (-22.0, 136.0), (-44.0, 170.0), (0.0, 220.0), (44.0, 170.0), (22.0, 136.0), (20.0, 96.0), (20.0, 96.0)];
-    pen.fill(&shape, |(_, y)| between(SHADE, SKIN, (y - 126.0) / 40.0));
-    pen.edge(&shape, 2.0, LINE);
-}
-
-/// Kimono with crossed lapels under an open jacket.
-fn kimono(pen: &mut Pen, robe: [u32; 2], lapel: [u32; 2], coat: [u32; 3], trim: u32) {
-    let body = [
-        (-46.0, 150.0), (-46.0, 150.0), (-96.0, 178.0), (-112.0, 480.0), (112.0, 480.0), (96.0, 178.0), (46.0, 150.0), (46.0, 150.0),
-        (30.0, 190.0), (0.0, 238.0), (0.0, 238.0), (-30.0, 190.0),
-    ];
-    pen.fill(&body, |(_, y)| between(robe[0], robe[1], (y - 150.0) / 200.0));
-    for s in [1.0, -1.0] {
-        let shape = side(s, [
-            (-40.0, 142.0), (-40.0, 142.0), (-20.0, 190.0), (24.0, 262.0), (24.0, 262.0), (4.0, 288.0), (4.0, 288.0), (-46.0, 212.0), (-60.0, 154.0), (-60.0, 154.0),
-        ]);
-        pen.fill(&shape, |(_, y)| between(lapel[0], lapel[1], (y - 140.0) / 150.0));
-        pen.edge(&shape, 2.0, rgb(0x3a0710));
-        pen.stroke(&side(s, [(-42.0, 146.0), (-22.0, 194.0), (20.0, 262.0)]), (2.6, 2.6, 2.6), rgb(0xfff0e2));
-    }
-    // Sash with a gold cord.
-    let sash = [(-90.0, 330.0), (-90.0, 330.0), (0.0, 338.0), (90.0, 330.0), (90.0, 330.0), (92.0, 420.0), (92.0, 420.0), (0.0, 430.0), (-92.0, 420.0), (-92.0, 420.0)];
-    pen.part(&sash, lapel[1], rgb(0x3a0710), 2.0);
-    pen.stroke(&[(-92.0, 372.0), (0.0, 380.0), (92.0, 372.0)], (6.0, 6.0, 6.0), trim);
-    for s in [-1.0, 1.0] {
-        let shape = side(s, [
-            (50.0, 146.0), (50.0, 146.0), (104.0, 164.0), (146.0, 200.0), (170.0, 290.0), (192.0, 480.0), (192.0, 480.0), (62.0, 480.0), (62.0, 480.0), (66.0, 320.0), (60.0, 220.0),
-        ]);
-        pen.fill(&shape, |(x, y)| {
-            let fold = unit(0.5 + 0.5 * sin(x.abs() * 0.075 - y * 0.012));
-            between(between(coat[0], coat[1], fold), coat[2], (y - 250.0) / 260.0)
-        });
-        pen.edge(&shape, 2.4, rgb(0x2a060c));
-        pen.stroke(&side(s, [(52.0, 148.0), (62.0, 222.0), (68.0, 320.0), (64.0, 480.0)]), (6.0, 7.0, 7.0), rgb(0x14080b));
-        pen.stroke(&side(s, [(57.0, 150.0), (67.0, 222.0), (73.0, 320.0), (69.0, 480.0)]), (1.6, 1.8, 1.8), trim);
-        pen.stroke(&side(s, [(118.0, 196.0), (128.0, 280.0), (122.0, 380.0)]), (0.6, 3.0, 1.0), rgba(0x2a060c, 220));
-        pen.stroke(&side(s, [(146.0, 214.0), (160.0, 300.0), (176.0, 400.0)]), (0.6, 2.2, 0.6), rgba(0xff8a92, 110));
-        // Cloud marks along the hem.
-        for (x, y, size) in [(108.0, 330.0, 0.9), (146.0, 392.0, 1.1), (96.0, 430.0, 0.8)] {
-            let mut mark = pen.turned((x * s, y), 0.0, size);
-            for (points, wide) in [
-                ([(-20.0, 8.0), (-26.0, -4.0), (-14.0, -12.0), (-4.0, -4.0), (-12.0, 2.0)], 2.6),
-                ([(-22.0, 9.0), (2.0, 11.0), (24.0, 8.0), (22.0, -6.0), (9.0, -8.0)], 2.6),
-            ] {
-                mark.stroke(&points, (1.0, wide, 0.8), rgba(trim, 210));
-            }
-        }
-    }
-}
-
-/// Akari carries the light: long black hair, a camellia and a red jacket.
-pub fn akari(pen: &mut Pen) {
-    let look = Head {
-        crown: rgb(0x3a1620), hair: rgb(0x150a0e), tips: rgb(0xc01c34), line: rgb(0x5e1522), rim: rgb(0xd62f45), shine: rgb(0xff6472),
-        brow: rgb(0x2b0c12), iris: [rgb(0x4a0512), rgb(0xc8142e), rgb(0xff9a5a)], mouth: Mouth::Open,
-    };
-    const BACK: [Point; 25] = [
-        (0.0, -140.0), (60.0, -130.0), (100.0, -92.0), (116.0, -20.0), (122.0, 70.0), (134.0, 150.0), (156.0, 240.0), (152.0, 300.0),
-        (178.0, 368.0), (178.0, 368.0), (136.0, 340.0), (118.0, 392.0), (118.0, 392.0), (84.0, 340.0), (0.0, 330.0),
-        (-84.0, 340.0), (-118.0, 392.0), (-118.0, 392.0), (-136.0, 340.0), (-178.0, 368.0), (-178.0, 368.0), (-152.0, 300.0),
-        (-150.0, 220.0), (-126.0, 90.0), (-114.0, -20.0),
-    ];
-    pen.fill(&BACK, |p| look.at(p.1, 60.0, 360.0));
-    pen.edge(&BACK, 2.4, look.rim);
-    look.strands(pen, &[
-        [(108.0, 40.0), (114.0, 140.0), (136.0, 240.0), (134.0, 330.0)], [(98.0, 60.0), (102.0, 160.0), (112.0, 260.0), (112.0, 370.0)],
-        [(-106.0, 40.0), (-114.0, 140.0), (-134.0, 240.0), (-134.0, 330.0)], [(-98.0, 60.0), (-100.0, 160.0), (-110.0, 260.0), (-112.0, 370.0)],
-    ], 2.2, true);
-    neck(pen);
-    kimono(pen, [rgb(0x2a1118), rgb(0x12080b)], [rgb(0xe03048), rgb(0x9a1228)], [rgb(0xc41a34), rgb(0x8c1026), rgb(0x3c0812)], rgb(0xe9a63a));
-    let mut pen = pen.turned((0.0, 0.0), -0.05, 1.0);
-    look.face(&mut pen);
-    for s in [-1.0, 1.0] {
-        look.lock(&mut pen, &side(s, [
-            (72.0, -40.0), (98.0, -20.0), (106.0, 40.0), (104.0, 100.0), (112.0, 158.0), (96.0, 204.0), (96.0, 204.0), (86.0, 150.0), (78.0, 96.0), (86.0, 30.0),
-        ]), 30.0, 215.0);
-        look.strands(&mut pen, &[side(s, [(88.0, 0.0), (94.0, 60.0), (92.0, 120.0), (97.0, 190.0)])], 2.0, true);
-    }
-    const FRINGE: [Point; 33] = [
-        (-88.0, 50.0), (-88.0, 50.0), (-104.0, 0.0), (-106.0, -60.0), (-84.0, -112.0), (-44.0, -144.0), (6.0, -154.0), (56.0, -142.0),
-        (92.0, -108.0), (108.0, -56.0), (104.0, 4.0), (90.0, 48.0), (90.0, 48.0), (84.0, 6.0), (74.0, -30.0), (66.0, -6.0), (52.0, 6.0),
-        (52.0, 6.0), (50.0, -26.0), (38.0, -60.0), (26.0, -28.0), (4.0, -4.0), (4.0, -4.0), (6.0, -36.0), (2.0, -64.0), (-14.0, -32.0), (-40.0, 2.0), (-40.0, 2.0),
-        (-34.0, -30.0), (-36.0, -54.0), (-58.0, -20.0), (-72.0, 14.0), (-78.0, 24.0),
-    ];
-    pen.fill(&FRINGE, |p| look.at(p.1, 900.0, 901.0));
-    look.gloss(&mut pen);
-    pen.edge(&FRINGE, 2.2, look.line);
-    look.strands(&mut pen, &[
-        [(4.0, -150.0), (18.0, -112.0), (22.0, -70.0), (10.0, -14.0)], [(8.0, -150.0), (46.0, -118.0), (60.0, -66.0), (54.0, -4.0)],
-        [(12.0, -151.0), (70.0, -118.0), (90.0, -60.0), (90.0, 20.0)], [(0.0, -150.0), (-26.0, -112.0), (-22.0, -66.0), (-34.0, -10.0)],
-        [(-4.0, -150.0), (-56.0, -118.0), (-66.0, -66.0), (-66.0, -6.0)], [(-8.0, -150.0), (-78.0, -112.0), (-94.0, -56.0), (-86.0, 20.0)],
-    ], 1.8, false);
-    look.brows(&mut pen, 0.0);
-    // A small curl on top.
-    pen.stroke(&[(2.0, -150.0), (10.0, -176.0), (34.0, -184.0), (48.0, -170.0)], (7.0, 5.0, 0.6), look.crown);
-    pen.stroke(&[(0.0, -152.0), (8.0, -178.0), (34.0, -187.0), (49.0, -171.0)], (1.2, 1.6, 0.6), look.rim);
-    camellia(&mut pen, (88.0, -88.0), 29.0);
-}
-
-/// Hotaru is the dragon's friend: white hair, small horns and a black hoodie.
-pub fn hotaru(pen: &mut Pen) {
-    let look = Head {
-        crown: rgb(0xfff6f4), hair: rgb(0xf3dfe0), tips: rgb(0xe0304a), line: rgb(0xa8606c), rim: rgb(0xffffff), shine: rgb(0xffffff),
-        brow: rgb(0x9a5560), iris: [rgb(0x5a0a10), rgb(0xe02a30), rgb(0xffc25a)], mouth: Mouth::Fang,
-    };
-    const BACK: [Point; 21] = [
-        (0.0, -142.0), (64.0, -132.0), (108.0, -92.0), (126.0, -20.0), (134.0, 50.0), (150.0, 104.0), (150.0, 104.0), (126.0, 96.0), (130.0, 146.0), (130.0, 146.0),
-        (92.0, 118.0), (0.0, 124.0), (-92.0, 118.0), (-130.0, 146.0), (-130.0, 146.0), (-126.0, 96.0), (-150.0, 104.0), (-150.0, 104.0), (-134.0, 50.0), (-126.0, -20.0), (-108.0, -92.0),
-    ];
-    pen.fill(&BACK, |p| between(look.at(p.1, 20.0, 150.0), rgb(0x9a4a5a), 0.35));
-    pen.edge(&BACK, 2.2, look.line);
-    // The hood lies around the neck.
-    let hood = [(0.0, 112.0), (70.0, 106.0), (122.0, 130.0), (128.0, 172.0), (70.0, 204.0), (0.0, 214.0), (-70.0, 204.0), (-128.0, 172.0), (-122.0, 130.0), (-70.0, 106.0)];
-    pen.fill(&hood, |(_, y)| between(rgb(0x8c1026), rgb(0x3a0812), (y - 110.0) / 90.0));
-    pen.edge(&hood, 2.4, rgb(0x14070b));
-    neck(pen);
-    let body = [
-        (-62.0, 172.0), (-62.0, 172.0), (-124.0, 190.0), (-160.0, 240.0), (-178.0, 330.0), (-196.0, 480.0), (-196.0, 480.0), (196.0, 480.0), (196.0, 480.0),
-        (178.0, 330.0), (160.0, 240.0), (124.0, 190.0), (62.0, 172.0), (62.0, 172.0), (34.0, 206.0), (0.0, 218.0), (-34.0, 206.0),
-    ];
-    pen.fill(&body, |(x, y)| {
-        let fold = unit(0.5 + 0.5 * sin(x.abs() * 0.06 + y * 0.02));
-        between(between(rgb(0x2c1a20), rgb(0x1a0d12), fold), rgb(0x0e0709), (y - 220.0) / 240.0)
-    });
-    pen.edge(&body, 2.4, rgb(0xb0243a));
-    let shirt = [(-46.0, 170.0), (-46.0, 170.0), (-24.0, 180.0), (0.0, 183.0), (24.0, 180.0), (46.0, 170.0), (46.0, 170.0), (36.0, 204.0), (0.0, 219.0), (-36.0, 204.0)];
-    pen.fill(&shirt, |(_, y)| between(rgb(0xfff1ea), rgb(0xd9b3ac), (y - 172.0) / 44.0));
-    pen.edge(&shirt, 1.8, rgb(0x5c1a24));
-    let (x, y) = pen.at((0.0, 318.0));
-    crate::icons::emblem(pen.g, (x, y), 30.0 * pen.scale);
-    for s in [-1.0, 1.0] {
-        // Red sleeves with two white stripes.
-        let sleeve = side(s, [(118.0, 192.0), (118.0, 192.0), (158.0, 236.0), (178.0, 330.0), (196.0, 480.0), (196.0, 480.0), (124.0, 480.0), (124.0, 480.0), (120.0, 330.0)]);
-        pen.fill(&sleeve, |(_, y)| between(rgb(0xc81e36), rgb(0x52101c), (y - 200.0) / 280.0));
-        pen.edge(&sleeve, 2.0, rgb(0x3a0812));
-        for shift in [0.0, 11.0] {
-            pen.stroke(&side(s, [(138.0 + shift, 212.0 + shift), (158.0 + shift, 320.0), (168.0 + shift, 470.0)]), (3.4, 3.8, 3.8), rgba(0xfff0ea, 220));
-        }
-        // Drawstrings with gold ends.
-        pen.stroke(&side(s, [(30.0, 204.0), (34.0, 250.0), (30.0, 300.0)]), (3.4, 3.4, 3.4), rgb(0xf6e6e0));
-        pen.stroke(&side(s, [(30.0, 298.0), (29.6, 314.0)]), (6.0, 6.0, 6.0), rgb(0xe9a63a));
-        let collar = side(s, [(20.0, 208.0), (58.0, 170.0), (92.0, 158.0), (104.0, 176.0), (66.0, 214.0), (24.0, 232.0)]);
-        pen.fill(&collar, |(_, y)| between(rgb(0x43222b), rgb(0x1c0f14), (y - 160.0) / 70.0));
-        pen.edge(&collar, 2.2, rgb(0xb0243a));
-    }
-    let mut pen = pen.turned((0.0, 0.0), 0.06, 1.0);
-    // Horns grow out of the crown behind the fringe.
-    for s in [-1.0, 1.0] {
-        let horn = side(s, [(46.0, -128.0), (46.0, -128.0), (62.0, -168.0), (98.0, -194.0), (98.0, -194.0), (100.0, -158.0), (84.0, -112.0), (84.0, -112.0)]);
-        pen.fill(&horn, |(_, y)| between(rgb(0xffd98a), rgb(0xa3142a), (y + 194.0) / 76.0));
-        pen.edge(&horn, 2.2, rgb(0x4a0c16));
-        for i in 0..3 {
-            let y = -132.0 - 13.0 * i as f32;
-            let x = 54.0 + 7.0 * i as f32;
-            pen.stroke(&side(s, [(x, y - 4.0), (x + 14.0, y + 1.0), (x + 26.0 - 4.0 * i as f32, y + 3.0)]), (0.8, 1.8, 0.8), rgba(0x5c0c16, 190));
-        }
-    }
-    look.face(&mut pen);
-    for s in [-1.0, 1.0] {
-        look.lock(&mut pen, &side(s, [
-            (70.0, -44.0), (100.0, -26.0), (112.0, 24.0), (112.0, 74.0), (124.0, 118.0), (124.0, 118.0), (98.0, 100.0), (92.0, 140.0), (92.0, 140.0), (78.0, 88.0), (84.0, 30.0),
-        ]), 10.0, 140.0);
-        look.strands(&mut pen, &[side(s, [(90.0, -6.0), (98.0, 34.0), (94.0, 74.0), (94.0, 122.0)])], 1.8, false);
-    }
-    const FRINGE: [Point; 35] = [
-        (-90.0, 36.0), (-90.0, 36.0), (-108.0, -10.0), (-110.0, -66.0), (-86.0, -116.0), (-46.0, -146.0), (0.0, -154.0), (50.0, -145.0),
-        (90.0, -112.0), (110.0, -62.0), (106.0, -6.0), (90.0, 40.0), (90.0, 40.0), (86.0, 0.0), (76.0, 12.0), (76.0, 12.0), (72.0, -26.0), (60.0, -52.0),
-        (52.0, -20.0), (32.0, 6.0), (32.0, 6.0), (34.0, -28.0), (28.0, -58.0), (14.0, -26.0), (-10.0, 4.0), (-10.0, 4.0), (-6.0, -30.0), (-12.0, -60.0),
-        (-30.0, -28.0), (-54.0, 6.0), (-54.0, 6.0), (-52.0, -28.0), (-60.0, -46.0), (-74.0, -14.0), (-84.0, 6.0),
-    ];
-    pen.fill(&FRINGE, |(x, y)| {
-        let shade = unit((y + 40.0) / 60.0) * 0.4 + unit((x.abs() - 70.0) / 50.0) * 0.25;
-        between(rgb(0xfff8f6), rgb(0xe6b8bf), shade)
-    });
-    // Rosy shadow bands instead of gloss, because white hair cannot shine brighter.
-    for (points, width) in [
-        ([(-90.0, -58.0), (-66.0, -92.0), (-34.0, -108.0), (-6.0, -112.0)], 7.0),
-        ([(4.0, -112.0), (36.0, -107.0), (66.0, -90.0), (90.0, -56.0)], 7.0),
+    // Coat, shirt and tie.
+    let mut body = pen.turned((0.0, -28.0), 0.0, 1.0);
+    let sleeve = [(104.0, 180.0), (172.0, 212.0), (250.0, 244.0), (290.0, 326.0), (306.0, 520.0), (306.0, 520.0), (20.0, 520.0), (20.0, 520.0), (24.0, 300.0), (60.0, 250.0)];
+    for half in [
+        &[(-40.0, 206.0), (-90.0, 228.0), (-160.0, 252.0), (-204.0, 318.0), (-222.0, 520.0), (-222.0, 520.0), (30.0, 520.0), (30.0, 520.0), (30.0, 300.0), (-10.0, 250.0)][..],
+        &sleeve[..],
     ] {
-        pen.stroke(&points, (0.8, width, 0.8), rgba(0xf0a8b4, 150));
+        body.flat(half, look.coat);
     }
-    pen.edge(&FRINGE, 2.2, look.line);
-    look.strands(&mut pen, &[
-        [(2.0, -150.0), (20.0, -114.0), (30.0, -72.0), (24.0, -8.0)], [(6.0, -150.0), (50.0, -120.0), (70.0, -70.0), (66.0, -6.0)],
-        [(8.0, -151.0), (74.0, -118.0), (96.0, -60.0), (94.0, 12.0)], [(-2.0, -150.0), (-20.0, -112.0), (-18.0, -70.0), (-20.0, -10.0)],
-        [(-6.0, -150.0), (-52.0, -118.0), (-62.0, -70.0), (-60.0, -8.0)], [(-8.0, -150.0), (-80.0, -112.0), (-98.0, -56.0), (-92.0, 12.0)],
-    ], 1.6, false);
-    look.brows(&mut pen, 2.0);
-    // One red streak in the fringe.
-    pen.fill(&[(-30.0, -28.0), (-30.0, -28.0), (-24.0, -78.0), (-8.0, -130.0), (-8.0, -130.0), (-34.0, -96.0), (-52.0, -40.0), (-54.0, 4.0), (-54.0, 4.0)], |(_, y)| {
-        between(rgba(0xff5a6a, 120), rgb(0xe0304a), (y + 130.0) / 100.0)
-    });
-}
+    for fold in [[(-150.0, 262.0), (-136.0, 330.0), (-142.0, 420.0)], [(236.0, 256.0), (216.0, 330.0), (222.0, 420.0)], [(176.0, 226.0), (160.0, 300.0), (150.0, 400.0)]] {
+        body.stroke(&fold, (0.6, 2.2, 0.6), rgb(0x2a232d));
+    }
+    body.stroke(&[(150.0, 200.0), (214.0, 226.0), (256.0, 250.0), (288.0, 322.0), (302.0, 430.0)], (0.4, 2.4, 1.6), look.rim);
+    body.flat(&[(-40.0, 190.0), (0.0, 206.0), (30.0, 228.0), (70.0, 200.0), (104.0, 170.0), (110.0, 230.0), (60.0, 330.0), (24.0, 380.0), (-10.0, 320.0), (-46.0, 230.0)], rgb(0xb9aeb9));
+    let tie = [(12.0, 238.0), (36.0, 238.0), (36.0, 238.0), (32.0, 260.0), (32.0, 260.0), (52.0, 400.0), (52.0, 400.0), (6.0, 400.0), (6.0, 400.0), (16.0, 260.0), (16.0, 260.0)];
+    body.part(&tie, look.tie, rgb(0x3a3039), 1.2);
+    let left = [(-38.0, 178.0), (-38.0, 178.0), (-10.0, 200.0), (22.0, 238.0), (22.0, 238.0), (-8.0, 274.0), (-8.0, 274.0), (-46.0, 226.0), (-48.0, 198.0)];
+    let right = [(98.0, 158.0), (98.0, 158.0), (118.0, 186.0), (104.0, 236.0), (54.0, 280.0), (54.0, 280.0), (24.0, 238.0), (24.0, 238.0), (66.0, 206.0)];
+    body.part(&left, rgb(0xf4f0f3), rgb(0x3a2f39), 1.6);
+    body.part(&right, rgb(0xf4f0f3), rgb(0x3a2f39), 1.6);
+    body.flat(&[(98.0, 160.0), (98.0, 160.0), (66.0, 206.0), (24.0, 238.0), (24.0, 238.0), (38.0, 250.0), (80.0, 220.0), (106.0, 186.0)], rgb(0xcfc5d0));
+    for (lapel, shade) in [
+        (&[(-47.0, 206.0), (-47.0, 206.0), (-8.0, 274.0), (-8.0, 274.0), (16.0, 372.0), (16.0, 372.0), (-34.0, 330.0), (-34.0, 330.0), (-58.0, 312.0), (-58.0, 312.0), (-84.0, 236.0), (-84.0, 236.0)][..], look.lapel[0]),
+        (&[(116.0, 186.0), (116.0, 186.0), (104.0, 236.0), (54.0, 280.0), (54.0, 280.0), (36.0, 376.0), (36.0, 376.0), (104.0, 336.0), (104.0, 336.0), (118.0, 306.0), (118.0, 306.0), (152.0, 208.0), (152.0, 208.0)][..], look.lapel[1]),
+    ] {
+        body.part(lapel, shade, rgb(0x210a10), 1.6);
+    }
+    body.dot((24.0, 249.0), 11.0, rgb(0x1a161d));
+    body.moon((24.0, 249.0), 9.0, 2.6, 0.3, rgb(0xe9e2ea));
 
-/// Tsubaki waits under an umbrella: red twin tails, gold eyes, a black jacket.
-pub fn tsubaki(pen: &mut Pen) {
-    let look = Head {
-        crown: rgb(0xd62a40), hair: rgb(0x8e1226), tips: rgb(0xff8a5a), line: rgb(0x4a0813), rim: rgb(0xff6a78), shine: rgb(0xffa3a0),
-        brow: rgb(0x6a0e1c), iris: [rgb(0x5a2606), rgb(0xe08a1a), rgb(0xffe08a)], mouth: Mouth::Smile,
-    };
-    for s in [-1.0, 1.0] {
-        // Twin tails fall in front of the umbrella and behind the shoulders.
-        let tail = side(s, [
-            (92.0, -78.0), (132.0, -96.0), (176.0, -60.0), (192.0, 20.0), (186.0, 110.0), (206.0, 190.0), (196.0, 262.0), (196.0, 262.0), (180.0, 214.0), (162.0, 286.0), (162.0, 286.0),
-            (156.0, 206.0), (136.0, 128.0), (140.0, 40.0), (124.0, -26.0), (98.0, -44.0),
-        ]);
-        pen.fill(&tail, |p| look.at(p.1, 40.0, 290.0));
-        pen.edge(&tail, 2.2, look.line);
-        look.strands(pen, &[
-            side(s, [(120.0, -78.0), (160.0, -30.0), (166.0, 70.0), (176.0, 200.0)]), side(s, [(112.0, -64.0), (144.0, -10.0), (150.0, 90.0), (160.0, 240.0)]),
-        ], 2.4, true);
+    // The head leans a little.
+    let mut pen = pen.turned((0.0, 0.0), 0.05, 1.0);
+    let face = [
+        (-66.0, -120.0), (-94.0, -70.0), (-98.0, -34.0), (-92.0, -4.0), (-95.0, 22.0), (-88.0, 52.0), (-71.0, 83.0), (-51.0, 107.0), (-37.0, 115.0), (-21.0, 112.0),
+        (18.0, 92.0), (56.0, 60.0), (86.0, 24.0), (100.0, -14.0), (104.0, -70.0), (60.0, -130.0), (0.0, -140.0),
+    ];
+    pen.part(&face, SKIN, rgb(0x5a333a), 1.6);
+    // Shadow of the fringe and of the long lock beside the face.
+    pen.flat(&[
+        (-95.0, -70.0), (-97.0, -34.0), (-94.0, -18.0), (-72.0, -27.0), (-40.0, -22.0), (-8.0, -30.0), (28.0, -26.0), (60.0, -26.0), (72.0, 4.0), (70.0, 38.0), (52.0, 64.0), (52.0, 64.0),
+        (85.0, 24.0), (99.0, -14.0), (103.0, -70.0), (40.0, -110.0), (-40.0, -110.0),
+    ], SHADE);
+
+    pen.eye(look, &[(-18.0, 13.0), (-18.0, 13.0), (-6.0, -6.0), (18.0, -17.0), (44.0, -13.0), (66.0, 6.0), (66.0, 6.0), (50.0, 20.0), (22.0, 25.0), (0.0, 21.0)],
+        ((25.0, 3.0), 20.0, 22.5),
+        &[(-25.0, 16.0), (-25.0, 16.0), (-13.0, -4.0), (12.0, -20.0), (44.0, -20.0), (68.0, -7.0), (95.0, -17.0), (95.0, -17.0), (79.0, 5.0), (66.0, 10.0), (66.0, 10.0), (46.0, -5.0), (18.0, -7.0), (-4.0, 2.0), (-15.0, 14.0)]);
+    pen.eye(look, &[(-47.0, 11.0), (-47.0, 11.0), (-55.0, -7.0), (-69.0, -14.0), (-83.0, -9.0), (-91.0, 4.0), (-91.0, 4.0), (-83.0, 17.0), (-68.0, 21.0), (-54.0, 17.0)],
+        ((-66.0, 3.0), 14.0, 20.5),
+        &[(-43.0, 15.0), (-43.0, 15.0), (-49.0, -1.0), (-59.0, -13.0), (-73.0, -17.0), (-88.0, -13.0), (-103.0, -13.0), (-103.0, -13.0), (-94.0, 2.0), (-90.0, 6.0), (-90.0, 6.0), (-82.0, -3.0), (-70.0, -7.0), (-58.0, -3.0), (-49.0, 7.0)]);
+    for lash in [[(62.0, -10.0), (72.0, -18.0), (79.0, -28.0)], [(48.0, -18.0), (55.0, -25.0), (59.0, -34.0)], [(-85.0, -13.0), (-92.0, -19.0), (-96.0, -27.0)]] {
+        pen.stroke(&lash, (2.6, 1.5, 0.3), INK);
     }
-    const BACK: [Point; 10] = [(0.0, -140.0), (70.0, -128.0), (108.0, -80.0), (110.0, 0.0), (96.0, 92.0), (0.0, 116.0), (-96.0, 92.0), (-110.0, 0.0), (-108.0, -80.0), (-70.0, -128.0)];
-    pen.fill(&BACK, |p| between(look.at(p.1, 400.0, 401.0), rgb(0x30060e), 0.4));
-    neck(pen);
-    kimono(pen, [rgb(0x6a0f1e), rgb(0x3a0812)], [rgb(0xf4e2d6), rgb(0xd9b8ae)], [rgb(0x2c161c), rgb(0x160b0f), rgb(0x0c0608)], rgb(0xe9a63a));
-    let mut pen = pen.turned((0.0, 0.0), 0.04, 1.0);
-    look.face(&mut pen);
-    for s in [-1.0, 1.0] {
-        look.lock(&mut pen, &side(s, [
-            (72.0, -44.0), (96.0, -26.0), (102.0, 30.0), (98.0, 84.0), (90.0, 130.0), (90.0, 130.0), (82.0, 84.0), (84.0, 30.0),
-        ]), 20.0, 150.0);
-        // Black ribbons hold the tails.
-        let mut bow = pen.turned((104.0 * s, -84.0), 0.35 * s, 1.0);
-        for t in [-1.0, 1.0] {
-            let loop_ = side(t, [(2.0, 0.0), (2.0, 0.0), (20.0, -22.0), (42.0, -20.0), (42.0, 14.0), (20.0, 14.0)]);
-            bow.part(&loop_, rgb(0x1a0c10), rgb(0xe9a63a), 1.6);
-            bow.stroke(&side(t, [(4.0, 4.0), (16.0, 28.0), (12.0, 52.0)]), (4.0, 9.0, 7.0), rgb(0x1a0c10));
+    pen.stroke(&[(66.0, 10.0), (49.0, 23.0), (22.0, 27.0)], (2.4, 1.4, 0.4), INK);
+    pen.stroke(&[(-90.0, 6.0), (-82.0, 19.0), (-67.0, 23.0)], (1.8, 1.2, 0.4), INK);
+    pen.stroke(&[(-9.0, -18.0), (14.0, -30.0), (42.0, -30.0), (58.0, -23.0)], (0.5, 1.3, 0.4), rgb(0x94666a));
+    pen.stroke(&[(-55.0, -20.0), (-70.0, -26.0), (-84.0, -23.0)], (0.4, 1.1, 0.4), rgb(0x94666a));
+    pen.stroke(&[(-14.0, -50.0), (14.0, -61.0), (50.0, -58.0), (80.0, -43.0)], (3.0, 2.8, 0.8), look.hair);
+    pen.stroke(&[(-52.0, -50.0), (-70.0, -58.0), (-92.0, -48.0)], (2.8, 2.4, 0.8), look.hair);
+    // Nose and mouth.
+    pen.flat(&[(-60.0, 27.0), (-60.0, 27.0), (-67.0, 43.0), (-60.0, 49.0), (-50.0, 46.0), (-50.0, 46.0), (-56.0, 39.0)], rgb(0xe6c8bf));
+    pen.stroke(&[(-63.0, 35.0), (-68.0, 43.0), (-61.0, 48.5)], (0.5, 1.7, 0.8), rgb(0x8c5054));
+    pen.stroke(&[(-57.0, 49.5), (-51.0, 48.0)], (1.1, 1.5, 0.5), rgb(0x8c5054));
+    pen.flat(&[(-72.0, 72.5), (-72.0, 72.5), (-64.0, 68.5), (-57.0, 66.5), (-52.5, 68.0), (-46.0, 66.0), (-29.0, 69.5), (-29.0, 69.5), (-46.0, 75.5), (-54.0, 74.0), (-62.0, 75.5)], look.lips[0]);
+    pen.flat(&[(-68.0, 74.0), (-68.0, 74.0), (-54.0, 75.0), (-33.0, 71.5), (-33.0, 71.5), (-41.0, 80.0), (-54.0, 83.0), (-64.0, 79.5)], look.lips[1]);
+    pen.stroke(&[(-74.0, 71.5), (-62.0, 75.6), (-54.0, 74.0), (-46.0, 75.6), (-25.0, 67.0)], (0.7, 1.9, 0.7), rgb(0x54202a));
+    pen.stroke(&[(-60.0, 78.8), (-54.0, 79.8), (-49.0, 78.8)], (0.4, 1.5, 0.4), rgba(0xffffff, 170));
+    pen.stroke(&[(-59.0, 91.0), (-51.0, 93.0), (-43.0, 90.5)], (0.4, 1.5, 0.4), rgb(0xd9b0aa));
+
+    // Locks beside the face, then the fringe with its uneven points.
+    let near = [
+        (66.0, -80.0), (66.0, -80.0), (120.0, -88.0), (144.0, -20.0), (148.0, 50.0), (142.0, 122.0), (142.0, 122.0), (122.0, 112.0), (116.0, 130.0), (116.0, 130.0), (106.0, 110.0),
+        (86.0, 118.0), (86.0, 118.0), (92.0, 66.0), (90.0, 18.0), (78.0, -26.0),
+    ];
+    let far = [(-102.0, -70.0), (-102.0, -70.0), (-92.0, -36.0), (-94.0, 6.0), (-98.0, 48.0), (-101.0, 96.0), (-101.0, 96.0), (-112.0, 84.0), (-124.0, 104.0), (-124.0, 104.0), (-132.0, 40.0), (-124.0, -30.0)];
+    let line = if look.style == Style::Court { look.hair } else { look.strand };
+    for lock in [&near[..], &far[..]] {
+        pen.part(lock, look.hair, line, 1.4);
+    }
+    let fringe = [
+        (-108.0, -24.0), (-108.0, -24.0), (-122.0, -70.0), (-108.0, -126.0), (-66.0, -172.0), (0.0, -192.0), (70.0, -184.0), (126.0, -144.0), (156.0, -78.0), (160.0, -10.0), (152.0, 30.0), (152.0, 30.0),
+        (92.0, 16.0), (84.0, -16.0), (74.0, -58.0), (74.0, -58.0), (72.0, -40.0), (57.0, -25.0), (57.0, -25.0), (50.0, -42.0), (43.0, -74.0), (43.0, -74.0), (40.0, -48.0), (27.0, -31.0), (27.0, -31.0), (20.0, -44.0),
+        (17.0, -58.0), (17.0, -58.0), (14.0, -44.0), (2.0, -30.0), (2.0, -30.0), (-6.0, -48.0), (-9.0, -80.0), (-9.0, -80.0), (-14.0, -50.0), (-26.0, -34.0), (-26.0, -34.0), (-32.0, -46.0), (-34.0, -60.0), (-34.0, -60.0),
+        (-38.0, -46.0), (-49.0, -31.0), (-49.0, -31.0), (-56.0, -48.0), (-58.0, -76.0), (-58.0, -76.0), (-62.0, -48.0), (-72.0, -34.0), (-72.0, -34.0), (-79.0, -46.0), (-82.0, -60.0), (-82.0, -60.0), (-87.0, -44.0), (-96.0, -30.0), (-96.0, -30.0),
+    ];
+    pen.part(&fringe, look.hair, line, 1.4);
+    pen.flat(&[(74.0, -70.0), (120.0, -90.0), (148.0, -40.0), (150.0, 24.0), (150.0, 24.0), (96.0, 12.0), (96.0, 12.0), (84.0, -30.0)], look.hair);
+    for wisp in [[(66.0, -60.0), (66.0, -34.0), (74.0, -6.0)], [(36.0, -70.0), (36.0, -40.0), (42.0, -18.0)], [(-16.0, -66.0), (-18.0, -40.0), (-12.0, -22.0)], [(-66.0, -66.0), (-65.0, -40.0), (-60.0, -24.0)]] {
+        pen.stroke(&wisp, (2.2, 1.4, 0.3), look.hair);
+    }
+    // Light on the hair in short strokes along the curve of the head.
+    for (x, top, bottom, width) in [
+        (-86.0, -106.0, -78.0, 3.0), (-70.0, -126.0, -86.0, 5.0), (-52.0, -138.0, -104.0, 3.4), (-34.0, -147.0, -96.0, 6.0), (-12.0, -152.0, -112.0, 3.6), (8.0, -153.0, -100.0, 6.4),
+        (30.0, -151.0, -114.0, 3.4), (50.0, -145.0, -96.0, 5.6), (72.0, -134.0, -100.0, 3.4), (90.0, -120.0, -78.0, 4.4),
+    ] {
+        pen.stroke(&[(x * 0.84 + 1.0, top), (x * 0.96, (top + bottom) / 2.0), (x * 1.02, bottom)], (0.6, width, 0.4), look.sheen);
+    }
+    for strand in [
+        [(4.0, -190.0), (24.0, -150.0), (40.0, -110.0), (43.0, -74.0)], [(6.0, -190.0), (50.0, -156.0), (70.0, -110.0), (76.0, -58.0)], [(8.0, -190.0), (82.0, -160.0), (114.0, -110.0), (122.0, -30.0)],
+        [(0.0, -190.0), (-8.0, -150.0), (-10.0, -110.0), (-9.0, -80.0)], [(-4.0, -190.0), (-38.0, -152.0), (-56.0, -112.0), (-58.0, -76.0)], [(-8.0, -190.0), (-68.0, -154.0), (-98.0, -100.0), (-104.0, -40.0)],
+        [(106.0, -40.0), (118.0, 10.0), (120.0, 60.0), (116.0, 118.0)], [(94.0, -30.0), (102.0, 20.0), (104.0, 60.0), (100.0, 108.0)],
+    ] {
+        pen.stroke(&strand, (0.6, 1.3, 0.5), look.strand);
+    }
+    match look.style {
+        // A pin in the shape of the moon.
+        Style::Court => {
+            pen.moon((112.0, -80.0), 18.0, -0.5, 0.26, rgb(0xe9e2ea));
+            pen.stroke(&[(118.0, -63.0), (121.0, -44.0), (120.0, -28.0)], (1.1, 1.1, 1.1), rgb(0xb9aeb9));
+            pen.dot((120.0, -22.0), 4.6, look.rim);
         }
-        bow.dot((0.0, 0.0), 8.0, rgb(0x2a1218));
-        bow.dot((0.0, 0.0), 4.0, rgb(0xe9a63a));
-    }
-    const FRINGE: [Point; 31] = [
-        (-90.0, 34.0), (-90.0, 34.0), (-106.0, -10.0), (-106.0, -64.0), (-84.0, -114.0), (-44.0, -144.0), (0.0, -153.0), (46.0, -144.0),
-        (86.0, -114.0), (108.0, -62.0), (106.0, -8.0), (90.0, 34.0), (90.0, 34.0), (84.0, -10.0), (72.0, 6.0), (72.0, 6.0), (62.0, -34.0),
-        (40.0, -8.0), (12.0, 2.0), (12.0, 2.0), (22.0, -34.0), (24.0, -62.0), (2.0, -38.0), (-34.0, -6.0), (-60.0, 4.0), (-60.0, 4.0), (-52.0, -28.0), (-50.0, -46.0),
-        (-66.0, -22.0), (-80.0, 6.0), (-86.0, 16.0),
-    ];
-    pen.fill(&FRINGE, |p| look.at(p.1, 900.0, 901.0));
-    look.gloss(&mut pen);
-    pen.edge(&FRINGE, 2.2, look.line);
-    look.strands(&mut pen, &[
-        [(20.0, -148.0), (32.0, -112.0), (34.0, -72.0), (18.0, -10.0)], [(26.0, -147.0), (62.0, -116.0), (74.0, -70.0), (70.0, -6.0)],
-        [(18.0, -148.0), (0.0, -110.0), (-10.0, -66.0), (-46.0, -8.0)], [(14.0, -149.0), (-40.0, -120.0), (-62.0, -72.0), (-70.0, -8.0)],
-        [(10.0, -150.0), (-70.0, -118.0), (-94.0, -58.0), (-90.0, 8.0)], [(28.0, -146.0), (80.0, -112.0), (98.0, -56.0), (92.0, 10.0)],
-    ], 1.8, false);
-    look.brows(&mut pen, -1.0);
-}
-
-/// Oil-paper umbrella seen from the inside, with ribs and a black ring.
-pub fn umbrella(pen: &mut Pen, center: Point, radius: f32) {
-    pen.glow(center, radius * 1.5, rgb(0xc01c34), 0.42);
-    let mut pen = pen.turned(center, 0.16, radius / 100.0);
-    const RIBS: usize = 20;
-    let mut rim = [(0.0, 0.0); RIBS];
-    for (i, slot) in rim.iter_mut().enumerate() {
-        let turn = i as f32 * 6.2832 / RIBS as f32;
-        *slot = (cos(turn) * 100.0, sin(turn) * 100.0);
-    }
-    pen.fill(&rim, |(x, y)| {
-        let d = sqrt(x * x + y * y);
-        let paper = between(rgb(0xff5a4a), rgb(0xa50f24), d / 96.0);
-        let ring = unit(3.0 - (d - 70.0).abs());
-        let hem = unit((d - 91.0) / 2.0);
-        between(between(paper, rgb(0x1a070b), ring * 0.85), rgb(0x1a070b), hem * 0.9)
-    });
-    for &(x, y) in &rim {
-        pen.stroke(&[(x * 0.08, y * 0.08), (x * 0.5, y * 0.5), (x, y)], (0.9, 0.7, 0.8), rgba(0x3a0610, 200));
-        pen.dot((x, y), 1.5, rgb(0xe9a63a));
-    }
-    pen.edge(&rim, 0.8, rgb(0xd62f45));
-    pen.dot((0.0, 0.0), 9.0, rgb(0x1a070b));
-}
-
-/// Shrine gate as a dark shape against the glow.
-pub fn gate(pen: &mut Pen, color: u32, rim: u32) {
-    let roof = [
-        (-226.0, -196.0), (-226.0, -196.0), (-120.0, -180.0), (0.0, -174.0), (120.0, -180.0), (226.0, -196.0), (226.0, -196.0), (212.0, -164.0), (212.0, -164.0),
-        (120.0, -150.0), (0.0, -146.0), (-120.0, -150.0), (-212.0, -164.0), (-212.0, -164.0),
-    ];
-    for s in [-1.0, 1.0] {
-        let post = side(s, [(118.0, -156.0), (118.0, -156.0), (142.0, -156.0), (142.0, -156.0), (158.0, 420.0), (158.0, 420.0), (128.0, 420.0), (128.0, 420.0)]);
-        pen.part(&post, color, rim, 1.6);
-    }
-    let beam = [(-176.0, -104.0), (-176.0, -104.0), (176.0, -104.0), (176.0, -104.0), (176.0, -80.0), (176.0, -80.0), (-176.0, -80.0), (-176.0, -80.0)];
-    pen.part(&beam, color, rim, 1.6);
-    let plate = [(-18.0, -148.0), (-18.0, -148.0), (18.0, -148.0), (18.0, -148.0), (16.0, -100.0), (16.0, -100.0), (-16.0, -100.0), (-16.0, -100.0)];
-    pen.part(&plate, color, rim, 1.6);
-    pen.part(&roof, color, rim, 1.8);
-}
-
-/// Bamboo stems with a few leaves, darker with distance.
-pub fn bamboo(pen: &mut Pen, x: f32, width: f32, lean: f32, color: u32, rim: u32) {
-    let on = |t: f32| (x + lean * t * t, 820.0 - 860.0 * t);
-    for i in 0..7 {
-        let (a, b) = (on(i as f32 / 7.0), on((i as f32 + 0.96) / 7.0));
-        pen.stroke(&[a, b], (width, width * 0.92, width), color);
-        pen.stroke(&[(a.0 + width * 0.42, a.1), (b.0 + width * 0.42, b.1)], (1.0, 1.4, 1.0), rim);
-        if i % 2 == 1 {
-            for (dx, dy) in [(58.0, 26.0), (74.0, -10.0), (46.0, 52.0)] {
-                let s = if i % 4 == 1 { 1.0 } else { -1.0 };
-                pen.stroke(&[b, (b.0 + s * dx * 0.5, b.1 + dy * 0.3), (b.0 + s * dx, b.1 + dy)], (0.8, width * 0.55, 0.2), color);
+        Style::Hat => {
+            let mut pen = pen.turned((14.0, -120.0), 0.1, 1.0);
+            let cone = [
+                (-112.0, 0.0), (-112.0, 0.0), (-84.0, -70.0), (-30.0, -128.0), (28.0, -186.0), (90.0, -214.0), (150.0, -196.0), (150.0, -196.0), (118.0, -178.0), (100.0, -130.0), (112.0, -60.0), (128.0, 0.0), (128.0, 0.0),
+                (60.0, 20.0), (-50.0, 20.0),
+            ];
+            pen.part(&cone, rgb(0x18141b), rgb(0x3a3039), 1.6);
+            pen.stroke(&[(20.0, -170.0), (44.0, -120.0), (40.0, -60.0)], (0.6, 2.2, 0.6), rgb(0x2f2731));
+            pen.flat(&[(-110.0, -8.0), (-110.0, -8.0), (-98.0, -40.0), (-98.0, -40.0), (0.0, -22.0), (114.0, -44.0), (114.0, -44.0), (126.0, -6.0), (126.0, -6.0), (10.0, 14.0)], rgb(0x8f1b2d));
+            let brim = [(-232.0, 34.0), (-160.0, -4.0), (-60.0, -14.0), (60.0, -16.0), (170.0, -10.0), (246.0, 24.0), (190.0, 34.0), (80.0, 30.0), (0.0, 34.0), (-90.0, 36.0), (-180.0, 52.0)];
+            pen.part(&brim, rgb(0x18141b), rgb(0x3a3039), 1.6);
+            pen.stroke(&[(246.0, 24.0), (170.0, -10.0), (60.0, -16.0)], (0.4, 2.6, 0.4), look.rim);
+            pen.moon((60.0, -26.0), 17.0, 2.6, 0.24, rgb(0xe9e2ea));
+        }
+        Style::Tail => {
+            // A ribbon holds the hair.
+            for wing in [
+                &[(104.0, -166.0), (104.0, -166.0), (120.0, -214.0), (162.0, -232.0), (162.0, -232.0), (158.0, -196.0), (122.0, -160.0)][..],
+                &[(104.0, -160.0), (104.0, -160.0), (150.0, -150.0), (176.0, -112.0), (176.0, -112.0), (138.0, -118.0), (108.0, -146.0)][..],
+            ] {
+                pen.part(wing, rgb(0x1a161d), rgb(0x3a3039), 1.4);
             }
+            pen.dot((110.0, -160.0), 9.0, rgb(0x2a232d));
         }
     }
 }
 
-/// Petals drift down across the picture.
-pub fn petals(pen: &mut Pen, count: u32) {
-    let mut noise = Noise(0x51ed_270b);
-    for _ in 0..count {
-        let (x, y) = (noise.range(0.0, 1280.0), noise.range(-10.0, 800.0));
-        let (turn, size) = (noise.range(0.0, 6.28), noise.range(0.25, 0.75));
-        let light = noise.next();
-        let mut petal = pen.turned((x, y), turn, size);
-        petal.fill(&[(0.0, 12.0), (0.0, 12.0), (-10.0, 0.0), (-6.0, -14.0), (0.0, -10.0), (6.0, -14.0), (10.0, 0.0)], |(_, y)| {
-            between(rgb(0xff7a86), rgb(0x8a1020), (y + 14.0) / 34.0 + 0.4 * light)
-        });
+/// The moon behind her lights the edge of the hair. Not turned with the head.
+pub fn glint(pen: &mut Pen, look: &Look) {
+    if look.style != Style::Court {
+        return;
+    }
+    pen.stroke(&[(0.0, -188.0), (76.0, -180.0), (132.0, -138.0), (162.0, -62.0), (173.0, 30.0), (182.0, 128.0)], (0.0, 3.0, 0.6), look.rim);
+}
+
+/// A circle of thin lines with the phases of the moon, ticks and a star.
+pub fn circle(g: &mut Canvas, center: Point, radius: f32, color: u32, scale: f32) {
+    let at = |angle: f32, r: f32| (center.0 + sin(angle) * radius * r, center.1 - cos(angle) * radius * r);
+    for (r, width) in [(1.0, 1.6), (0.965, 0.8), (0.8, 0.8), (0.775, 1.6)] {
+        g.ring(center.0, center.1, radius * r, width * scale, color);
+    }
+    for i in 0..72 {
+        let angle = i as f32 / 72.0 * 6.28319;
+        g.line(at(angle, if i % 6 == 0 { 0.935 } else { 0.95 }), at(angle, 0.965), 0.8 * scale, color);
+    }
+    for i in 0..8 {
+        let (x, y) = at(i as f32 / 8.0 * 6.28319, 0.868);
+        let r = radius * 0.042;
+        g.ring(x, y, r, 1.2 * scale, color);
+        let (angle, phase) = if i <= 4 { (0.0, i as f32 / 4.0) } else { (3.14159, (8 - i) as f32 / 4.0) };
+        crescent(g, (x, y), r, angle, phase, color);
+    }
+}
+
+/// A star with seven points, drawn in one line.
+pub fn star(g: &mut Canvas, center: Point, radius: f32, width: f32, color: u32) {
+    let at = |i: usize| {
+        let angle = i as f32 / 7.0 * 6.28319;
+        (center.0 + sin(angle) * radius, center.1 - cos(angle) * radius)
+    };
+    for i in 0..7 {
+        g.line(at(i), at(i + 3), width, color);
     }
 }

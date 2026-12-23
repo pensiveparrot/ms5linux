@@ -5,6 +5,8 @@
 mod buffer;
 #[path = "../boot/crc.rs"]
 mod crc;
+#[path = "../boot/names.rs"]
+mod names;
 #[path = "../desktop/path.rs"]
 mod path;
 #[path = "../boot/text.rs"]
@@ -22,6 +24,17 @@ mod page {
             BUDGET.set(left);
             Some(Self(Box::new([0; 4096])))
         }
+    }
+    /// Neighboring pages as one buffer.
+    pub struct Run(Vec<u8>);
+    impl Run {
+        pub fn take(bytes: usize) -> Option<Self> {
+            let pages = bytes.div_ceil(4096).max(1);
+            BUDGET.set(BUDGET.get().checked_sub(pages)?);
+            Some(Self(vec![0; pages * 4096]))
+        }
+        pub fn view(&self) -> &[u8] { &self.0 }
+        pub fn bytes(&mut self) -> &mut [u8] { &mut self.0 }
     }
     impl Deref for Page {
         type Target = [u8; 4096];
@@ -361,6 +374,8 @@ fn histories<D: Host>(seeds: std::ops::Range<u64>, steps: usize, cuts: bool) {
     for seed in seeds {
         let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (seed + 1).wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mut volume = fresh::<D>(2048);
+        // Half of the runs index even the smallest folders.
+        volume.few = (seed % 2 * 4) as u32;
         let mut model = Model::new();
         for _ in 0..steps {
             let before = volume.device.disk().data.clone();
@@ -506,6 +521,7 @@ fn failures<D: Host>() {
     let mut starved = 0;
     for budget in 0.. {
         let mut volume: Tree<D> = reopen(saved.clone(), 4096).unwrap();
+        volume.few = 0;
         page::BUDGET.set(budget);
         let result = volume.relocate(b"docs", b"moved", b"", false);
         page::BUDGET.set(usize::MAX);
@@ -700,6 +716,80 @@ fn speed() {
     println!("INFO mount {:?} state {:?}", clock.elapsed(), volume.state);
 }
 
+/// Device reads and time per operation in a folder of growing size.
+fn growth(most: u64) {
+    let clock = std::time::Instant::now;
+    let mut volume: Tree = fresh(400_000);
+    volume.make_folder(b"many").unwrap();
+    let name = |i: u64| format!("many/file number {i}").into_bytes();
+    let mut random = Random(77);
+    let mut made = 0;
+    for size in [1_000u64, 4_000, 16_000, 64_000].into_iter().filter(|&n| n <= most) {
+        let start = clock();
+        while made < size - 100 { volume.write(&name(made), b"", true).unwrap(); made += 1 }
+        let filled = start.elapsed();
+        let mut report = String::new();
+        for what in ["create", "look up", "miss", "replace", "rename", "delete"] {
+            volume.device.reads = 0;
+            let start = clock();
+            for i in 0..100 {
+                let any = random.next() % made;
+                match what {
+                    "create" => { volume.write(&name(made), b"", true).unwrap(); made += 1 }
+                    "look up" => { volume.stat(&name(any)).unwrap(); }
+                    "miss" => { volume.stat(&name(any + 1_000_000)).unwrap_err(); }
+                    "replace" => volume.write(&name(any), b"new", false).unwrap(),
+                    "rename" => {
+                        volume.relocate(&name(any), &name(2_000_000 + i), b"", false).unwrap();
+                        volume.relocate(&name(2_000_000 + i), &name(any), b"", false).unwrap();
+                    }
+                    _ => { volume.remove(&name(any), false).unwrap(); volume.write(&name(any), b"", true).unwrap() }
+                }
+            }
+            report += &format!("  {what} {:.1} us {:.1} reads", start.elapsed().as_secs_f64() * 1e4, volume.device.reads as f64 / 100.0);
+        }
+        println!("{size} files, filled in {filled:?}:{report}");
+    }
+}
+
+/// The index of a folder against plain lists, with many equal hashes.
+fn names() {
+    let mut random = Random(5);
+    for round in 0..40u32 {
+        let mut index = names::Names::new(1).unwrap();
+        let (mut known, mut rooms): (Vec<(u32, u32)>, Vec<usize>) = (Vec::new(), Vec::new());
+        let kinds = [3, 700, 1 << 20, 1 << 32][random.below(4)];
+        for _ in 0..[300, 3000, 9000][random.below(3)] {
+            if random.below(3) != 0 || known.is_empty() {
+                let entry = ((random.next() % kinds) as u32, random.below(4000) as u32);
+                assert!(index.add(entry.0, entry.1));
+                known.push(entry);
+            } else {
+                let (hash, block) = known.swap_remove(random.below(known.len()));
+                index.remove(hash, block);
+            }
+            if random.below(20) == 0 {
+                let block = random.below(rooms.len() + 2).min(rooms.len());
+                let free = random.below(4089);
+                if block == rooms.len() { rooms.push(free) } else { rooms[block] = free }
+                assert!(index.set_room(block as u32, free));
+                let need = random.below(4089) + 1;
+                assert_eq!(index.first_room(need), rooms.iter().position(|&r| r >= need).map(|b| b as u32));
+            }
+            if kinds > 3 || random.below(50) == 0 {
+                let hash = if random.below(2) == 0 && !known.is_empty() { known[random.below(known.len())].0 } else { (random.next() % kinds) as u32 };
+                let (mut step, mut found) = (0, Vec::new());
+                while let Some(block) = index.next(hash, &mut step) { found.push(block) }
+                let mut expected: Vec<u32> = known.iter().filter(|k| k.0 == hash).map(|k| k.1).collect();
+                found.sort();
+                expected.sort();
+                assert_eq!(found, expected, "round {round}");
+            }
+        }
+    }
+    println!("PASS names");
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let number = |n: usize, default: u64| std::env::args().nth(n).map_or(default, |v| v.parse().unwrap());
@@ -708,6 +798,7 @@ fn main() {
         "buffered" => histories::<Buffered<Runs>>(number(2, 0)..number(3, 8), 120, false),
         "cuts" => histories::<Buffered<Runs>>(number(2, 100)..number(3, 104), 40, true),
         "speed" => speed(),
+        "growth" => growth(number(2, 16_000)),
         // Write a sample image for the independent reader.
         "image" => {
             let mut random = Random(number(3, 1) * 1234567 + 1);
@@ -739,6 +830,6 @@ fn main() {
             volume.make_folder(b"added by the kernel code").unwrap();
         }
         "driver" => { streams(); runs(); sizes::<Buffered<Runs>>(); failures::<Buffered<Runs>>(); }
-        _ => { sizes::<Disk>(); full(); failures::<Disk>(); damage(); limits(); }
+        _ => { names(); sizes::<Disk>(); full(); failures::<Disk>(); damage(); limits(); }
     }
 }

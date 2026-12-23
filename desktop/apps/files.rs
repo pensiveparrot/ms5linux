@@ -117,6 +117,8 @@ pub struct Files {
     undo_work: Work,
     shown: (Path, u64),
     preview_used: usize,
+    /// The system that the file shown is a program for, if it is one.
+    made_for: &'static str,
     problem: usize,
 }
 
@@ -175,6 +177,7 @@ impl Files {
             undo_work: Work::Back,
             shown: (Path::TOP, 0),
             preview_used: 0,
+            made_for: "",
             problem: abi::OK,
         }
     }
@@ -564,6 +567,14 @@ impl Files {
         if self.earlier() {
             return self.restore(shared);
         }
+        let tag = row.item.tag;
+        if path.in_home() {
+            self.load_preview(&path, tag);
+            if !self.made_for.is_empty() {
+                return shared.ask(Request::Run(path));
+            }
+        }
+        let Some(row) = self.list.get(self.cursor) else { return };
         let plan = row.item.kind == abi::SETTING && shared.find(row.name).is_some_and(|f| content(text_bytes(f)) == Content::Plan);
         shared.ask(if plan { Request::Plan(pack(row.name)) } else { Request::Edit(path) });
     }
@@ -1502,12 +1513,13 @@ impl Files {
             return;
         }
         self.shown = (*path, tag);
-        self.preview_used = 0;
+        (self.preview_used, self.made_for) = (0, "");
         let mut request = abi::Request { path: *path, ..abi::NO_REQUEST };
         if sys::tree(abi::READ, &mut request, self.preview) == abi::OK {
             let bytes = self.preview.get(..request.length as usize).unwrap_or_default();
             let bytes = if request.size > bytes.len() as u64 { whole(bytes) } else { bytes };
             self.preview_used = if plain(bytes) { bytes.len() } else { 0 };
+            self.made_for = made_for(bytes);
         }
     }
 
@@ -1576,8 +1588,13 @@ impl Files {
         let inner = side.shrink(look.u(10));
         let text = text_of(self.preview.get(..self.preview_used).unwrap_or_default());
         if text.is_empty() {
-            let message = if info.size == 0 { "Empty file" } else { "No text to preview" };
-            ui.text(rect(inner.x, inner.y, inner.w, look.u(60)), message, c.muted, Align::Center);
+            let mut message = Text::from(if info.size == 0 { "Empty file" } else { "No text to preview" });
+            if !self.made_for.is_empty() {
+                message = Text::from("Program for ");
+                message.push(self.made_for);
+                ui.text(rect(inner.x, inner.y + look.u(24), inner.w, look.u(60)), "Enter runs it", c.muted, Align::Center);
+            }
+            ui.text(rect(inner.x, inner.y, inner.w, look.u(60)), message.as_str(), c.muted, Align::Center);
             return;
         }
         let mut rest = text;
@@ -1589,6 +1606,18 @@ impl Files {
             rest = rest.get(line.len()..).unwrap_or_default();
         }
         sys::drawn(inner, if text.len() < 2048 { text } else { "" });
+    }
+}
+
+/// The system that a file is a program for, judged by its first bytes. Keep in
+/// step with boot/loader.rs.
+fn made_for(head: &[u8]) -> &'static str {
+    let new = head.get(60..64).and_then(<[u8]>::first_chunk).map_or(0, |b| u32::from_le_bytes(*b) as usize);
+    match head {
+        [0x7f, b'E', b'L', b'F', 2, 1, ..] => "Linux",
+        [0xcf, 0xfa, 0xed, 0xfe, ..] => "macOS",
+        [b'M', b'Z', ..] if head.get(new..).is_some_and(|rest| rest.starts_with(b"PE\0\0")) => "Windows",
+        _ => "",
     }
 }
 

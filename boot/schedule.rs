@@ -2,6 +2,7 @@
 //! shell and desktop can give up the CPU while they wait for input. The desktop
 //! runs between the turns of other tasks so input stays responsive under load.
 //! All scheduler state changes run with maskable interrupts off.
+use crate::foreign::{Outcome, Program};
 use crate::process::{Space, SLOTS};
 use crate::task::{BASE, SHELL_ENTRY};
 use core::{
@@ -32,9 +33,24 @@ const EMPTY: Context = Context {
 };
 
 static mut SHELL: Context = EMPTY;
+/// Memory of a child: a small program of this system or one made for another.
+enum Memory {
+    Own(Space),
+    Foreign(Program),
+}
+
+impl Memory {
+    fn root(&self) -> usize {
+        match self {
+            Self::Own(space) => space.root(),
+            Self::Foreign(program) => program.root(),
+        }
+    }
+}
+
 struct Child {
     context: Context,
-    space: Option<Space>,
+    space: Option<Memory>,
     mode: usize,
     tls_offset: usize,
     preempted: bool,
@@ -68,6 +84,13 @@ static mut SHELL_OFFSET: usize = 0;
 static mut RESTARTING: bool = false;
 // The shell sleeps in user context while the desktop owns the screen.
 static mut SHELL_WAITING: bool = false;
+// The shell waits for the foreign program that it started.
+static mut WATCHING: bool = false;
+/// The program asked for something with the fast call instruction.
+const CALL: usize = 1 << 62;
+/// The program ended by itself with the exit code below this bit.
+const EXITED: usize = 1 << 32;
+const INTERRUPTED: usize = EXITED | 130;
 // Most recent task other than the desktop. Keeps round-robin order fair.
 static mut LAST: usize = 0;
 // Requests a context switch on return from the current system call.
@@ -113,6 +136,78 @@ pub unsafe fn reset_shell_tls() {
 // A second shell fault before reaching input means boot is looping.
 pub unsafe fn shell_ready() {
     RESTARTING = false;
+}
+
+/// The foreign program that is running now.
+unsafe fn foreign() -> Option<&'static mut Program> {
+    match (*addr_of_mut!(CHILDREN)).get_mut(CURRENT.wrapping_sub(1))?.space.as_mut()? {
+        Memory::Foreign(program) => Some(program),
+        Memory::Own(_) => None,
+    }
+}
+
+/// Change to the kernel's own tables if a foreign program was interrupted.
+pub unsafe fn enter() -> usize {
+    let tables: usize;
+    asm!("mov {}, cr3", out(reg) tables, options(nostack, preserves_flags));
+    if tables != SHELL_ROOT && foreign().is_some() {
+        asm!("mov cr3, {}", in(reg) SHELL_ROOT, options(nostack));
+    }
+    tables
+}
+
+pub unsafe fn leave(tables: usize) {
+    if foreign().is_some() {
+        asm!("mov cr3, {}", in(reg) tables, options(nostack));
+    }
+}
+
+pub unsafe fn is_foreign() -> bool {
+    foreign().is_some()
+}
+
+/// Start a program that was made for another system.
+pub unsafe fn start(program: Program) {
+    reset_children();
+    let c = &mut CHILDREN[0];
+    initialize(&mut c.context, program.entry);
+    c.context.rsp = program.stack;
+    c.mode = 6;
+    c.space = Some(Memory::Foreign(program));
+}
+
+/// The shell sleeps until its program has ended and then tells why.
+pub unsafe fn watch() -> usize {
+    if running() {
+        if !crate::input::interrupted() {
+            WATCHING = true;
+            YIELD = true;
+            return usize::MAX;
+        }
+        reset_children();
+        crate::serial::print(b"^C\r\n");
+        return 0;
+    }
+    let c = &mut CHILDREN[0];
+    crate::serial::print(match c.result {
+        // Success, or Ctrl+C while the program was reading.
+        1 | INTERRUPTED => b"",
+        6 => b"stopped: this instruction is not allowed\r\n",
+        14 => b"stopped: it used memory that does not belong to it\r\n",
+        32 => b"stopped: division by zero\r\n",
+        fault if fault < EXITED => b"stopped: fault in the program\r\n",
+        _ => b"exit code ",
+    });
+    if c.result >= EXITED && c.result != INTERRUPTED {
+        crate::folders::number((c.result ^ EXITED) as u64);
+        crate::serial::print(b"\r\n");
+    }
+    if c.used != 0 && c.result != 1 {
+        crate::serial::print(b"note: this program needs ");
+        crate::serial::print(c.output.get(..c.used).unwrap_or_default());
+        crate::serial::print(b", which does not exist here yet\r\n");
+    }
+    0
 }
 
 unsafe fn initialize(frame: *mut Context, entry: usize) {
@@ -209,6 +304,7 @@ pub unsafe fn idle() {
 
 unsafe fn ready(task: usize) -> bool {
     match task {
+        0 if WATCHING => !running() || crate::input::pending(),
         0 => !SHELL_WAITING || running() || crate::input::pending(),
         DESKTOP => {
             let seat = &*addr_of_mut!(SEAT);
@@ -217,9 +313,16 @@ unsafe fn ready(task: usize) -> bool {
                     || crate::desktop::wake() != 0
                     || crate::task::ticks() >= seat.deadline)
         }
-        _ => (*addr_of_mut!(CHILDREN))
-            .get(task.wrapping_sub(1))
-            .is_some_and(|c| c.space.is_some()),
+        _ => match (*addr_of_mut!(CHILDREN)).get_mut(task.wrapping_sub(1)).and_then(|c| c.space.as_mut()) {
+            Some(Memory::Foreign(program)) => {
+                let state = program.state();
+                !state.reading && state.wake == 0
+                    || state.reading && crate::input::pending()
+                    || state.wake != 0 && crate::task::ticks() >= state.wake
+            }
+            Some(Memory::Own(_)) => true,
+            None => false,
+        },
     }
 }
 
@@ -286,7 +389,7 @@ unsafe fn load(
     let c = &mut CHILDREN[index];
     initialize(&mut c.context, space.entry);
     c.mode = mode;
-    c.space = Some(space);
+    c.space = Some(Memory::Own(space));
     true
 }
 
@@ -349,11 +452,10 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
         let c = &mut CHILDREN[CURRENT - 1];
         return match op {
             5 => c.mode,
-            16 | 17 | 19 => c
-                .space
-                .as_mut()
-                .and_then(|space| space.page(arg, op))
-                .unwrap_or(usize::MAX),
+            16 | 17 | 19 => match &mut c.space {
+                Some(Memory::Own(space)) => space.page(arg, op).unwrap_or(usize::MAX),
+                _ => usize::MAX,
+            },
             7 => {
                 // Arm only after the worker has set its register sentinels.
                 if arg == 1 {
@@ -395,6 +497,23 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
 // A shell fault cancels its entire batch without remounting storage. A desktop
 // fault closes only the desktop and returns the screen to the console.
 unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
+    enter();
+    turn(frame, fault);
+    if let Some(program) = foreign() {
+        let (fs, gs) = program.state().bases;
+        set_bases(fs, gs);
+        asm!("mov cr3, {}", in(reg) program.root(), options(nostack));
+    }
+}
+
+/// Let the program use thread data through FS and GS.
+unsafe fn set_bases(fs: usize, gs: usize) {
+    for (register, value) in [(0xc000_0100u32, fs), (0xc000_0101, gs)] {
+        asm!("wrmsr", in("ecx") register, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
+    }
+}
+
+unsafe fn turn(frame: *mut Context, fault: usize) {
     const PAGE_FAULT: usize = 1 << 63;
     let mut finished = None;
     let fault = if fault & PAGE_FAULT != 0 {
@@ -402,12 +521,34 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         asm!("mov {}, cr2",out(reg) address,options(nostack,preserves_flags));
         if child() && CURRENT <= SLOTS {
             if let Some(space) = &mut CHILDREN[CURRENT - 1].space {
-                if space.resolve(address, fault & !PAGE_FAULT).is_some() {
+                let solved = match space {
+                    Memory::Own(space) => space.resolve(address, fault & !PAGE_FAULT),
+                    Memory::Foreign(program) => program.state().fault(address, fault & !PAGE_FAULT),
+                };
+                if solved.is_some() {
                     return;
                 }
             }
         }
         14
+    } else if fault == CALL {
+        let Some(program) = foreign() else { return turn(frame, 6) };
+        let frame = &mut *frame;
+        frame.flags = frame.flags & 0xcd5 | 0x202;
+        match crate::foreign::answer(program.state(), &mut frame.regs, frame.rsp, &mut frame.flags) {
+            Outcome::Done(_) => return,
+            // Step back to the call. The task sleeps until it can go on.
+            Outcome::Again => {
+                frame.rip = frame.rip.wrapping_sub(2);
+                YIELD = true;
+            }
+            Outcome::Exit(code) => {
+                let c = &mut CHILDREN[CURRENT.wrapping_sub(1) & (SLOTS - 1)];
+                c.exit = if code == 0 { 1 } else { EXITED | code };
+                c.used = missing(program, &mut c.output);
+            }
+        }
+        0
     } else {
         fault
     };
@@ -454,7 +595,7 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
             };
             if fault != 0 || c.exit != 0 {
                 c.result = if fault != 0 { fault } else { c.exit };
-                if c.result == 1 && c.used != 0 {
+                if c.mode == 5 && c.result == 1 && c.used != 0 {
                     if let Some(bytes) = c.output.get(..c.used) {
                         crate::serial::print(bytes);
                     }
@@ -488,31 +629,71 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
         }
         0 => {
             SHELL_WAITING = false;
+            WATCHING = false;
             copy_nonoverlapping(addr_of_mut!(SHELL), frame, 1);
             (Some(SHELL_ROOT), SHELL_OFFSET)
         }
         _ => {
-            let Some(c) = slots.get(next.wrapping_sub(1)) else {
+            let Some(c) = slots.get_mut(next.wrapping_sub(1)) else {
                 crate::halt();
             };
             copy_nonoverlapping(&c.context, frame, 1);
-            (c.space.as_ref().map(Space::root), c.tls_offset)
+            if let Some(Memory::Foreign(program)) = &mut c.space {
+                program.state().reading = false;
+            }
+            (c.space.as_ref().map(Memory::root), c.tls_offset)
         }
     };
     let Some(root) = root else {
         crate::halt();
     };
     CURRENT = next;
+    let stopped = if SEAT.stop { (*addr_of_mut!(SEAT.space)).take() } else { None };
+    if finished.is_some() || stopped.is_some() {
+        // Only the kernel's tables show all memory. Nothing uses the old ones now.
+        asm!("mov cr3, {}",in(reg) SHELL_ROOT,options(nostack));
+        drop(finished);
+        if stopped.is_some() {
+            drop(stopped);
+            crate::desktop::stopped(fault);
+            crate::input::refresh();
+        }
+    }
     asm!("mov cr3, {}",in(reg) root,options(nostack));
     activate_tls(tls_offset);
-    // The active page tables have changed. Nothing references these now.
-    drop(finished);
-    let stopped = if SEAT.stop { (*addr_of_mut!(SEAT.space)).take() } else { None };
-    if stopped.is_some() {
-        drop(stopped);
-        crate::desktop::stopped(fault);
-        crate::input::refresh();
+}
+
+/// What a program wanted that does not exist here, in words.
+unsafe fn missing(program: &mut Program, out: &mut [u8; 512]) -> usize {
+    let state = program.state();
+    let call = state.missing;
+    let mut used = 0usize;
+    let mut add = |text: &[u8]| {
+        for &byte in text {
+            if let Some(slot) = out.get_mut(used) {
+                *slot = byte;
+                used = used.wrapping_add(1);
+            }
+        }
+    };
+    if call == 0 {
+        return 0;
     }
+    if state.system == crate::foreign::System::Windows {
+        let mut text = [0u8; 512];
+        let place = state.image.wrapping_add(call & 0x7fff_ffff).wrapping_add(2);
+        add(b"the Windows function ");
+        add(state.text(place, &mut text).unwrap_or(b"without a name"));
+    } else {
+        add(b"system call ");
+        for divisor in [100, 10, 1] {
+            let digit = (call & 0xffff) / divisor % 10;
+            if call & 0xffff >= divisor || divisor == 1 {
+                add(&[b'0' + digit as u8]);
+            }
+        }
+    }
+    used
 }
 
 // IST1 is 16-byte aligned. 40 bytes of hardware frame and 120 bytes of

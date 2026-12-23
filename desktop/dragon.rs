@@ -2,7 +2,7 @@
 //! Coordinates use a 1280 by 800 design space that callers scale and place.
 use crate::{
     gfx::{between, fade, floor_rect, rgb, rgba, Canvas, Point},
-    rt::{cos, mix, sin, smooth, sqrt, unit, Noise, PI},
+    rt::{cos, mix, sin, smooth, sqrt, unit, PI},
 };
 
 const LIMIT: usize = 300;
@@ -358,28 +358,6 @@ fn fang(g: &mut Canvas, place: Place, root: Point, tall: f32, wide: f32) {
     g.polygon(&[&shape], |_, _| BONE);
 }
 
-/// Stylized cloud: overlapping curls with a flowing tail.
-pub fn cloud(g: &mut Canvas, place: Place, line: u32, body: u32) {
-    let curls = [(0.0, 0.0, 34.0), (46.0, -22.0, 42.0), (104.0, -8.0, 36.0), (150.0, 10.0, 26.0)];
-    for &(x, y, r) in &curls {
-        let p = place.at((x, y));
-        g.disc(p.0, p.1, (r + 2.2) * place.scale, line);
-    }
-    let tail = Curve::new(place, &[(-150.0, 30.0), (-40.0, 31.0), (80.0, 28.0), (270.0, 36.0)], 20);
-    let swell = |t: f32| sin(PI * t).max(0.0) * 10.0 * place.scale;
-    tail.band(g, 0, LIMIT, |t, _| (swell(t) + 2.0 * place.scale, 0.0), |_, _| line);
-    for &(x, y, r) in &curls {
-        let p = place.at((x, y));
-        g.disc(p.0, p.1, r * place.scale, body);
-    }
-    tail.band(g, 0, LIMIT, |t, _| (swell(t), 0.0), |_, _| body);
-    // Cover the gaps between the curls and the tail.
-    taper(g, place, &[(10.0, 20.0), (70.0, 16.0), (140.0, 22.0)], 26.0, 20.0, body);
-    for &(x, y, r) in &curls {
-        swirl(g, place, (x, y), r * 0.76, 0.9, 2.8, line);
-    }
-}
-
 fn pearl(g: &mut Canvas, place: Place, center: Point) {
     let c = place.at(center);
     let reach = 88.0 * place.scale;
@@ -497,18 +475,3 @@ pub fn dragon(g: &mut Canvas, place: Place) {
     head(g, Place { x: joint.0, y: joint.1, scale: s * 1.12 }, true);
 }
 
-/// Drifting sparks with a soft halo.
-pub fn embers(g: &mut Canvas, place: Place, count: u32) {
-    let mut noise = Noise(0x5eed_0005);
-    for _ in 0..count {
-        let p = place.at((noise.range(-40.0, 1320.0), noise.range(20.0, 800.0)));
-        let r = noise.range(0.7, 2.3) * place.scale;
-        let glow = noise.range(0.25, 0.95);
-        g.shade(floor_rect(p, r * 5.0), |x, y| {
-            let (dx, dy) = (x as f32 + 0.5 - p.0, y as f32 + 0.5 - p.1);
-            let d = sqrt(dx * dx + dy * dy);
-            let halo = unit(1.0 - d / (r * 5.0));
-            (between(rgb(0xff3a24), rgb(0xffd27a), unit(1.6 - d / r)), glow * (unit(r - d + 0.5) + halo * halo * 0.4).min(1.0))
-        });
-    }
-}

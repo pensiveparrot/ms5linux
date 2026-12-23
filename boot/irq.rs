@@ -31,12 +31,15 @@ pub unsafe fn route(irq: u32, vector: u32, level: bool) -> bool {
 }
 
 unsafe extern "win64" fn interrupt(source: usize) {
+    // A foreign program may hide memory that the drivers use.
+    let tables = crate::schedule::enter();
     if source == 0 {
         crate::disk::interrupt();
     } else {
         crate::input::interrupt(source);
     }
     write_volatile(0xfee000b0 as *mut u32, 0);
+    crate::schedule::leave(tables);
 }
 
 // IST1 has a 40-byte return frame. Seven volatile GPR pushes align

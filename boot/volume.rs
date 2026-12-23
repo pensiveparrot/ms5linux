@@ -9,7 +9,7 @@
 //! so it cannot disagree with the files.
 //!
 //! The host checks compile this file unchanged over a simulated disk.
-use crate::{crc, page::Page, path::name_ok};
+use crate::{crc, names::Names, page::Page, path::name_ok};
 
 pub const BLOCK: usize = 4096;
 pub type Block = [u8; BLOCK];
@@ -28,6 +28,8 @@ const WORDS: usize = BLOCK / 8;
 const NODE: usize = 48;
 const HEAD: usize = 8;
 const CACHED: usize = 48;
+/// Large folders whose index is remembered.
+const INDEXED: usize = 4;
 
 pub const LEAST: u32 = 1024;
 pub const MOST: u32 = (MAP_PAGES * BLOCK * 8) as u32;
@@ -243,9 +245,17 @@ fn sound(leaf: &Block) -> bool {
     leaf.starts_with(LEAF) && list.at == get16(leaf, 4) && count == get16(leaf, 6)
 }
 
+/// Map pages whose summaries share one page. Each summary has 512 bits.
+const SUMMARIES: usize = 64;
+
 /// Which blocks each generation uses, one bit per block.
 struct Maps {
     pages: [[Option<Page>; MAP_PAGES]; 3],
+    /// One bit per map word with a block that no generation uses, and one bit
+    /// per map page with such a word. Finding a free block looks at a few
+    /// words, however large and full the volume is.
+    words: [Option<Page>; MAP_PAGES / SUMMARIES],
+    whole: [u64; MAP_PAGES / 64],
     /// Saves left until a page is the same in all three maps again.
     age: [u8; MAP_PAGES],
     blocks: u32,
@@ -265,6 +275,8 @@ impl Maps {
     const fn new() -> Self {
         Self {
             pages: [const { [const { None }; MAP_PAGES] }; 3],
+            words: [const { None }; MAP_PAGES / SUMMARIES],
+            whole: [0; MAP_PAGES / 64],
             age: [0; MAP_PAGES],
             blocks: 0,
             cursor: 0,
@@ -286,6 +298,13 @@ impl Maps {
                     *slot = Some(page()?);
                 }
             }
+        }
+        self.whole.fill(0);
+        for (index, slot) in (0..MAP_PAGES / SUMMARIES).zip(&mut self.words) {
+            *slot = if index < pages.div_ceil(SUMMARIES) { Some(page()?) } else { None };
+        }
+        for word in 0..pages.wrapping_mul(WORDS) {
+            self.record(word, true);
         }
         // The superblocks and the bits past the end are never free.
         for block in SUPERS {
@@ -314,6 +333,42 @@ impl Maps {
         if let Some(page) = page {
             put64(&mut page[..], index % WORDS * 8, word);
         }
+        self.record(index, self.gaps(index) != 0);
+    }
+
+    /// Blocks of one map word that no generation uses.
+    fn gaps(&self, index: usize) -> u64 {
+        !(self.word(NEW, index) | self.word(LAST, index) | self.word(OLD, index))
+    }
+
+    fn summary(&self, index: usize) -> u64 {
+        let page = self.words.get(index / WORDS).and_then(Option::as_ref);
+        page.map_or(0, |p| get64(&p[..], index % WORDS * 8))
+    }
+
+    /// Note whether a map word has gaps.
+    fn record(&mut self, index: usize, gaps: bool) {
+        let place = index / 64;
+        let bits = with(self.summary(place), index, gaps);
+        if let Some(page) = self.words.get_mut(place / WORDS).and_then(Option::as_mut) {
+            put64(&mut page[..], place % WORDS * 8, bits);
+        }
+        let any = bits != 0 || (0..8).any(|i| self.summary(place & !7 | i) != 0);
+        if let Some(whole) = self.whole.get_mut(index / WORDS / 64) {
+            *whole = with(*whole, index / WORDS, any);
+        }
+    }
+
+    /// The first map word with gaps, from a position on.
+    fn roomy(&self, from: usize) -> Option<usize> {
+        let inside = |page: usize, from: usize| {
+            let found = next_bit(|i| self.summary(page.wrapping_mul(8).wrapping_add(i)), from, WORDS)?;
+            Some(page.wrapping_mul(WORDS).wrapping_add(found))
+        };
+        inside(from / WORDS, from % WORDS).or_else(|| {
+            let later = (from / WORDS).wrapping_add(1);
+            inside(next_bit(|i| self.whole.get(i).copied().unwrap_or(0), later, MAP_PAGES)?, 0)
+        })
     }
 
     fn touch(&mut self, block: u32) {
@@ -328,26 +383,28 @@ impl Maps {
 
     /// Claim the next free block after the previous one, so files stay in order.
     fn take(&mut self) -> Option<u32> {
-        let words = (self.blocks as usize).div_ceil(64);
-        let mut index = self.cursor as usize / 64;
-        let mut mask = u64::MAX << (self.cursor % 64);
-        for _ in 0..=words {
-            if index >= words {
-                (index, mask) = (0, u64::MAX);
-            }
-            let open = !(self.word(NEW, index) | self.word(LAST, index) | self.word(OLD, index)) & mask;
-            if open != 0 {
-                let block = (index as u32).wrapping_mul(64).wrapping_add(open.trailing_zeros());
-                self.flip(NEW, block);
-                self.touch(block);
-                self.used = self.used.wrapping_add(1);
-                self.cursor = block.wrapping_add(1);
-                return Some(block);
-            }
-            index = index.wrapping_add(1);
-            mask = u64::MAX;
-        }
-        None
+        let here = self.cursor as usize / 64;
+        let ahead = u64::MAX << (self.cursor % 64);
+        let (index, gaps) = if self.cursor < self.blocks && self.gaps(here) & ahead != 0 {
+            (here, self.gaps(here) & ahead)
+        } else {
+            let index = self.roomy(here.wrapping_add(1)).or_else(|| self.roomy(0))?;
+            (index, self.gaps(index))
+        };
+        let block = (index as u32).wrapping_mul(64).wrapping_add(gaps.trailing_zeros());
+        debug_assert!(self.nearest(block), "a free block before {block} was skipped");
+        self.flip(NEW, block);
+        self.touch(block);
+        self.used = self.used.wrapping_add(1);
+        self.cursor = block.wrapping_add(1);
+        Some(block)
+    }
+
+    /// Whether no block between the last one taken and this one is free. Only
+    /// the host checks ask, because it reads the whole map.
+    fn nearest(&self, block: u32) -> bool {
+        let taken = |mut range: core::ops::Range<u32>| range.all(|b| self.gaps(b as usize / 64) >> (b % 64) & 1 == 0);
+        if block >= self.cursor { taken(self.cursor..block) } else { taken(self.cursor..self.blocks) && taken(0..block) }
     }
 
     /// Returns true if no saved generation needs the block either.
@@ -384,7 +441,7 @@ impl Maps {
             *age = age.wrapping_sub(1);
             for word in index * WORDS..index * WORDS + WORDS {
                 let (new, last, old) = (self.word(NEW, word), self.word(LAST, word), self.word(OLD, word));
-                discard(device, word, old & !(new | last));
+                self.discard(device, word, old & !(new | last));
                 self.held = self.held.wrapping_add((last & !new).count_ones());
             }
             self.copy_page((LAST, OLD), index);
@@ -399,7 +456,7 @@ impl Maps {
             let Some(age) = self.age.get_mut(index).filter(|age| **age == 2) else { continue };
             *age = 1;
             for word in index * WORDS..index * WORDS + WORDS {
-                discard(device, word, self.word(NEW, word) & !(self.word(LAST, word) | self.word(OLD, word)));
+                self.discard(device, word, self.word(NEW, word) & !(self.word(LAST, word) | self.word(OLD, word)));
             }
             self.copy_page((LAST, NEW), index);
         }
@@ -414,13 +471,35 @@ impl Maps {
         self.held = 0;
         self.kept = (self.used, 0);
     }
+
+    /// These blocks of one map word are about to become free.
+    fn discard(&mut self, device: &mut impl Device, word: usize, mut bits: u64) {
+        if bits != 0 {
+            self.record(word, true);
+        }
+        while bits != 0 {
+            device.discard((word as u32).wrapping_mul(64).wrapping_add(bits.trailing_zeros()));
+            bits &= bits.wrapping_sub(1);
+        }
+    }
 }
 
-fn discard(device: &mut impl Device, word: usize, mut bits: u64) {
-    while bits != 0 {
-        device.discard((word as u32).wrapping_mul(64).wrapping_add(bits.trailing_zeros()));
-        bits &= bits.wrapping_sub(1);
+fn with(word: u64, bit: usize, on: bool) -> u64 {
+    let mask = 1 << (bit % 64);
+    if on { word | mask } else { word & !mask }
+}
+
+/// The first bit that is set, from a position on, in a map of this many bits.
+fn next_bit(word: impl Fn(usize) -> u64, from: usize, bits: usize) -> Option<usize> {
+    let mut mask = u64::MAX << (from % 64);
+    for index in from / 64..bits / 64 {
+        let found = word(index) & mask;
+        if found != 0 {
+            return Some((index * 64).wrapping_add(found.trailing_zeros() as usize));
+        }
+        mask = u64::MAX;
     }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -488,6 +567,10 @@ pub struct Volume<D> {
     /// Recently used pointer and entry blocks, already verified.
     cache: [Option<(Ptr, Page)>; CACHED],
     victim: usize,
+    names: [Names; INDEXED],
+    oldest: usize,
+    /// Folders of up to this many entry blocks are simply read in order.
+    pub few: u32,
 }
 
 impl<D: Device> Volume<D> {
@@ -505,6 +588,9 @@ impl<D: Device> Volume<D> {
             maps: Maps::new(),
             cache: [const { None }; CACHED],
             victim: 0,
+            names: [const { Names::NONE }; INDEXED],
+            oldest: 0,
+            few: 4,
         }
     }
 
@@ -527,6 +613,9 @@ impl<D: Device> Volume<D> {
         self.state = State::Offline;
         for entry in &mut self.cache {
             *entry = None;
+        }
+        for names in &mut self.names {
+            *names = Names::NONE;
         }
         self.maps.prepare(blocks)
     }
@@ -882,11 +971,57 @@ impl<D: Device> Volume<D> {
         if sound(&leaf) { Ok(leaf) } else { Err(Error::Damaged) }
     }
 
+    /// The index of a large folder, built if needed. None if there is no memory
+    /// for it or a part of the folder is unreadable. Then the folder is read in
+    /// order, which still finds what is intact.
+    fn index(&mut self, folder: &Node) -> Option<usize> {
+        if folder.extent() <= self.few {
+            return None;
+        }
+        if let Some(known) = self.names.iter().position(|names| names.is(folder.tag())) {
+            return Some(known);
+        }
+        let mut names = Names::new(folder.tag())?;
+        for block in 0..folder.extent() {
+            let leaf = self.leaf(folder, block).ok()?;
+            for (_, entry) in entries(&leaf) {
+                names.add(crc::whole(entry.name), block).then_some(())?;
+            }
+            names.set_room(block, BLOCK.wrapping_sub(get16(&leaf[..], 4))).then_some(())?;
+        }
+        self.oldest = self.oldest.wrapping_add(1) % INDEXED;
+        *self.names.get_mut(self.oldest)? = names;
+        Some(self.oldest)
+    }
+
     fn lookup(&mut self, folder: &Node, name: &[u8]) -> Result<Option<Step>> {
-        for index in 0..folder.extent() {
-            let leaf = self.leaf(folder, index)?;
+        let index = self.index(folder);
+        let (mut step, hash) = (0, crc::whole(name));
+        loop {
+            let known = index.and_then(|at| self.names.get(at));
+            let block = match known {
+                Some(names) => names.next(hash, &mut step),
+                None => {
+                    step = step.wrapping_add(1);
+                    Some(step.wrapping_sub(1) as u32).filter(|&block| block < folder.extent())
+                }
+            };
+            let Some(block) = block else { return Ok(None) };
+            let leaf = self.leaf(folder, block)?;
             if let Some((at, entry)) = entries(&leaf).find(|(_, entry)| entry.name == name) {
-                return Ok(Some(Step { node: entry.node, leaf: index, at }));
+                return Ok(Some(Step { node: entry.node, leaf: block, at }));
+            }
+        }
+    }
+
+    /// The first entry block with enough room for a new entry.
+    fn vacancy(&mut self, folder: &Node, index: Option<usize>, need: usize) -> Result<Option<u32>> {
+        if let Some(names) = index.and_then(|at| self.names.get(at)) {
+            return Ok(names.first_room(need));
+        }
+        for block in 0..folder.extent() {
+            if get16(&self.leaf(folder, block)?[..], 4).wrapping_add(need) <= BLOCK {
+                return Ok(Some(block));
             }
         }
         Ok(None)
@@ -918,21 +1053,14 @@ impl<D: Device> Volume<D> {
             return Err(Error::Name);
         }
         let need = entry_bytes(name.len(), note.len());
-        let last = folder.extent();
-        let mut place = None;
-        for index in 0..last {
-            let leaf = self.leaf(folder, index)?;
-            if get16(&leaf[..], 4).wrapping_add(need) <= BLOCK {
-                place = Some((index, leaf));
-                break;
-            }
-        }
-        let (index, mut leaf) = match place {
-            Some(place) => place,
+        let index = self.index(folder);
+        let (block, mut leaf) = match self.vacancy(folder, index, need)? {
+            Some(block) => (block, self.leaf(folder, block)?),
             None => {
                 let mut leaf = page()?;
                 copy(&mut leaf[..], 0, LEAF);
                 copy(&mut leaf[..], 4, &(HEAD as u16).to_le_bytes());
+                let last = folder.extent();
                 folder.size = folder.size.wrapping_add(BLOCK as u64);
                 (last, leaf)
             }
@@ -946,7 +1074,14 @@ impl<D: Device> Volume<D> {
         copy(entry, NODE.wrapping_add(name.len()), note);
         copy(&mut leaf[..], 4, &(used.wrapping_add(need) as u16).to_le_bytes());
         copy(&mut leaf[..], 6, &(count.wrapping_add(1) as u16).to_le_bytes());
-        self.put(folder, index, &leaf)?;
+        self.put(folder, block, &leaf)?;
+        if let Some(names) = index.and_then(|at| self.names.get_mut(at)) {
+            names.follow(folder.tag());
+            let room = BLOCK.wrapping_sub(used).wrapping_sub(need);
+            if !(names.add(crc::whole(name), block) && names.set_room(block, room)) {
+                *names = Names::NONE;
+            }
+        }
         folder.tally(None, Some(node));
         folder.modified = self.now;
         Ok(())
@@ -962,11 +1097,16 @@ impl<D: Device> Volume<D> {
             (folder.root, folder.height, folder.size, folder.blocks) = (HOLE, 0, 0, 0);
             return Ok(());
         }
+        let index = self.index(folder);
         let source = self.leaf(folder, step.leaf)?;
         let mut leaf = page()?;
         copy(&mut leaf[..], 0, LEAF);
-        let (mut used, mut count) = (HEAD, 0u16);
-        for (at, entry) in entries(&source).filter(|(at, _)| *at != step.at) {
+        let (mut used, mut count, mut hash) = (HEAD, 0u16, 0);
+        for (at, entry) in entries(&source) {
+            if at == step.at {
+                hash = crc::whole(entry.name);
+                continue;
+            }
             let size = entry_bytes(entry.name.len(), entry.note.len());
             let bytes = source.get(at..).and_then(|rest| rest.get(..size)).unwrap_or_default();
             copy(&mut leaf[..], used, bytes);
@@ -975,7 +1115,13 @@ impl<D: Device> Volume<D> {
         }
         copy(&mut leaf[..], 4, &(used as u16).to_le_bytes());
         copy(&mut leaf[..], 6, &count.to_le_bytes());
-        self.put(folder, step.leaf, &leaf)
+        self.put(folder, step.leaf, &leaf)?;
+        if let Some(names) = index.and_then(|at| self.names.get_mut(at)) {
+            names.follow(folder.tag());
+            names.remove(hash, step.leaf);
+            names.set_room(step.leaf, BLOCK.wrapping_sub(used));
+        }
+        Ok(())
     }
 
     /// Record the last item of a trail in its folder, and so on up to the root.
@@ -989,7 +1135,12 @@ impl<D: Device> Volume<D> {
             let old = Node::decode(entry).ok_or(Error::Damaged)?;
             child.node.encode(entry);
             folder.tally(Some(&old), Some(&child.node));
+            let before = folder.tag();
             self.put(folder, child.leaf, &leaf)?;
+            // The names and their places stay the same.
+            if let Some(names) = self.names.iter_mut().find(|names| names.is(before)) {
+                names.follow(folder.tag());
+            }
         }
         self.root = trail.end().node;
         Ok(())
@@ -1020,6 +1171,7 @@ impl<D: Device> Volume<D> {
     }
 
     fn undo(&mut self) {
+        self.names.iter_mut().for_each(Names::undo);
         self.root = self.saved;
         self.maps.undo(&mut self.device);
     }
@@ -1051,6 +1203,7 @@ impl<D: Device> Volume<D> {
         self.slot ^= 1;
         self.generation = generation;
         self.saved = self.root;
+        self.names.iter_mut().for_each(Names::saved);
         self.maps.settle(&mut self.device);
         Ok(())
     }
@@ -1109,29 +1262,47 @@ impl<D: Device> Volume<D> {
     }
 
     pub fn append(&mut self, path: &[u8], data: &[u8]) -> Result<()> {
+        self.patch(path, None, data)
+    }
+
+    /// Write into a file at a place, or at its end. A gap reads as zeros.
+    pub fn patch(&mut self, path: &[u8], at: Option<u64>, data: &[u8]) -> Result<()> {
         self.change(RESERVE, |v| {
             let mut trail = v.walk(path)?;
             let mut node = trail.end().node;
             if node.folder {
                 return Err(Error::IsFolder);
             }
-            let mut rest = data;
+            let (mut at, mut rest) = (at.unwrap_or(node.size), data);
+            if at.saturating_add(data.len() as u64) > span(LEVELS) << 12 {
+                return Err(Error::TooLarge);
+            }
             while !rest.is_empty() {
-                let (index, within) = ((node.size / BLOCK as u64) as u32, node.size as usize % BLOCK);
+                let (index, within) = ((at / BLOCK as u64) as u32, at as usize % BLOCK);
+                let (piece, later) = rest.split_at_checked(BLOCK.wrapping_sub(within)).unwrap_or((rest, b""));
                 let mut page = page()?;
-                if within != 0 {
+                if piece.len() < BLOCK && u64::from(index) << 12 < node.size {
                     let ptr = v.find(&node, index)?;
                     v.fetch(ptr, &mut page)?;
                 }
-                let (piece, later) = rest.split_at_checked(BLOCK.wrapping_sub(within)).unwrap_or((rest, b""));
                 copy(&mut page[..], within, piece);
                 v.put(&mut node, index, &page)?;
-                node.size = node.size.wrapping_add(piece.len() as u64);
+                at = at.wrapping_add(piece.len() as u64);
+                node.size = node.size.max(at);
                 rest = later;
             }
             node.total = node.size;
             node.modified = v.now;
             trail.end().node = node;
+            v.climb(&mut trail)
+        })
+    }
+
+    /// Set the time of the last change.
+    pub fn stamp(&mut self, path: &[u8], modified: u64) -> Result<()> {
+        self.change(RESERVE, |v| {
+            let mut trail = v.walk(path)?;
+            trail.end().node.modified = modified;
             v.climb(&mut trail)
         })
     }

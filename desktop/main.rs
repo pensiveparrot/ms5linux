@@ -34,6 +34,9 @@ mod ui;
 #[allow(dead_code)] // file checks stay in the kernel
 #[path = "../boot/text.rs"]
 mod utf8;
+#[path = "../boot/search.rs"]
+#[allow(dead_code)]
+mod search;
 mod wallpaper;
 
 use core::{arch::asm, ptr::addr_of_mut};

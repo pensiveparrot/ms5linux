@@ -94,8 +94,8 @@ def commands(shell):
     where = "live RAM only" if shell.live else "ahci"
     say = shell.expect
     say("pwd", f"/home ({where})", "~")
-    say("ls", rows("Documents/", "Downloads/", "Pictures/"))
-    say("ls -a", rows(".trash/", "Documents/", "Downloads/", "Pictures/"))
+    say("ls", rows("Documents/", "Downloads/", "Pictures/", "Programs/"))
+    say("ls -a", rows(".trash/", "Documents/", "Downloads/", "Pictures/", "Programs/"))
     say('mkdir -p Work/2027/"Q1 plans"', None)
     say("mkdir Work", EXISTS)
     say("cd Work/2027", "", "~/Work/2027")

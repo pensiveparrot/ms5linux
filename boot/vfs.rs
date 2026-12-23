@@ -5,6 +5,7 @@ use crate::{
     abi::{self, Item, Request},
     page::Page,
     path::Path,
+    search::Search,
     volume::{inside, Device, Entry, Error, Node, State, Volume, BLOCK, DEPTH},
 };
 
@@ -149,7 +150,7 @@ fn fill(out: &mut [u8], text: &[u8]) {
 
 /// Case matters only outside ASCII.
 pub fn holds(text: &[u8], query: &[u8]) -> bool {
-    query.is_empty() || text.windows(query.len()).any(|w| w.eq_ignore_ascii_case(query))
+    query.is_empty() || Search::new(query, false).is_some_and(|mut search| search.within(text))
 }
 
 /// Length of an iterator. The standard count checks for overflow and would
@@ -597,17 +598,17 @@ impl System for Nothing {
     }
 }
 
-/// Search a file in overlapping windows, so a match cannot fall between two.
+/// Search a file block by block. A match may lie across two of them.
 fn holds_inside<D: Device>(home: &mut Volume<D>, entry: &Entry, query: &[u8]) -> bool {
-    let Some(mut window) = Page::new().filter(|_| !entry.node.folder && !query.is_empty()) else { return false };
-    let step = BLOCK.saturating_sub(query.len().min(256)).max(1) as u64;
+    let Some(mut search) = Search::new(query, false).filter(|_| !entry.node.folder) else { return false };
+    let Some(mut block) = Page::new() else { return false };
     let mut at = 0u64;
     while at < entry.node.size {
-        let Ok(used) = home.read(&entry.node, at, &mut window[..]) else { return false };
-        if holds(window.get(..used).unwrap_or_default(), query) {
+        let Ok(used) = home.read(&entry.node, at, &mut block[..]) else { return false };
+        if block.iter().take(used).any(|&byte| search.feed(byte)) {
             return true;
         }
-        at = at.wrapping_add(step);
+        at = at.wrapping_add(BLOCK as u64);
     }
     false
 }

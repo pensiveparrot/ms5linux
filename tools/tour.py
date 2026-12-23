@@ -39,8 +39,13 @@ def write_png(path, width, rows):
 class Tour(Both):
     pictures = None
 
-    def picture(self, name, area=WHOLE):
+    def picture(self, name, area=None):
+        """The front window with a little of what is around it, or a given area."""
         time.sleep(.6)
+        if area is None:
+            x, y, w, h = self.twin.front()
+            x, y = max(x-14, 0), max(y-14, 0)
+            area = x, y, min(w+28, SIZE[0]-x), min(h+28, SIZE[1]-y)
         shot = OUT/"tour.png"
         vbox("controlvm", self.vm, "screenshotpng", shot)
         if self.pictures:
@@ -65,7 +70,7 @@ class Tour(Both):
 def guide(t):
     t.said(b"ready\r\n")
     time.sleep(1)
-    t.picture("desktop")
+    t.picture("desktop", WHOLE)
     # 1. A first note.
     t.click("New note")
     t.type(NOTE)
@@ -86,7 +91,7 @@ def guide(t):
     # 3. Copy, delete and restore.
     t.forget_toast()
     t.item("hello.txt", buttons=2)
-    t.picture("files-menu", (210, 100, 940, 620))
+    t.picture("files-menu")
     t.click("Duplicate")
     t.said(b"Copied 1 item to Documents.")
     t.item("hello 2.txt")
@@ -95,17 +100,17 @@ def guide(t):
     t.click("Trash")
     t.item("hello 2.txt")
     t.forget_toast()
-    t.picture("trash", (210, 100, 940, 620))
+    t.picture("trash")
     t.click("Restore")
     t.said(b"Restored 1 item.")
     t.click("Documents")
     t.item("hello.txt")
     t.forget_toast()
-    t.picture("files", (210, 100, 940, 620))
+    t.picture("files")
     # 4. Search.
     t.key("ctrl+f")
     t.type("dragon")
-    t.picture("search", (210, 100, 940, 620))
+    t.picture("search")
     t.key("esc")
     # 5. Find and replace.
     t.item("Getting started.txt", 2)
@@ -113,7 +118,7 @@ def guide(t):
     t.key("ctrl+f")
     t.type("trash")
     t.key("ctrl+h")
-    t.picture("notepad", (290, 105, 720, 550))
+    t.picture("notepad")
     t.key("esc", "alt+f4")
     # 6. The shell.
     t.key("super+t")
@@ -130,61 +135,104 @@ def guide(t):
             t.twin.tree("write", "/home/sorted.txt", NOTE + "\n")
             t.twin.ask("open /home/sorted.txt")
         time.sleep(.5)
-    t.picture("terminal", (250, 60, 800, 640))
-    # 7. The calculator.
+    t.picture("terminal")
+    # 7. Programs of other systems. The copy on this computer cannot run them.
+    for name in ("hello-linux", "hello-windows.exe", "hello-macos"):
+        t.type(f"Programs/{name}\n")
+        t.until(b"What is your name? ")
+        t.type("Ada\n")
+        t.until(b"You are in guests.txt now.\r\n")
+        time.sleep(.3)
+    t.type("cat guests.txt\n")
+    t.until(b"says macOS.\r\n")
+    time.sleep(.3)
+    t.picture("programs")
+    # 8. The calculator.
     t.key("ctrl+esc")
     t.picture("menu", (0, 230, 620, 570))
     t.type("calc\n")
     t.said(b"open Calculator\r\n")
     t.type("0.1+0.2=")
-    t.picture("calculator", (520, 170, 420, 570))
-    # 8. Settings.
+    t.picture("calculator")
+    t.click("Programmer")
+    t.type("255=")
+    t.picture("programmer")
+    t.click("Standard")
+    # 9. Settings.
     t.key("super+i")
     t.said(b"open Settings\r\n")
-    t.picture("settings", (240, 75, 760, 555))
+    t.picture("settings")
     t.click("150%")
     t.click("High contrast")
-    t.picture("contrast")
+    t.picture("contrast", WHOLE)
     t.click("High contrast")
     t.click("100%")
     t.click("Storage")
     t.click("Check every file")
     t.said(b"checked storage\r\n")
-    t.picture("storage", (240, 75, 760, 555))
+    t.picture("storage")
+    for page in ("Pointer", "Keyboard", "About"):
+        t.click(page)
+        t.picture(page.lower())
 
 
 def backgrounds(t):
-    """The rest of step 8."""
+    """The rest of step 9."""
     t.key("super+d")
     t.forget_toast()
-    t.picture("hotaru")
-    for name in ("akari", "tsubaki"):
-        t.click((620, 560), buttons=2)
+    t.picture("tsukiyo", WHOLE)
+    for name in ("akane", "mikazuki", "", "dragon", "circle", "phases"):
+        t.click((420, 660), buttons=2)
         t.click("Next background")
-        t.forget_toast()
-        t.pointer(620, 560)
-        t.picture(name)
+        if name:
+            t.forget_toast()
+            t.pointer(420, 660)
+            t.picture(name, WHOLE)
     t.key("super+d")
 
 
 def more(t):
     """Windows that the short guide only mentions."""
+    # A program shows what it was made for. Then a name that is taken.
+    t.key("super+e")
+    t.click("Home")
+    t.item("Programs", 2)
+    t.item("hello-linux")
+    t.picture("program")
+    t.click("Documents")
+    t.item("hello.txt")
+    t.key("ctrl+c")
+    t.item("Trip", 2)
+    t.key("ctrl+v")
+    t.said(b"Copied 1 item to Trip.")
+    t.key("ctrl+v")
+    t.forget_toast()
+    t.picture("clash")
+    t.key("esc", "alt+f4", "super+n", "ctrl+o")
+    t.picture("open")
+    t.key("esc", "alt+f4", "super")
+    t.type("se")
+    t.picture("menu-search", (0, 230, 620, 570))
+    t.key("esc", "super")
+    t.click("Shut down")
+    t.picture("power", (340, 240, 600, 320))
+    t.key("esc")
     t.shell("write /lab MS5VM001 4 8192 dynamic 65536", b"~ ms5> ")
     t.twin.ask("store lab MS5VM001 4 8192 dynamic 65536")
     t.key("super")
     t.type("virtual\n")
     t.said(b"open Virtual Machines\r\n")
-    t.picture("machines", (200, 85, 880, 560))
+    t.picture("machines")
     t.key("alt+f4", "super")
     t.type("monitor\n")
     t.said(b"open System Monitor\r\n")
     time.sleep(6)
-    t.picture("monitor", (290, 100, 700, 560))
+    t.picture("monitor")
     t.key("super+e", "super+left", "super+n", "super+right")
-    t.picture("snapped")
+    t.picture("snapped", WHOLE)
     t.hold("alt", True)
     t.key("tab", "tab")
-    t.picture("switcher")
+    t.picture("switcher", WHOLE)
     t.hold("alt", False)
 
 
@@ -199,10 +247,10 @@ def crash(t):
     t.until(b"MS5 desktop stopped fault=14. Type desktop to restart it.\r\n~ ms5> ")
     t.raw("menu\n")
     t.until(b"~ ms5> ")
-    t.picture("console")
+    t.picture("console", WHOLE)
     t.raw("desktop\n")
     t.said(b"ready\r\n")
-    t.picture("recover", (290, 105, 720, 550))
+    t.picture("recover")
     t.raw("\n")
     t.said(b"recovered draft\r\n")
     # 11. Shut down. The copy on this computer starts like a fresh session.

@@ -47,19 +47,3 @@ pub fn smooth(t: f32) -> f32 {
     let t = unit(t);
     t * t * (3.0 - 2.0 * t)
 }
-
-/// Repeatable pseudo-random stream for textures. Not for security.
-pub struct Noise(pub u32);
-
-impl Noise {
-    pub fn next(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        (self.0 >> 8) as f32 / 16_777_216.0
-    }
-
-    pub fn range(&mut self, low: f32, high: f32) -> f32 {
-        mix(low, high, self.next())
-    }
-}

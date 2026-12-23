@@ -12,9 +12,11 @@ mod desktop;
 mod disk;
 mod folders;
 mod font;
+mod foreign;
 mod frames;
 mod fs;
 mod grid;
+mod handles;
 mod home;
 mod input;
 #[cfg(any(installer, recovery))]
@@ -24,8 +26,11 @@ compile_error!("recovery requires the RAM-only live backend and excludes install
 mod irq;
 mod kernel;
 mod keyboard;
+mod linux;
+mod loader;
 mod memory;
 mod mouse;
+mod names;
 mod page;
 mod paging;
 #[path = "../desktop/path.rs"]
@@ -35,9 +40,11 @@ mod process;
 mod schedule;
 mod serial;
 mod task;
+mod search;
 mod text;
 mod traps;
 mod vfs;
+mod win32;
 mod vmmdev;
 mod volume;
 

@@ -11,6 +11,7 @@ from uuid import UUID
 from zlib import crc32
 
 import home
+import samples
 from vdi import BLOCK, ZERO, publish
 from live_iso import iso
 
@@ -50,9 +51,9 @@ def identity(data):
     return UUID(bytes=hashlib.sha256(data).digest()[:16], version=4).bytes_le
 
 
-def home_volume():
+def home_volume(programs=None):
     """Used blocks of a new home volume. It grows into its partition when mounted."""
-    items = {".trash": {}, **home.seed(ROOT/"seed")}
+    items = {".trash": {}, **home.seed(ROOT/"seed"), "Programs": {**samples.programs(), **(programs or {})}}
     return home.Writer(home.stamp(HOME_DATE)).image(items, identity(b"ms5-home-volume"))
 
 
@@ -94,8 +95,9 @@ class Disk:
             offset += length
             data = data[length:]
 
-    def gpt(self, program, *, home=True):
-        """Partition the disk. Disks made before home volumes have three entries."""
+    def gpt(self, program, *, home=True, programs=None):
+        """Partition the disk. Disks made before home volumes have three entries.
+        More programs go into /home/Programs."""
         mbr = bytearray(512)
         pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
                   bytes([255]*3), 1, self.sectors - 1)
@@ -115,7 +117,7 @@ class Disk:
                 raise ValueError("programs reach the home partition")
             pack_into("<16s16sQQQ72s", entries, 384, identity(b"ms5-home"), identity(b"ms5-files"),
                       HOME, self.sectors - 2049, 0, "MS5 home".encode("utf-16le"))
-            for block, data in home_volume().items():
+            for block, data in home_volume(programs).items():
                 self.put(HOME + block*8, data)
         self.put(root + ROOT_SECTORS, program)
         self.put(root, snapshot_v2() * 2)
@@ -326,9 +328,9 @@ def source_files():
     desktop = [p for p in sorted((ROOT/"desktop").rglob("*.rs")) if p.name != "host.rs"]
     return [p.relative_to(ROOT).as_posix() for p in (
         *sorted((ROOT/"boot").glob("*.rs")), *sorted((ROOT/"user").glob("*.rs")),
-        *desktop, ROOT/"protocol/ms5p/lib.rs",
+        *desktop, ROOT/"protocol/ms5p/lib.rs", ROOT/"samples/hello.rs",
         *(p for p in sorted((ROOT/"seed").rglob("*")) if p.is_file()),
-        *(ROOT/"tools"/name for name in ("build.py", "home.py", "live_iso.py", "vdi.py")))]
+        *(ROOT/"tools"/name for name in ("build.py", "home.py", "live_iso.py", "samples.py", "vdi.py")))]
 
 
 def compile_desktop(rustc, linker):
@@ -417,7 +419,7 @@ def build(power_test=False):
     versions = [subprocess.check_output(cmd, text=True).strip() for cmd in
                 ([rustc, "-V"], [linker, "-flavor", "link", "--version"])]
     parallel([*((compile_user, name, rustc, linker) for name in ("shell", *PROGRAMS)),
-              (compile_desktop, rustc, linker)])
+              (compile_desktop, rustc, linker), (samples.compile_samples, rustc, linker)])
     program, catalog = catalog_records()
     (OUT/"apps.idx").write_bytes(catalog)
     dest = OUT/"power" if power_test else OUT

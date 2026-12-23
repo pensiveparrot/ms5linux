@@ -30,8 +30,12 @@ mod typeface;
 mod ui;
 #[path = "../boot/text.rs"]
 mod utf8;
+#[path = "../boot/search.rs"]
+mod search;
 #[path = "../boot/vfs.rs"]
 mod vfs;
+#[path = "../boot/names.rs"]
+mod names;
 #[path = "../boot/volume.rs"]
 mod volume;
 mod wallpaper;
@@ -43,6 +47,13 @@ mod page {
     pub struct Page(Box<[u8; 4096]>);
     impl Page {
         pub fn new() -> Option<Self> { Some(Self(Box::new([0; 4096]))) }
+    }
+    /// Neighboring pages as one buffer.
+    pub struct Run(Vec<u8>);
+    impl Run {
+        pub fn take(bytes: usize) -> Option<Self> { Some(Self(vec![0; bytes.div_ceil(4096).max(1) * 4096])) }
+        pub fn view(&self) -> &[u8] { &self.0 }
+        pub fn bytes(&mut self) -> &mut [u8] { &mut self.0 }
     }
     impl std::ops::Deref for Page {
         type Target = [u8; 4096];
@@ -452,6 +463,10 @@ fn main() {
                 let clock = &mut kernel().info.clock;
                 *clock = *clock & !0xffff00 | minute.parse::<u64>().unwrap() << 8 | hour.parse::<u64>().unwrap() << 16;
             }
+            "front" => {
+                let area = desk.front_area();
+                println!("front {} {} {} {}", area.x, area.y, area.w, area.h);
+            }
             "print" => kernel().print(&rest.replace("\\n", "\r\n")),
             "files" => kernel().lines = { let k = kernel(); sys::table(&k) },
             "grid" => {
@@ -466,7 +481,9 @@ fn main() {
                 println!("keys {keys:?}");
             }
             "labels" => {
-                // A full repaint must also reproduce what is on the display.
+                // A full repaint must also reproduce what is on the display,
+                // with every line of the note laid out again.
+                desk.apps.notes.doc.forget_lines();
                 kernel().labels = Some(Vec::new());
                 desk.damage_all();
                 desk.flush(&mut layers);

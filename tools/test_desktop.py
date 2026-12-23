@@ -212,7 +212,7 @@ class Notes(unittest.TestCase):
                 """Pixels in the color of a selection, below a line of the display."""
                 d.shot(image)
                 rows = image.read_bytes().split(b"255\n", 1)[1][top*d.size[0]*3:]
-                return sum(rows[at:at+3] == b"\x6d\x0e\x20" for at in range(0, len(rows), 3))
+                return sum(rows[at:at+3] == b"\x45\x1a\x25" for at in range(0, len(rows), 3))
             for line in range(10, 22):
                 d.tree("write", f"/home/{line}.txt", "\n".join(["-"]*line + ["needle"] + ["-"]*40))
                 d.ask(f"open /home/{line}.txt")
@@ -931,7 +931,7 @@ class Settings(unittest.TestCase):
         with Desk() as d:
             d.key("super+i")
             d.click("150%")
-            d.click("Cloud sea")
+            d.click("Phases")
             d.click("High contrast")
             d.pointer(*d.spot("Desktop icons"), wheel=20)  # the page is taller than the window
             d.click("Seconds in the clock")
@@ -969,7 +969,7 @@ class Settings(unittest.TestCase):
             d.click("125%")
             d.drag("Settings", (420, 60))
             place = d.find("Interface size")
-            d.click("Akari")  # a picture does not move windows, even one that reaches past the edge
+            d.click("Akane")  # a picture does not move windows, even one that reaches past the edge
             self.assertEqual(d.find("Interface size"), place)
             d.drag("Settings", (420, 22))  # the window is as tall as the display
             place = d.find("Interface size")
@@ -977,6 +977,22 @@ class Settings(unittest.TestCase):
             self.assertNotIn(d.find("Interface size"), before)
             d.click("125%")
             self.assertEqual(d.find("Interface size"), place)
+
+    def test_programs_run_in_the_terminal(self):
+        with Desk() as d:
+            d.key("super+e")
+            d.item("Programs", 2)
+            for name, system in (("hello-linux", "Linux"), ("hello-macos", "macOS"), ("hello-windows.exe", "Windows")):
+                d.item(name)
+                self.assertIn(f"Program for {system}", d.texts())
+                d.item(name, 2)
+                self.assertEqual(d.log[-1], "log open Terminal")
+                self.assertEqual(d.ask("keys"), [f"keys {[*f'run /home/Programs/{name}'.encode(), 13]}"])
+                d.key("alt+f4")
+            d.tree("write", "/home/MZ notes.txt", "MZ is not always a program")
+            d.key("backspace")
+            d.item("MZ notes.txt", 2)
+            self.assertEqual(d.log[-1], "log edit /home/MZ notes.txt")
 
     def test_backgrounds(self):
         with TemporaryDirectory() as folder, Desk() as d:
@@ -989,7 +1005,7 @@ class Settings(unittest.TestCase):
                 return b"".join(rows[(y*w + 1010)*3:(y*w + w)*3] for y in range(700))
             d.key("alt+f4", "super+i")
             seen = {}
-            for name in ("Hotaru", "Akari", "Tsubaki", "Dragon moon", "Cloud sea", "Embers", "Plain black"):
+            for name in ("Tsukiyo", "Akane", "Mikazuki", "Dragon", "Phases", "Circle", "Plain black"):
                 d.click(name)
                 d.pointer(700, 20)
                 seen[name] = corner()
@@ -997,7 +1013,7 @@ class Settings(unittest.TestCase):
             # The hour picks the character: 14:05 now, then 15:00 and 16:00.
             d.click("Every hour")
             d.pointer(700, 20)
-            for hour, name in ((14, "Tsubaki"), (15, "Hotaru"), (16, "Akari")):
+            for hour, name in ((14, "Mikazuki"), (15, "Tsukiyo"), (16, "Akane")):
                 d.ask(f"clock {hour} 0")
                 d.wait(40)
                 self.assertEqual(corner(), seen[name], hour)
@@ -1008,7 +1024,7 @@ class Settings(unittest.TestCase):
     def test_next_background(self):
         with Desk() as d:
             d.key("alt+f4")
-            for name in ("Akari", "Tsubaki", "Every hour", "Dragon moon", "Cloud sea", "Embers", "Plain black", "Hotaru"):
+            for name in ("Akane", "Mikazuki", "Every hour", "Dragon", "Circle", "Phases", "Plain black", "Tsukiyo"):
                 d.click((600, 500), buttons=2)
                 d.click("Next background")
                 self.assertIn(f"Background: {name}. Settings can keep it.", d.texts())

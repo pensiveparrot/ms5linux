@@ -95,6 +95,9 @@ extern "win64" {
 }
 
 unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
+    if crate::schedule::is_foreign() {
+        return usize::MAX; // this is the call gate of the system's own programs
+    }
     if crate::schedule::desktop() {
         return match &mut *addr_of_mut!(ROOT) {
             Some(root) => crate::desktop::dispatch(root, op, ptr),
@@ -123,6 +126,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             crate::schedule::idle();
         },
         18 => crate::frames::free(),
+        37 => crate::schedule::watch(),
         35 => {
             // Folder in front of the shell's prompt.
             if let Some(root) = &*addr_of_mut!(ROOT) {
@@ -225,7 +229,9 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                         let Some(root) = &mut *addr_of_mut!(ROOT) else {
                             return usize::MAX;
                         };
-                        return root.folders(line) as usize;
+                        // Two asks the shell to wait for the program it started.
+                        let known = root.folders(line);
+                        return if crate::schedule::running() { 2 } else { known as usize };
                     }
                     (2, b"help") => serial::print(concat!(
                     "desktop F7  Windows and mouse    console  Back to full-screen text\r\n",
@@ -245,6 +251,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     "  preview|replace NAME /old/new/ changes previous [NAME] restore NAME DEST revert NAME\r\n",
                     "  rollback repair vm  vm wizard NAME  New plan    vm registry  Browse plans\r\n\r\n",
                     "apps run APP ARGS pair APP | APP calc A + B\r\n",
+                    "./PROGRAM ARGS  Run a file made for Linux, Windows or macOS. Ctrl+C stops it\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks probe-desktop probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),

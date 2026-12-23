@@ -36,6 +36,24 @@ global_asm!(r#"
 ms5_unexpected:
     mov ecx, 255
     jmp ms5_fatal
+# Divisions by zero, single steps and other faults of a program end only it.
+ms5_divide:
+    cmp qword ptr [rsp + 8], 0x33
+    jne ms5_unexpected
+    mov edx, 32
+    jmp ms5_discard
+ms5_stray:
+    cmp qword ptr [rsp + 8], 0x33
+    jne ms5_unexpected
+    mov edx, 33
+    jmp ms5_discard
+ms5_stray_code:
+    cmp qword ptr [rsp + 16], 0x33
+    jne ms5_unexpected
+    add rsp, 8
+    mov edx, 33
+    jmp ms5_discard
+
 ms5_invalid:
     cmp qword ptr [rsp + 8], 0x33
     jne 6f
@@ -134,6 +152,9 @@ ms5_resume:
 
 extern "win64" {
     fn ms5_unexpected();
+    fn ms5_divide();
+    fn ms5_stray();
+    fn ms5_stray_code();
     fn ms5_invalid();
     fn ms5_double();
     fn ms5_protection();
@@ -183,6 +204,13 @@ pub unsafe fn install() {
     // DPL 3. Use IST2 for calls, keeping the exception stack separate.
     IDT[128] =
         (gate(crate::task::ms5_call as *const () as usize) & !(7 << 32)) | (2 << 32) | (3 << 45);
+    IDT[0] = gate(ms5_divide as *const () as usize);
+    for vector in [1, 3, 4, 5, 7, 16, 19] {
+        IDT[vector] = gate(ms5_stray as *const () as usize);
+    }
+    for vector in [10, 11, 12, 17] {
+        IDT[vector] = gate(ms5_stray_code as *const () as usize);
+    }
     IDT[6] = gate(ms5_invalid as *const () as usize);
     IDT[8] = gate(ms5_double as *const () as usize);
     IDT[13] = gate(ms5_protection as *const () as usize);

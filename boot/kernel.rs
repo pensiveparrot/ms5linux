@@ -4,6 +4,8 @@ pub extern "win64" fn start() -> ! {
     print(b"MS5 KERNEL boot-services=off\r\n");
     unsafe {
         crate::traps::install();
+        crate::foreign::enable();
+    crate::foreign::enable();
     }
     print(b"MS5 paging=owned stack=guarded text=rx data=nx\r\n");
     print(b"MS5 frames=dynamic partial-oom=ok\r\n");

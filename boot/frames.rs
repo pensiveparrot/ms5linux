@@ -1,30 +1,55 @@
-//! One free bit per 4 KiB frame below 4 GiB. The boot CPU owns the bitmap.
+//! One free bit per 4 KiB frame below 4 GiB, and two levels of summaries over
+//! them. Taking or returning a frame touches one word per level, however much
+//! memory there is and however little of it is free. The boot CPU owns them.
 //! All calls and drops run with maskable interrupts disabled.
 use core::ptr::{addr_of_mut, write_bytes};
 
 const PAGE: usize = 4096;
 const WORDS: usize = (1 << 32) / PAGE / 64;
+const GROUPS: usize = WORDS / 64;
 static mut AVAILABLE: [u64; WORDS] = [0; WORDS];
-static mut FIRST: usize = WORDS;
+/// One bit per word above that has a free frame, and one bit per group here.
+static mut WITH_FREE: [u64; GROUPS] = [0; GROUPS];
+static mut TOP: [u64; GROUPS / 64] = [0; GROUPS / 64];
 static mut FREE: usize = 0;
 static mut TOTAL: usize = 0;
+
+/// Record that a frame is free or taken.
+unsafe fn mark(frame: usize, free: bool) -> Option<()> {
+    let word = (*addr_of_mut!(AVAILABLE)).get_mut(frame / 64)?;
+    *word = with(*word, frame, free);
+    let group = (*addr_of_mut!(WITH_FREE)).get_mut(frame / 64 / 64)?;
+    *group = with(*group, frame / 64, *word != 0);
+    let top = (*addr_of_mut!(TOP)).get_mut(frame / 64 / 64 / 64)?;
+    *top = with(*top, frame / 64 / 64, *group != 0);
+    Some(())
+}
+
+fn with(word: u64, bit: usize, on: bool) -> u64 {
+    let mask = 1 << (bit % 64);
+    if on { word | mask } else { word & !mask }
+}
+
+/// The free frame with the lowest address.
+unsafe fn first() -> Option<usize> {
+    let (index, top) = (0..GROUPS / 64).zip((*addr_of_mut!(TOP)).iter()).find(|(_, top)| **top != 0)?;
+    let group = index * 64 + top.trailing_zeros() as usize;
+    let word = group * 64 + (*addr_of_mut!(WITH_FREE)).get(group)?.trailing_zeros() as usize;
+    Some(word * 64 + (*addr_of_mut!(AVAILABLE)).get(word)?.trailing_zeros() as usize)
+}
 
 // Called only for unused conventional pages or frames owned by the caller.
 pub unsafe fn admit(address: usize) -> Option<()> {
     if address < 0x100000 || address % PAGE != 0 {
         return None;
     }
-    let index = address / PAGE;
-    let word = (*addr_of_mut!(AVAILABLE)).get_mut(index / 64)?;
-    let mask = 1u64 << (index % 64);
-    if *word & mask != 0 {
+    let frame = address / PAGE;
+    if (*addr_of_mut!(AVAILABLE)).get(frame / 64)? >> (frame % 64) & 1 != 0 {
         return None;
     }
     FREE = FREE.checked_add(1)?;
     TOTAL = TOTAL.max(FREE);
-    *word |= mask;
-    FIRST = FIRST.min(index / 64);
-    Some(())
+    mark(frame, true)
 }
 
 pub unsafe fn free() -> usize {
@@ -41,20 +66,12 @@ pub struct Frame(usize);
 
 impl Frame {
     pub unsafe fn take() -> Option<Self> {
-        while FIRST < WORDS {
-            let word = (*addr_of_mut!(AVAILABLE)).get_mut(FIRST)?;
-            if *word == 0 {
-                FIRST = FIRST.checked_add(1)?;
-                continue;
-            }
-            let bit = word.trailing_zeros() as usize;
-            let address = (FIRST * 64 + bit) * PAGE;
-            FREE = FREE.checked_sub(1)?;
-            *word &= *word - 1;
-            write_bytes(address as *mut u8, 0, PAGE);
-            return Some(Self(address));
-        }
-        None
+        let frame = first()?;
+        FREE = FREE.checked_sub(1)?;
+        mark(frame, false)?;
+        let address = frame.wrapping_mul(PAGE);
+        write_bytes(address as *mut u8, 0, PAGE);
+        Some(Self(address))
     }
 
     pub fn address(&self) -> usize {
@@ -86,6 +103,20 @@ impl Drop for Frame {
     }
 }
 
+/// Bits where this many set bits in a row begin inside one word.
+fn runs(word: u64, count: usize) -> u64 {
+    if count > 64 {
+        return 0;
+    }
+    let (mut word, mut left) = (word, count);
+    while left > 1 {
+        let step = left / 2;
+        word &= word.wrapping_shr(step as u32);
+        left = left.wrapping_sub(step);
+    }
+    word
+}
+
 /// Neighboring frames that one command borrows as a single buffer.
 pub struct Run {
     start: usize,
@@ -93,35 +124,37 @@ pub struct Run {
 }
 
 impl Run {
+    /// The first gap that is large enough. Looks at whole words at a time.
     pub fn take(bytes: usize) -> Option<Self> {
         let count = bytes.div_ceil(PAGE).max(1);
-        let map = unsafe { &mut *addr_of_mut!(AVAILABLE) };
+        let map = unsafe { &*addr_of_mut!(AVAILABLE) };
+        // Free frames right before the word, and where they begin.
         let (mut start, mut length) = (0usize, 0usize);
         for (index, &word) in (0..WORDS).zip(map.iter()) {
-            for bit in 0..64 {
-                if word >> bit & 1 == 0 {
-                    length = 0;
-                    if word >> bit == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                if length == 0 {
-                    start = index * 64 + bit;
-                }
-                length = length.wrapping_add(1);
-                if length == count {
-                    return unsafe { Self::claim(start, count) };
-                }
+            if length == 0 {
+                start = index * 64;
             }
+            let low = word.trailing_ones() as usize;
+            if length.wrapping_add(low) >= count {
+                return unsafe { Self::claim(start, count) };
+            }
+            if word == u64::MAX {
+                length = length.wrapping_add(64);
+                continue;
+            }
+            let inside = runs(word, count);
+            if inside != 0 {
+                return unsafe { Self::claim(index * 64 + inside.trailing_zeros() as usize, count) };
+            }
+            length = word.leading_ones() as usize;
+            start = index * 64 + 64 - length;
         }
         None
     }
 
     unsafe fn claim(start: usize, count: usize) -> Option<Self> {
         for frame in start..start.wrapping_add(count) {
-            let word = (*addr_of_mut!(AVAILABLE)).get_mut(frame / 64)?;
-            *word &= !(1 << (frame % 64));
+            mark(frame, false)?;
         }
         FREE = FREE.checked_sub(count)?;
         let run = Self { start: start.wrapping_mul(PAGE), count };

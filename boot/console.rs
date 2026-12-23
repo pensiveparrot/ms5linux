@@ -33,11 +33,11 @@ struct Info {
 
 pub type Locate = extern "efiapi" fn(*const u32, *mut u8, *mut *mut Graphics) -> usize;
 
-const BG: u32 = 0x0a0608;
-const PANEL: u32 = 0x220c12;
-const FG: u32 = 0xf8f2f3;
-const RED: u32 = 0xff3f56;
-const MUTED: u32 = 0xb9a5ac;
+const BG: u32 = 0x0b0a0d;
+const PANEL: u32 = 0x17161a;
+const FG: u32 = 0xeae6e9;
+const RED: u32 = 0xd8475b;
+const MUTED: u32 = 0xa39ca5;
 const WIDTH: usize = 12;
 const HEIGHT: usize = 20;
 

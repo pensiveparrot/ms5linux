@@ -1,15 +1,16 @@
-//! Procedural backgrounds and the blurred layer behind glass surfaces.
+//! Backgrounds drawn from curves, and the blurred layer behind glass surfaces.
+//! Night, one moon and thin lines. The left side stays calm for icons.
 use crate::{
-    dragon::{cloud, dragon, embers, Place},
-    gfx::{between, rgb, Canvas},
-    portrait::{akari, bamboo, gate, hotaru, lanterns, petals, tsubaki, umbrella, Pen},
-    rt::{floor, mix, sin, smooth, sqrt, unit},
+    dragon::{dragon, Place},
+    gfx::{between, rgb, rgba, Canvas, Point},
+    portrait::{circle, crescent, glint, lady, star, Look, Pen, AKANE, MIKAZUKI, TSUKIYO},
+    rt::{floor, unit},
 };
 
 /// The numbers are part of saved settings, so new pictures go to the end.
-pub const NAMES: [&str; 8] = ["Dragon moon", "Embers", "Cloud sea", "Plain black", "Akari", "Hotaru", "Tsubaki", "Every hour"];
+pub const NAMES: [&str; 8] = ["Dragon", "Circle", "Phases", "Plain black", "Akane", "Tsukiyo", "Mikazuki", "Every hour"];
 /// How the settings window lists them.
-pub const ORDER: [usize; 8] = [5, 4, 6, HOURLY, 0, 2, 1, 3];
+pub const ORDER: [usize; 8] = [5, 4, 6, HOURLY, 0, 1, 2, 3];
 pub const PICTURES: usize = 7;
 pub const HOURLY: usize = 7;
 pub const DEFAULT: usize = 5;
@@ -24,25 +25,20 @@ pub fn picture(choice: usize, hour: u32) -> usize {
     if choice == HOURLY { TURNS.get(hour as usize % 3).copied().unwrap_or(0) } else { choice }
 }
 
-fn hash(x: i32, y: i32) -> f32 {
-    let mut n = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
-    n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
-    n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
-    ((n ^ (n >> 15)) >> 8) as f32 / 16_777_216.0
-}
+const RED: u32 = rgb(0xa81f2f);
+const PALE: u32 = rgb(0xcdc2bd);
+/// Lines that belong to the night.
+const FAINT: u32 = rgb(0x3a1820);
 
-fn smoke(x: f32, y: f32) -> f32 {
-    let (ix, iy) = (floor(x), floor(y));
-    let (fx, fy) = (smooth(x - ix as f32), smooth(y - iy as f32));
-    mix(
-        mix(hash(ix, iy), hash(ix + 1, iy), fx),
-        mix(hash(ix, iy + 1), hash(ix + 1, iy + 1), fx),
-        fy,
-    )
-}
-
-fn drift(x: f32, y: f32) -> f32 {
-    smoke(x, y) * 0.55 + smoke(x * 2.1 + 7.0, y * 2.1) * 0.3 + smoke(x * 4.3, y * 4.3 + 3.0) * 0.15
+/// A full moon with its seas and a thin star on it.
+fn moon(g: &mut Canvas, place: Place, center: Point, radius: f32, color: u32, sea: u32, line: u32) {
+    let (x, y) = place.at(center);
+    let scale = place.scale;
+    g.disc(x, y, radius * scale, color);
+    for (dx, dy, r) in [(-0.47, -0.48, 0.23), (-0.24, -0.25, 0.15), (0.43, -0.67, 0.13), (0.62, -0.04, 0.28), (0.39, 0.3, 0.17), (-0.69, 0.0, 0.13), (0.09, -0.78, 0.08)] {
+        g.disc(x + dx * radius * scale, y + dy * radius * scale, r * radius * scale, sea);
+    }
+    star(g, (x, y), radius * 0.978 * scale, 1.2 * scale, line);
 }
 
 /// Paint a full layer. Cost is linear in the number of pixels.
@@ -51,98 +47,66 @@ pub fn paint(g: &mut Canvas, choice: usize) {
     let scale = (w / 1280.0).max(h / 800.0);
     // Keep the artwork against the right edge and leave room for icons.
     let place = Place { x: w - 1280.0 * scale, y: (h - 800.0 * scale) * 0.6, scale };
-    let glow = match choice {
-        0 => place.at((930.0, 330.0)),
-        1 => (w * 0.62, h * 1.05),
-        2 => (w * 0.5, h * 0.9),
-        _ => (w * 0.5, h * 0.4),
-    };
-    let strength = [1.0, 1.25, 0.8, 0.1, 0.85, 0.9, 0.9].get(choice).copied().unwrap_or(1.0);
-    let moon = 292.0 * scale;
-    let step = 210.0 * scale;
     for y in 0..g.h {
         let Some(row) = g.row(y, 0, g.w) else { continue };
         for (x, p) in row.iter_mut().enumerate() {
-            let (dx, dy) = (x as f32 - glow.0, y as f32 - glow.1);
-            let d = sqrt(dx * dx + dy * dy);
-            let fog = drift(x as f32 / step + 3.0, y as f32 / step * 1.7);
-            let near = unit(1.0 - d / (780.0 * scale));
-            let light = (near * near * (0.45 + 0.9 * fog) + 0.10 * fog) * strength;
-            let mut color = (6.0 + 142.0 * light, 4.0 + 12.0 * light, 7.0 + 24.0 * light);
-            if choice == 0 {
-                // A dim moon with a soft rim behind the dragon.
-                let inside = unit((moon - d) / 1.6 + 0.5);
-                let rim = unit(1.0 - (d - moon).abs() / (60.0 * scale));
-                let mottle = drift(x as f32 / (90.0 * scale), y as f32 / (90.0 * scale));
-                let face = mix(70.0, 118.0, mottle) - 26.0 * unit(d / moon) + 10.0;
-                color.0 = mix(color.0 + rim * rim * 46.0, face, inside * 0.9);
-                color.1 = mix(color.1 + rim * rim * 8.0, face * 0.13, inside * 0.9);
-                color.2 = mix(color.2 + rim * rim * 12.0, face * 0.2, inside * 0.9);
-            }
-            // Ordered dithering hides bands in the dark gradients.
+            // Ordered dithering hides steps in the dark gradient.
             let grain = BAYER.get((y as usize & 3) * 4 + (x & 3)).copied().unwrap_or(0) as f32 / 16.0;
-            let level = |v: f32| ((v + grain) as u32).min(255);
-            *p = rgb(level(color.0) << 16 | level(color.1) << 8 | level(color.2));
+            let v = (unit(x as f32 / w) * 8.0 + grain) as u32;
+            *p = rgb((11 + v) << 16 | (10 + v / 2) << 8 | (12 + v / 2));
         }
     }
-    let at = |x: f32, y: f32, grow: f32| {
-        let p = place.at((x, y));
-        Place { x: p.0, y: p.1, scale: scale * grow }
+    let portrait = |g: &mut Canvas, look: &Look, at: Point, size: f32| {
+        let (x, y) = place.at(at);
+        let mut pen = Pen::new(g, x, y, scale * size);
+        lady(&mut pen, look);
+        glint(&mut pen, look);
     };
+    let center = (905.0, 330.0);
+    let (x, y) = place.at(center);
     match choice {
         0 => {
-            for (x, y, grow) in [(160.0, 706.0, 0.72), (1010.0, 690.0, 0.8)] {
-                cloud(g, at(x, y, grow), rgb(0x5a101b), rgb(0x1f0a10));
-            }
+            circle(g, (x, y), 372.0 * scale, FAINT, scale);
+            moon(g, place, center, 268.0, rgb(0x6e1521), rgba(0x4f0f19, 90), rgba(0x3c0a12, 200));
             dragon(g, place);
-            for (x, y, grow) in [(520.0, 742.0, 1.0), (1108.0, 752.0, 1.1), (90.0, 764.0, 1.2)] {
-                cloud(g, at(x, y, grow), rgb(0x8d1a28), rgb(0x260c13));
-            }
-            embers(g, place, 90);
         }
-        1 => embers(g, place, 320),
+        1 => {
+            circle(g, (x, y), 372.0 * scale, FAINT, scale);
+            moon(g, place, center, 268.0, RED, rgba(0x8a1826, 70), rgba(0x5c101b, 190));
+        }
         2 => {
-            for row in 0..5 {
-                for column in 0..6 {
-                    let x = column as f32 * 268.0 - 60.0 + (row % 2) as f32 * 134.0;
-                    let y = 470.0 + row as f32 * 84.0 + sin(column as f32 * 1.7 + row as f32) * 16.0;
-                    let depth = row as f32 / 4.0;
-                    cloud(g, at(x, y, 0.8 + 0.3 * depth), between(rgb(0x3c0b14), rgb(0xa32030), depth), between(rgb(0x14070b), rgb(0x2c0d15), depth));
-                }
+            // The month in one line.
+            for i in 0..9 {
+                let at = place.at((272.0 + i as f32 * 92.0, 400.0));
+                let radius = if i == 4 { 40.0 } else { 27.0 } * scale;
+                g.ring(at.0, at.1, radius, 1.2 * scale, rgb(0x4a1f29));
+                let (angle, phase) = if i <= 4 { (0.0, i as f32 / 4.0) } else { (3.14159, (8 - i) as f32 / 4.0) };
+                crescent(g, at, radius, angle, phase, if i == 4 { RED } else { rgb(0x8a1c2b) });
             }
-            embers(g, place, 60);
+            let (a, b) = (place.at((60.0, 400.0)), place.at((1220.0, 400.0)));
+            g.line(a, (a.0 + 160.0 * scale, a.1), 1.0 * scale, FAINT);
+            g.line((b.0 - 160.0 * scale, b.1), b, 1.0 * scale, FAINT);
         }
         4 => {
-            let (x, y) = place.at((470.0, 470.0));
-            gate(&mut Pen::new(g, x, y, scale), rgb(0x0c0406), rgb(0x7a1424));
-            for (x, y, grow) in [(210.0, 742.0, 1.0), (560.0, 764.0, 1.2)] {
-                cloud(g, at(x, y, grow), rgb(0x7a1424), rgb(0x10060a));
-            }
-            embers(g, place, 90);
-            lanterns(&mut Pen::new(g, place.x, place.y, scale), (-40.0, -30.0), (1330.0, -40.0), 74.0, &[20.0, 26.0, 34.0, 44.0, 40.0, 32.0, 26.0]);
-            let (x, y) = place.at((960.0, 352.0));
-            akari(&mut Pen::new(g, x, y, scale * 1.22));
+            circle(g, (x, y), 372.0 * scale, FAINT, scale);
+            moon(g, place, center, 268.0, PALE, rgba(0xa89c9a, 90), rgba(0x8d1a2b, 150));
+            portrait(g, &AKANE, (868.0, 392.0), 1.28);
         }
         5 => {
-            dragon(g, place);
-            for (x, y, grow) in [(330.0, 752.0, 1.0), (640.0, 768.0, 1.15)] {
-                cloud(g, at(x, y, grow), rgb(0x8d1a28), rgb(0x14070b));
-            }
-            embers(g, place, 120);
-            let (x, y) = place.at((948.0, 400.0));
-            hotaru(&mut Pen::new(g, x, y, scale * 1.08));
+            circle(g, (x, y), 372.0 * scale, FAINT, scale);
+            moon(g, place, center, 268.0, RED, rgba(0x8a1826, 70), rgba(0x5c101b, 190));
+            portrait(g, &TSUKIYO, (880.0, 382.0), 1.3);
         }
         6 => {
-            let mut pen = Pen::new(g, place.x, place.y, scale);
-            for (x, width, lean, color, rim) in [
-                (90.0, 15.0, 60.0, 0x14060a, 0x3a0c15), (330.0, 13.0, -40.0, 0x14060a, 0x3a0c15), (210.0, 24.0, 30.0, 0x0b0406, 0x7a1424), (450.0, 21.0, 54.0, 0x0b0406, 0x7a1424),
-            ] {
-                bamboo(&mut pen, x, width, lean, rgb(color), rgb(rim));
+            // An eclipse: the dark moon with a burning edge.
+            circle(g, (x, y), 372.0 * scale, FAINT, scale);
+            for (grow, alpha) in [(34.0, 26), (22.0, 40), (12.0, 70)] {
+                g.disc(x, y, (268.0 + grow) * scale, rgba(0xa81f2f, alpha));
             }
-            umbrella(&mut pen, (966.0, 316.0), 300.0);
-            petals(&mut pen, 60);
-            let (x, y) = place.at((930.0, 372.0));
-            tsubaki(&mut Pen::new(g, x, y, scale * 1.14));
+            g.disc(x, y, 271.0 * scale, rgb(0xd13a4c));
+            g.disc(x, y, 266.0 * scale, rgb(0x0f0c10));
+            star(g, (x, y), 262.0 * scale, 1.2 * scale, rgb(0x32131b));
+            portrait(g, &MIKAZUKI, (884.0, 440.0), 1.2);
         }
         _ => {}
     }

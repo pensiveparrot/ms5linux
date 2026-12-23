@@ -1,8 +1,8 @@
 //! Original icons drawn from shapes at any size.
 use crate::{
-    dragon,
-    gfx::{between, fade, rect, rgb, rgba, Canvas, Rect},
-    rt::{sqrt, unit},
+    gfx::{between, rect, rgb, rgba, Canvas, Rect},
+    portrait::crescent,
+    rt::{cos, sin, smooth, unit},
     typeface::stroke,
 };
 
@@ -107,72 +107,71 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
     let tile = |g: &mut Canvas, top: u32, bottom: u32| {
         let radius = (11.0 * k) as i32;
         g.round(area.shrink((k * 1.5) as i32), radius, top, bottom);
-        g.outline(area.shrink((k * 1.5) as i32), radius, rgba(0xff5068, 104));
+        g.outline(area.shrink((k * 1.5) as i32), radius, rgba(0xffffff, 30));
     };
     let r = |n: f32| (n * k + 0.5) as i32;
-    const PAPER: u32 = rgb(0xfff4e4);
-    const LACQUER: u32 = rgb(0x37242b);
+    const PAPER: u32 = rgb(0xe9e2dc);
+    const TILE: u32 = rgb(0x1c1b20);
+    const RED: u32 = rgb(0xbf2e43);
+    const DEEP: u32 = rgb(0x7c1828);
     match icon {
         Icon::Dragon => emblem(g, at(24.0, 24.0), 23.0 * k),
         Icon::Files => {
-            tile(g, LACQUER, rgb(0x0b0608));
-            g.polygon(&[&[at(9.0, 15.0), at(11.0, 12.5), at(20.0, 12.5), at(23.5, 16.5), at(38.0, 16.5), at(38.0, 34.0), at(9.0, 34.0)]], |_, _| rgb(0x7d1022));
+            tile(g, TILE, TILE);
+            g.polygon(&[&[at(9.0, 15.0), at(11.0, 12.5), at(20.0, 12.5), at(23.5, 16.5), at(38.0, 16.5), at(38.0, 34.0), at(9.0, 34.0)]], |_, _| DEEP);
             g.fill(part(12.0, 18.0, 24.0, 6.0), PAPER);
-            g.round(part(8.0, 20.5, 32.0, 16.5), r(3.0), rgb(0xf5435a), rgb(0xa81428));
-            g.disc(at(24.0, 28.7).0, at(24.0, 28.7).1, 2.6 * k, rgb(0xffd27a));
+            g.round(part(8.0, 20.5, 32.0, 16.5), r(3.0), RED, RED);
         }
         Icon::Notes => {
-            tile(g, LACQUER, rgb(0x0b0608));
+            tile(g, TILE, TILE);
             g.plate(part(12.0, 9.0, 22.0, 30.0), r(3.0), PAPER);
             for i in 0..4 {
                 let wide = if i == 3 { 9.0 } else { 15.0 };
                 g.fill(part(15.5, 15.0 + 5.4 * i as f32, wide, 1.8), rgb(if i == 0 { 0xd43245 } else { 0xb6a29a }));
             }
-            g.line(at(37.5, 17.0), at(27.0, 33.0), 5.0 * k, rgb(0xe32c40));
+            g.line(at(37.5, 17.0), at(27.0, 33.0), 5.0 * k, RED);
             g.line(at(27.0, 33.0), at(25.2, 36.4), 2.6 * k, rgb(0x2a1014));
         }
         Icon::Terminal => {
-            tile(g, LACQUER, rgb(0x0b0608));
-            stroke(g, "0,0 7,6.5 0,13", at(13.0, 15.0).0, at(13.0, 15.0).1, k, 4.0 * k, rgb(0xff4459));
+            tile(g, TILE, TILE);
+            stroke(g, "0,0 7,6.5 0,13", at(13.0, 15.0).0, at(13.0, 15.0).1, k, 4.0 * k, RED);
             g.line(at(24.0, 32.0), at(35.0, 32.0), 3.6 * k, PAPER);
         }
         Icon::Calculator => {
-            tile(g, rgb(0xb01c31), rgb(0x4a0a15));
+            tile(g, TILE, TILE);
             g.plate(part(11.0, 10.0, 26.0, 9.0), r(2.0), PAPER);
             for i in 0..9 {
                 let (x, y) = ((i % 3) as f32, (i / 3) as f32);
-                let color = if i % 3 == 2 { rgb(0xffc861) } else { rgb(0xffe9e4) };
+                let color = if i % 3 == 2 { RED } else { rgb(0x8b848d) };
                 g.plate(part(11.0 + 9.4 * x, 22.5 + 5.8 * y, 7.2, 4.2), r(1.4), color);
             }
         }
         Icon::Machines => {
-            tile(g, LACQUER, rgb(0x0b0608));
-            g.plate(part(17.0, 10.0, 22.0, 16.0), r(2.4), rgb(0x8a6b74));
-            g.plate(part(9.0, 16.0, 24.0, 17.0), r(2.6), rgb(0xffe9e4));
-            g.plate(part(11.0, 18.0, 20.0, 13.0), r(1.4), rgb(0x2a0c13));
-            g.polygon(&[&[at(18.5, 20.5), at(25.5, 24.5), at(18.5, 28.5)]], |_, _| rgb(0xff4459));
-            g.fill(part(18.5, 33.0, 5.0, 3.0), rgb(0xffe9e4));
-            g.plate(part(14.5, 35.6, 13.0, 2.4), r(1.2), rgb(0xffe9e4));
+            tile(g, TILE, TILE);
+            g.plate(part(17.0, 10.0, 22.0, 16.0), r(2.4), rgb(0x5c5660));
+            g.plate(part(9.0, 16.0, 24.0, 17.0), r(2.6), PAPER);
+            g.plate(part(11.0, 18.0, 20.0, 13.0), r(1.4), rgb(0x141317));
+            g.polygon(&[&[at(18.5, 20.5), at(25.5, 24.5), at(18.5, 28.5)]], |_, _| RED);
+            g.fill(part(18.5, 33.0, 5.0, 3.0), PAPER);
+            g.plate(part(14.5, 35.6, 13.0, 2.4), r(1.2), PAPER);
         }
         Icon::Settings => {
-            tile(g, LACQUER, rgb(0x0b0608));
-            for (i, (knob, color)) in [(30.0, 0xe32c40), (18.0, 0xffc861), (27.0, 0xfff4e4)].into_iter().enumerate() {
+            tile(g, TILE, TILE);
+            for (i, (knob, color)) in [(30.0, 0xbf2e43), (18.0, 0xe9e2dc), (27.0, 0xe9e2dc)].into_iter().enumerate() {
                 let y = 14.5 + 9.5 * i as f32;
-                g.line(at(11.0, y), at(37.0, y), 2.6 * k, rgb(0x9c868e));
-                g.disc(at(knob, y).0, at(knob, y).1, 4.4 * k, rgb(0x1c1317));
+                g.line(at(11.0, y), at(37.0, y), 2.6 * k, rgb(0x5c5660));
+                g.disc(at(knob, y).0, at(knob, y).1, 4.4 * k, TILE);
                 g.disc(at(knob, y).0, at(knob, y).1, 3.4 * k, rgb(color));
             }
         }
         Icon::Monitor => {
-            tile(g, LACQUER, rgb(0x0b0608));
-            for (width, color) in [(6.4, rgba(0xe51f39, 90)), (2.8, rgb(0xff5a6e))] {
-                stroke(g, "0,9 6,9 9,2 14,18 18,6 20.5,9 27,9", at(10.5, 14.5).0, at(10.5, 14.5).1, k, width * k, color);
-            }
+            tile(g, TILE, TILE);
+            stroke(g, "0,9 6,9 9,2 14,18 18,6 20.5,9 27,9", at(10.5, 14.5).0, at(10.5, 14.5).1, k, 2.8 * k, RED);
         }
         Icon::Folder => {
-            g.polygon(&[&[at(5.0, 12.0), at(7.0, 9.0), at(18.0, 9.0), at(22.0, 14.0), at(43.0, 14.0), at(43.0, 38.0), at(5.0, 38.0)]], |_, _| rgb(0x8c1226));
+            g.polygon(&[&[at(5.0, 12.0), at(7.0, 9.0), at(18.0, 9.0), at(22.0, 14.0), at(43.0, 14.0), at(43.0, 38.0), at(5.0, 38.0)]], |_, _| DEEP);
             g.fill(part(9.0, 15.6, 30.0, 6.0), PAPER);
-            g.round(part(4.0, 18.6, 40.0, 21.4), r(3.0), rgb(0xf5435a), rgb(0xa81428));
+            g.round(part(4.0, 18.6, 40.0, 21.4), r(3.0), RED, RED);
         }
         Icon::Document | Icon::Plan | Icon::DiskImage | Icon::Config | Icon::Blank => {
             let page = [at(10.0, 5.0), at(29.0, 5.0), at(38.0, 14.0), at(38.0, 43.0), at(10.0, 43.0)];
@@ -211,19 +210,37 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
     }
 }
 
-/// Dragon head inside a glowing orb. Also the launch button.
+/// A dragon that bites its tail, around the crescent moon. The oldest sign for
+/// things that begin again, like a system that starts. Also the launch button.
 pub fn emblem(g: &mut Canvas, center: (f32, f32), radius: f32) {
-    let area = crate::gfx::floor_rect(center, radius + 2.0);
-    g.shade(area, |x, y| {
-        let (dx, dy) = (x as f32 + 0.5 - center.0, y as f32 + 0.5 - center.1);
-        let d = sqrt(dx * dx + dy * dy);
-        let (lx, ly) = (dx + radius * 0.25, dy + radius * 0.45);
-        let light = unit(1.0 - sqrt(lx * lx + ly * ly) / (radius * 1.55));
-        (between(rgb(0x1d0408), rgb(0x8c1626), light * 1.15), unit(radius + 0.5 - d))
-    });
-    let scale = radius / 212.0;
-    let place = dragon::Place { x: center.0 - 14.0 * scale, y: center.1 + 28.0 * scale, scale };
-    dragon::head(g, place, false);
-    g.ring(center.0, center.1, radius - 0.5, (radius * 0.055).max(1.2), rgb(0xe9a63a));
-    g.ring(center.0, center.1, radius + 0.6, 1.0, fade(rgb(0x140306), 160));
+    const HALF: usize = 48;
+    const RED: u32 = rgb(0xbf2e43);
+    let at = |angle: f32, r: f32| (center.0 + sin(angle) * radius * r, center.1 - cos(angle) * radius * r);
+    g.disc(center.0, center.1, radius, rgb(0x131216));
+    // The body grows from the tip of the tail to the neck.
+    let mut body = [(0.0, 0.0); HALF * 2];
+    for (i, slot) in body.iter_mut().enumerate() {
+        let (back, i) = (i >= HALF, if i >= HALF { 2 * HALF - 1 - i } else { i });
+        let t = i as f32 / (HALF - 1) as f32;
+        let thick = 0.02 + 0.085 * smooth(unit(t * 1.7));
+        *slot = at(0.62 + t * 5.35, 0.84 + if back { -thick } else { thick });
+    }
+    g.polygon(&[&body], |_, _| RED);
+    // Head: brow, snout, open jaw and a horn that lies back along the neck.
+    let point = |along: f32, out: f32| at(5.97 + along, 0.84 + out);
+    g.polygon(&[&[
+        point(-0.1, 0.105), point(0.06, 0.15), point(0.24, 0.135), point(0.47, 0.06), point(0.5, 0.02), point(0.33, 0.0), point(0.44, -0.075), point(0.4, -0.1), point(0.18, -0.12), point(-0.1, -0.105),
+    ]], |_, _| RED);
+    g.polygon(&[&[point(0.02, 0.12), point(-0.26, 0.235), point(-0.1, 0.09)]], |_, _| RED);
+    let (x, y) = point(0.16, 0.05);
+    g.disc(x, y, radius * 0.035, rgb(0x131216));
+    // Plates along the back, where there is room to see them.
+    if radius > 30.0 {
+        for i in 0..22 {
+            let angle = 1.5 + i as f32 * 0.195;
+            g.polygon(&[&[at(angle, 0.935), at(angle + 0.06, 1.0), at(angle + 0.12, 0.935)]], |_, _| RED);
+            g.line(at(angle, 0.78), at(angle + 0.07, 0.9), radius * 0.014, rgb(0x7c1828));
+        }
+    }
+    crescent(g, (center.0 - radius * 0.02, center.1), radius * 0.47, 2.6, 0.3, rgb(0xe9e2dc));
 }

@@ -33,24 +33,24 @@ pub struct Colors {
 
 /// Black lacquer with crimson edges. Gold marks the keyboard focus only.
 const NIGHT: Colors = Colors {
-    base: rgb(0x0d0a0c),
-    side: rgb(0x130e11),
-    raised: rgb(0x1f181c),
-    hover: rgb(0x33232a),
-    press: rgb(0x52121f),
-    field: rgb(0x060405),
-    line: rgb(0x35262d),
-    text: rgb(0xf8f2f3),
-    muted: rgb(0xb3a4aa),
-    accent: rgb(0xe51f39),
-    deep: rgb(0x8c0c20),
+    base: rgb(0x0f0e11),
+    side: rgb(0x0b0a0d),
+    raised: rgb(0x1b1a1f),
+    hover: rgb(0x28262d),
+    press: rgb(0x3b1a23),
+    field: rgb(0x0a090c),
+    line: rgb(0x2b2930),
+    text: rgb(0xeae6e9),
+    muted: rgb(0xa39ca5),
+    accent: rgb(0xbf2e43),
+    deep: rgb(0x7c1828),
     on_accent: rgb(0xffffff),
-    select: rgb(0x6d0e20),
-    gold: rgb(0xf0b44a),
-    good: rgb(0x6fd08c),
-    glass: rgba(0x26040b, 176),
-    glass_idle: rgba(0x0b080a, 216),
-    focus: rgb(0xffc861),
+    select: rgb(0x451a25),
+    gold: rgb(0xd9c9b8),
+    good: rgb(0x9cc7a6),
+    glass: rgba(0x18171b, 244),
+    glass_idle: rgba(0x100f12, 244),
+    focus: rgb(0xe8dccd),
 };
 
 const CONTRAST: Colors = Colors {
@@ -480,12 +480,8 @@ impl<'a, 'b> Ui<'a, 'b> {
                 Kind::Danger if reply.hot => (c.deep, c.accent, c.text),
                 _ => (if down { c.press } else if reply.hot { c.hover } else { c.raised }, c.line, c.text),
             };
-            if kind == Kind::Primary && !self.look.contrast {
-                let top = blend(fill, rgb(0xffffff), if reply.hot { 44 } else { 22 });
-                self.g.round(area, radius, top, fill);
-            } else {
-                self.g.plate(area, radius, fill);
-            }
+            let lit = kind == Kind::Primary && reply.hot && !down && !self.look.contrast;
+            self.g.plate(area, radius, if lit { blend(fill, rgb(0xffffff), 26) } else { fill });
             self.g.outline(area, radius, edge);
             self.face_of(area, icon, label, ink);
         }
@@ -515,7 +511,7 @@ impl<'a, 'b> Ui<'a, 'b> {
             let radius = self.u(5);
             if selected {
                 self.g.plate(area, radius, c.select);
-                if self.front {
+                if self.front && self.look.contrast {
                     self.g.outline(area, radius, c.accent);
                 }
             } else if reply.hot {

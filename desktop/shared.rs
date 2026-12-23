@@ -84,6 +84,8 @@ pub enum Request {
     Plan(Name),
     /// Type a command into the terminal and show it.
     Command(&'static str),
+    /// Run a program made for another system in the terminal.
+    Run(Path),
     Toast(Text, Tone),
     /// Rebuild fonts, colors and the wallpaper after a settings change.
     Restyle,

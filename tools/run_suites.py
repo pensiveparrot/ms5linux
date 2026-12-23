@@ -18,6 +18,7 @@ RESERVE = 4096
 STAGES = (
     ((2048, "folder_smoke"), (2048, "desktop_smoke")),
     ((2048, "smoke", "console"), (2048, "smoke", "files"), (2048, "live_smoke")),
+    ((2048, "programs_smoke"),),
     ((2048, "smoke", "history"), (2048, "smoke", "transfer"), (2048, "smoke", "upgrade")),
     ((4096, "smoke", "modes"), (1024, "rescue_smoke", "--ram-mib", "1024")),
     ((3072, "install_smoke"),),

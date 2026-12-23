@@ -1,5 +1,6 @@
 //! One zeroed page of kernel memory. Dropping it clears and returns the frame.
 use crate::frames::Frame;
+pub use crate::frames::Run;
 use core::ops::{Deref, DerefMut};
 
 pub struct Page(Frame);

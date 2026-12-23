@@ -154,6 +154,19 @@ pub unsafe fn pending() -> bool {
     q.head != q.tail
 }
 
+/// Look for Ctrl+C among the waiting events and drop everything up to it.
+pub unsafe fn interrupted() -> bool {
+    let q = &mut *addr_of_mut!(INPUT);
+    let (head, tail) = (q.head, q.tail);
+    while let Some(event) = q.pop() {
+        if event == 3 {
+            return true;
+        }
+    }
+    (q.head, q.tail) = (head, tail);
+    false
+}
+
 /// Queue one event for the shell on behalf of the desktop's terminal window.
 /// Accept only codes that the keyboard decoder itself can produce.
 pub unsafe fn inject(event: u32) -> bool {

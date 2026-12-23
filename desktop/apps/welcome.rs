@@ -3,7 +3,7 @@ use crate::{
     gfx::{rect, rgb, Rect},
     icons::Icon,
     path::Path,
-    portrait::{hotaru, Pen},
+    portrait::{circle, lady, Pen, TSUKIYO},
     shared::{App, Request, Shared},
     typeface::Align,
     ui::{Kind, Ui},
@@ -18,15 +18,18 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
         if look.contrast {
             ui.g.fill(head, c.base);
         } else {
-            ui.g.gradient(head, rgb(0x5c0b1b), rgb(0x14070b));
-            // Hotaru looks in from the right.
+            ui.g.fill(head, c.side);
+            // Tsukiyo looks in from the right, with the moon behind her.
             let saved = ui.g.clip;
             ui.g.clip = saved.and(head);
             let scale = look.u(42) as f32 / 100.0;
-            hotaru(&mut Pen::new(ui.g, (head.right() - look.u(76)) as f32, (head.y + look.u(82)) as f32, scale));
+            let (x, y) = ((head.right() - look.u(96)) as f32, (head.y + look.u(76)) as f32);
+            circle(ui.g, (x, y), look.u(98) as f32, c.line, 0.8);
+            ui.g.disc(x, y, look.u(70) as f32, rgb(0x9b2234));
+            lady(&mut Pen::new(ui.g, x - scale * 4.0, y + scale * 22.0, scale), &TSUKIYO);
             ui.g.clip = saved;
         }
-        ui.g.fill(rect(head.x, head.bottom() - 1, head.w, 1), c.accent);
+        ui.g.fill(rect(head.x, head.bottom() - 1, head.w, 1), c.line);
         crate::icons::emblem(ui.g, (head.x as f32 + look.u(74) as f32, head.y as f32 + head.h as f32 / 2.0), look.u(52) as f32);
     }
     let room = rect(head.x + look.u(146), head.y + look.u(24), head.w - look.u(if look.contrast { 160 } else { 292 }), head.h - look.u(30));

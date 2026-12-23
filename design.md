@@ -28,7 +28,7 @@ The desktop never passes a pointer. Every buffer sits at a fixed place in an exc
 
 **Console sharing.** The shell keeps writing to its character grid. While the desktop owns the display that grid is not painted. The Terminal window reads it and draws it in the desktop's font. A narrower window wraps longer lines instead of cutting them. Keys typed there return through a call that accepts only codes the keyboard decoder can produce. COM1 stays connected to the same shell.
 
-**Drawing.** The desktop repaints damaged rectangles back to front into its own buffer, skips windows fully covered by an opaque one, then has the kernel copy finished rectangles. Shapes use exact edge coverage in fixed point, so the result does not depend on how damage divides a shape. Text comes from first-party stroke outlines rasterized once per size. Greek, Hangul and Latin-1 reuse the console bitmaps traced as strokes. The dragon, clouds, icons and characters are procedural drawings with no image files. `desktop/portrait.rs` holds the three characters as splines in their own coordinates. A pen moves, scales and turns them, so one drawing serves the background, the preview in Settings and the Welcome window. Colors come from one palette in `desktop/ui.rs`: near-black surfaces, crimson for what is active and gold for hints. A test checks that text keeps its contrast. Glass surfaces tint a blurred copy of the wallpaper, which costs one extra layer and no blur per frame.
+**Drawing.** The desktop repaints damaged rectangles back to front into its own buffer, skips windows fully covered by an opaque one, then has the kernel copy finished rectangles. Shapes use exact edge coverage in fixed point, so the result does not depend on how damage divides a shape. Text comes from first-party stroke outlines rasterized once per size. Greek, Hangul and Latin-1 reuse the console bitmaps traced as strokes. All pictures are procedural drawings with no image files. `desktop/portrait.rs` holds three characters as splines in their own coordinates. A pen moves, scales and turns them, so one drawing serves the background, the preview in Settings and the Welcome window. They share one face and differ in hair, eyes and clothes. The style is flat color, hard shadows and thin lines, with a moon, its phases and a seven-pointed star as the only ornaments. Colors come from one palette in `desktop/ui.rs`: neutral blacks for surfaces, one muted crimson for what is active and ivory for hints. Large areas never glow, and red never carries meaning alone. A test checks that text keeps its contrast. The emblem is a dragon that bites its tail around the crescent moon. The clock shows the phase of tonight's moon, counted in average months from a known new moon. Glass surfaces tint a blurred copy of the wallpaper, which costs one extra layer and no blur per frame.
 
 **Widgets.** One function per window lays out, paints and handles input. The same code runs once to paint and once per event, so a control cannot appear in one place and react in another. Controls are numbered in order. Disabled ones keep their number so the focus stays put.
 
@@ -53,6 +53,36 @@ One tree joins two volumes. `/home` holds the user's folders and files. The top 
 **In memory.** The live system runs the same code over page frames. A block takes a page only while something uses it. The volume offers a quarter of the RAM and always leaves 64 MiB for programs.
 
 **Trade-offs.** Folders are lists without an index, so finding a name takes time linear in the number of items. One change runs at a time inside a kernel call, and a copy of many megabytes blocks other tasks. Both are fine for one person's documents and must change before servers or parallel builds. There are no owners, permissions, links, quotas, encryption or user-visible snapshots yet.
+
+### Programs of other systems
+
+A file made for Linux, macOS or Windows runs in ring 3 as it is. Nothing is translated or emulated, and no foreign code is part of the system.
+
+- **Start.** `boot/loader.rs` reads ELF64, Mach-O and PE32+ headers, checks every size and places the parts in a new address space. Programs have to be complete. One that asks for a dynamic loader, a library or another processor is refused with the reason.
+- **Memory.** `boot/foreign.rs` keeps a sorted list of areas with rights and supplies a zeroed page when the program first touches it. A page can be writable or executable, never both. Most Linux programs insist on addresses below 1 GiB, where the kernel sees physical memory. Such a program gets page tables of its own, and the kernel changes to its own tables on every call, fault and interrupt. It reaches the memory of the program page by page, so a wrong pointer is an error and not a fault in the kernel. The kernel's image is never replaced. 16 MiB stay reserved for the rest of the system.
+- **Calls.** The `syscall` instruction saves all registers in the frame that the scheduler uses anyway. `boot/linux.rs` answers about 90 Linux calls. macOS programs use the same code under other numbers. For Windows the loader turns each imported function into a stub that calls `boot/win32.rs`, which holds 65 functions of kernel32.dll. A call that has to wait steps the program back to the instruction, so it repeats itself when a key arrives or the time is over.
+- **Files and terminal.** Programs see `/home` and nothing else. One write is one transaction. Open files are paths, so a file deleted meanwhile is reported as absent. The keyboard delivers whole lines with echo and Backspace. Color codes are left out.
+- **End.** A fault, an exit or Ctrl+C returns every page and table. The shell sleeps until then and says what happened. A program that needed something missing gets it named.
+- **Not there yet.** Threads, signals, child processes, sockets, shared libraries, graphics and pipes to other commands. Windows programs that need the C runtime library or a window do not start.
+
+### Cost of operations
+
+n is the size of the thing named in the row. The tests count block reads at 1,000 to 16,000 files and compare every allocation with a plain search.
+
+| Operation | Work | How |
+| --- | --- | --- |
+| Take or return a page of memory | O(1) | One bit per frame with two levels of summaries |
+| Find a free disk block | O(1) | A summary bit per 64 blocks and per 32,768 blocks, at most 24 words to look at |
+| Find, create or delete a file in a folder of n | O(1) expected | Hash index and a tree of free space, built when a large folder is first used |
+| Save a change | O(depth of the folder + size of the change) | Copy-on-write tree |
+| Move or rename | O(1) for files | Entries embed the item |
+| List and sort n names | O(n log n) | Heap sort on a table of offsets |
+| Search n bytes for a text | O(n) | Knuth, Morris and Pratt |
+| Type a letter in a note of n bytes | O(length of the paragraph) for the layout | Line starts after the edit count from the end of the text. The text itself moves in memory, 0.1 ms per MB |
+| Choose the next task | O(1) | Six slots |
+| Repaint | O(damaged pixels) | Covered windows are skipped |
+
+Copying n bytes, checking a volume and mounting it stay linear, because each has to look at everything once. Mounting reads folders and pointers but no file contents.
 
 ### Shell shortcuts
 

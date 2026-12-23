@@ -25,6 +25,15 @@ Settings and virtual machine plans are separate small files. You
 find them under System, with the state before their last change.
 
 
+Programs
+
+  The folder Programs holds one small program each for Linux, macOS
+  and Windows. Double-click one, or type its path in Terminal:
+      Programs/hello-linux
+  Ctrl+C stops a program. Only complete programs for the command
+  line run so far. Everything else says what it is missing.
+
+
 Notepad
 
   Save, save as       Ctrl+S, Ctrl+Shift+S

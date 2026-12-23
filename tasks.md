@@ -4,7 +4,8 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 
 ## M0 · Build foundation — OS-01
 
-- [ ] Resolve the Nix boundary in R01, pin build tools and document the source and dependency audit.
+- [x] Decide the source boundary in R01: no external libraries except for package management.
+- [ ] Pin build tools and document the source and dependency audit.
 - [x] Document the prototype x86-64 handoff, shell ABI, source layout and serial harness in [BOOT.md](BOOT.md).
 - [x] Build the experimental EFI image and standalone dynamic VDI writer.
 - [x] Pin the prototype Windows compiler, linker and Python binaries for [clean rebuilds](BOOT.md#pinned-clean-rebuild). Compare source and output inventories across temporary directories and include the report in local evidence. Verified on one host.
@@ -113,7 +114,7 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Run a graphical desktop as one ring-3 task with a private back buffer, guarded stack and separate code and data permissions. Return to the text console after a fault, free every page and reopen on request. Exercise with `probe-desktop` in `tools/desktop_smoke.py`.
 - [x] Compose damaged rectangles with glass title bars, shadows, taskbar, launch menu with search, live previews, Alt+Tab, edge snapping, resizing and show desktop. Test pointer and keyboard paths in `tools/test_desktop.py`.
 - [x] Draw an original dragon emblem, four procedural wallpapers, application icons and an antialiased font at 100, 125, 150 and 200 percent. Check color contrast and reach every Settings control with Tab.
-- [x] Draw three original anime characters as backgrounds, let them take turns every hour and show real previews in Settings. Use one black and crimson palette for windows, icons and the text console.
+- [x] Draw three original anime characters in a clean cel style under a moon, let them take turns every hour and show real previews in Settings. Use neutral blacks and one quiet crimson for windows, icons and the text console. Show tonight's moon beside the clock.
 - [x] Edit notes with selection, clipboard, undo and unsaved-change prompts. Browse, search, copy, rename, delete and restore files. Cover full volumes, name conflicts and 240-byte limits.
 - [x] Browse folders with multiple selection, drag and drop, clipboard, context menus, search in names and contents, trash, undo and a choice for every name clash.
 - [x] Edit text files of up to 4 MB with find and replace. Keep line endings and byte order marks, refuse binary files and detect changes by other programs before saving.
@@ -241,7 +242,9 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] List validated guest archives by snapshot and remove one confirmed archive in a single commit. Check full storage, similarly named files, detached copies and previous-version recovery on cold boot.
 - [ ] Qualify reference checks across external managers, physical power loss and guest-side disk deletion.
 - [ ] Pass the host execution, recovery and removal suites in [TESTING.md](TESTING.md). Repeat with fixed storage.
-- [ ] Implement and qualify Linux, Windows and macOS application paths separately. Record per-version gaps and overhead.
+- [x] Run complete command-line programs of Linux (ELF64), macOS (Mach-O) and Windows (PE32+, kernel32.dll only) in ring 3 with their own page tables. Contain faults, stop them with Ctrl+C and return every page. Start them from Files. Test 52 details of the Linux calls in `tools/programs_smoke.py`. BusyBox 1.35.0, jq 1.7.1 and ripgrep 14.1.1 run unchanged.
+- [ ] Add threads, signals, child processes, pipes, shared libraries, the Windows C runtime library and graphics for foreign programs. Qualify named applications per system and record gaps and overhead.
+- [x] Find pages, disk blocks and files in constant time, search text in linear time and lay out only the edited paragraph of a note. Measure at growing sizes and list the costs in [the design](design.md#cost-of-operations).
 
 ## M6 · Release qualification — OS-06, VM-01 to VM-06
 

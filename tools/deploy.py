@@ -1,4 +1,5 @@
 """Package the live desktop and an installed copy for a VirtualBox playtest."""
+import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -41,7 +42,7 @@ def live_image(verified):
     return image
 
 
-def installed_disk(verified):
+def installed_disk(verified, programs=None):
     """The layout that the installer writes, with the desktop at startup."""
     payload = verified("boot.efi")
     if b"MS5 root=ahci" not in payload or b"MS5 LIVE root=ram" in payload:
@@ -51,7 +52,7 @@ def installed_disk(verified):
     if home_image() != verified("home.bin"):
         raise ValueError("rebuild after changing the first files of /home")
     disk = Disk(65536)
-    disk.gpt(verified("live/programs.bin"))
+    disk.gpt(verified("live/programs.bin"), programs=programs)
     disk.fat(payload)
     disk.put(ESP + LENGTH, snapshot_v2([(b"desktop.cfg", SETTINGS)])*2)
     return disk
@@ -100,6 +101,21 @@ def profile(name, medium, disk=None):
 """
 
 
+def contents(folder):
+    """Files as they are, and folders as nested items."""
+    return {p.name: contents(p) if p.is_dir() else p.read_bytes() for p in sorted(folder.iterdir())}
+
+
+def disk_with(build, destination, folder):
+    """One installed disk whose /home/Programs also holds the files of a folder."""
+    verified = inputs(build)
+    disk = installed_disk(verified, contents(folder))
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination/f"ms5linux-playtest-{sha256(live_image(verified)).hexdigest()[:12]}-with-{folder.name}.vdi"
+    publish(target, disk.sectors // 2048, disk.indices(), disk.read)
+    return target
+
+
 def deploy(build, destination):
     verified = inputs(build)
     image, disk = live_image(verified), installed_disk(verified)
@@ -124,6 +140,10 @@ def deploy(build, destination):
             name=name, installed=installed, folder=FOLDER, disk=DISK, image=IMAGE, ram=RAM_MIB,
             display=DISPLAY.replace("x", " by ")), encoding="ascii")
         stage.rename(target)
+    # The same installation once more, for machines that people set up themselves.
+    loose = destination/f"ms5linux-playtest-{digest[:12]}.vdi"
+    if not loose.exists():
+        publish(loose, disk.sectors // 2048, disk.indices(), disk.read)
     return target
 
 
@@ -157,19 +177,25 @@ Ten-minute tour
         open sorted.txt
         tree
     Type help for all commands.
- 7. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
+ 7. Run programs that were made for other systems. Each asks your name.
+        Programs/hello-linux
+        Programs/hello-windows.exe
+        Programs/hello-macos
+        cat guests.txt
+    A double-click in Files starts them too. Ctrl+C stops a program.
+ 8. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
     0.1+0.2= and expect 0.3.
- 8. Open Settings. Try 150%, High contrast and another wallpaper: Hotaru,
-    Akari and Tsubaki, or a new one Every hour. Open Storage and click
+ 9. Open Settings. Try 150%, High contrast and another wallpaper: Tsukiyo,
+    Akane and Mikazuki, or a new one Every hour. Open Storage and click
     Check every file. Right-click the empty desktop and choose Next
     background to change it from there.
- 9. Type something into a new note and wait ten seconds without saving. Run
+10. Type something into a new note and wait ten seconds without saving. Run
     probe-desktop in Terminal. The desktop crashes on purpose and the text
     console returns. Type desktop. Notepad offers your unsaved text.
-10. On the machine with a disk, shut down and start again, or close the
+11. On the machine with a disk, shut down and start again, or close the
     VirtualBox window with Power off the machine at any moment. A change is
     on the disk completely or not at all.
-11. Press Ctrl+Esc, click Shut down and confirm.
+12. Press Ctrl+Esc, click Shut down and confirm.
 
 Keys
     Windows key or Ctrl+Esc   Launch menu, type to search
@@ -192,6 +218,8 @@ What to expect
 - Notepad and shell pipelines handle up to 4 MB of text. Files can be larger.
 - Terminal keeps only the lines you see. Make the window larger for more.
 - There are no accounts, permissions, encryption or backups of old versions.
+- Programs of other systems have to be complete (static) and made for the
+  command line. Others say what they are missing. There are no threads yet.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.
 - The live build keeps files in memory, up to a quarter of the RAM.
@@ -212,4 +240,7 @@ optical drive and boot from DVD without a hard disk, or attach
 
 
 if __name__ == "__main__":
-    print(deploy(ROOT/"build", ROOT/"deploy"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--add", type=Path, metavar="FOLDER", help="only write one more disk, with these files in /home/Programs")
+    options = parser.parse_args()
+    print(disk_with(ROOT/"build", ROOT/"deploy", options.add.resolve()) if options.add else deploy(ROOT/"build", ROOT/"deploy"))
