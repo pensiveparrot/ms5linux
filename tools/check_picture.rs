@@ -1,6 +1,8 @@
 //! Host check for desktop/picture.rs: draws a file at some size, or many
 //! damaged copies of it.
 #![allow(dead_code)]
+#[path = "../desktop/emblem.rs"]
+mod emblem;
 #[path = "../desktop/gfx.rs"]
 mod gfx;
 #[path = "../desktop/picture.rs"]
@@ -19,6 +21,24 @@ fn draw(file: &[u8], w: i32, h: i32) -> Option<Vec<u32>> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "emblem" {
+        // Parts of crimson and ivory in a thousand at some sizes, and the corners.
+        for side in [1usize, 16, 28, 40, 104, 256, 700] {
+            let (mut crimson, mut ivory, mut most) = (0u64, 0u64, 0u32);
+            for y in 0..side {
+                for x in 0..side {
+                    let (red, pale) = emblem::pixel(x, y, side);
+                    (crimson, ivory, most) = (crimson + red as u64, ivory + pale as u64, most.max(red).max(pale));
+                }
+            }
+            let corners = [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)].map(|(x, y)| emblem::pixel(x, y, side));
+            let share = |sum: u64| sum * 1000 / (255 * side as u64 * side as u64);
+            println!("{side} {} {} {most} {}", share(crimson), share(ivory), corners.iter().map(|c| c.0 + c.1).sum::<u32>());
+        }
+        // Places outside and sizes without sense give nothing and never fail.
+        println!("{:?} {:?} {:?}", emblem::pixel(usize::MAX, 5, 40), emblem::pixel(3, 3, 0), emblem::over(0x102030, 0xffffff, 999));
+        return;
+    }
     let file = std::fs::read(&args[1]).unwrap();
     if args[2] == "damage" {
         let mut state = 0x1234_5678_9abc_def1u64;

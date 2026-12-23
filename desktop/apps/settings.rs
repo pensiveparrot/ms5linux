@@ -119,7 +119,7 @@ impl Page {
                     }
                 }
                 main.cut_top(look.u(8));
-                shared.settings.contrast = ui.toggle(main.cut_top(look.u(44)), "High contrast", "White and yellow on black", before.contrast);
+                shared.settings.contrast = ui.toggle(main.cut_top(look.u(44)), "High contrast", "White and crimson on black", before.contrast);
                 shared.settings.icons = ui.toggle(main.cut_top(look.u(44)), "Desktop icons", "Show application icons on the desktop", before.icons);
                 shared.settings.seconds = ui.toggle(main.cut_top(look.u(44)), "Seconds in the clock", "", before.seconds);
                 if shared.info.live == 0 {

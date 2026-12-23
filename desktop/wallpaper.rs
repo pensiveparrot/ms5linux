@@ -1,11 +1,10 @@
-//! Backgrounds, and the blurred layer behind glass surfaces. The characters are
-//! pictures, the others are drawn from curves. The left side stays calm for icons.
+//! Backgrounds, and the blurred layer behind glass surfaces. All but two are
+//! pictures. The left side stays calm for icons.
 use crate::{
-    dragon::{dragon, Place},
-    gfx::{between, rgb, rgba, Canvas, Point},
+    gfx::{between, rgb, Canvas},
     picture,
     rt::{floor, unit},
-    sky::{circle, crescent, star},
+    sky::{crescent, Place},
 };
 
 /// The numbers are part of saved settings, so new pictures go to the end.
@@ -26,40 +25,32 @@ pub fn picture(choice: usize, hour: u32) -> usize {
     if choice == HOURLY { TURNS.get(hour as usize % 3).copied().unwrap_or(0) } else { choice }
 }
 
-const TSUKIYO: &[u8] = include_bytes!("art/tsukiyo.jpg");
-const AKANE: &[u8] = include_bytes!("art/akane.jpg");
-const MIKAZUKI: &[u8] = include_bytes!("art/mikazuki.jpg");
+/// Each picture, and a small copy for the previews in Settings.
+const PICTURES_OF: [Option<[&[u8]; 2]>; PICTURES] = [
+    Some([include_bytes!("art/dragon.jpg"), include_bytes!("art/dragon-small.jpg")]),
+    Some([include_bytes!("art/circle.jpg"), include_bytes!("art/circle-small.jpg")]),
+    None,
+    None,
+    Some([include_bytes!("art/akane.jpg"), include_bytes!("art/akane-small.jpg")]),
+    Some([include_bytes!("art/tsukiyo.jpg"), include_bytes!("art/tsukiyo-small.jpg")]),
+    Some([include_bytes!("art/mikazuki.jpg"), include_bytes!("art/mikazuki-small.jpg")]),
+];
+const TSUKIYO: usize = 5;
 /// Size of the picture in the welcome window.
 pub const FACE: (i32, i32) = (440, 212);
 
 /// Tsukiyo looks into the welcome window.
 pub fn face(g: &mut Canvas, work: &mut [u32]) {
-    let _ = picture::draw(g, TSUKIYO, work, (966.0, 132.0), 660.0);
-}
-
-const RED: u32 = rgb(0xa81f2f);
-/// Lines that belong to the night.
-const FAINT: u32 = rgb(0x3a1820);
-
-/// A full moon with its seas and a thin star on it.
-fn moon(g: &mut Canvas, place: Place, center: Point, radius: f32, color: u32, sea: u32, line: u32) {
-    let (x, y) = place.at(center);
-    let scale = place.scale;
-    g.disc(x, y, radius * scale, color);
-    for (dx, dy, r) in [(-0.47, -0.48, 0.23), (-0.24, -0.25, 0.15), (0.43, -0.67, 0.13), (0.62, -0.04, 0.28), (0.39, 0.3, 0.17), (-0.69, 0.0, 0.13), (0.09, -0.78, 0.08)] {
-        g.disc(x + dx * radius * scale, y + dy * radius * scale, r * radius * scale, sea);
+    if let Some(Some([file, _])) = PICTURES_OF.get(TSUKIYO) {
+        let _ = picture::draw(g, file, work, (966.0, 132.0), 660.0);
     }
-    star(g, (x, y), radius * 0.978 * scale, 1.2 * scale, line);
 }
 
 /// Paint a full layer. Cost is linear in the number of pixels.
 pub fn paint(g: &mut Canvas, choice: usize, work: &mut [u32]) {
-    let file = match choice {
-        4 => AKANE,
-        5 => TSUKIYO,
-        6 => MIKAZUKI,
-        _ => &[],
-    };
+    // A preview is made from the small copy, which takes no time to read.
+    let small = g.w <= THUMB.0;
+    let file = PICTURES_OF.get(choice).copied().flatten().map_or(&[][..], |files| files[small as usize]);
     // Narrow screens lose a part of the calm left side.
     if picture::cover(g, file, work, (1.0, 0.3)).is_some() {
         return;
@@ -75,32 +66,19 @@ pub fn paint(g: &mut Canvas, choice: usize, work: &mut [u32]) {
             *p = rgb((11 + v) << 16 | (10 + v / 2) << 8 | (12 + v / 2));
         }
     }
-    let center = (905.0, 330.0);
-    let (x, y) = place.at(center);
-    match choice {
-        0 => {
-            circle(g, (x, y), 372.0 * scale, FAINT, scale);
-            moon(g, place, center, 268.0, rgb(0x6e1521), rgba(0x4f0f19, 90), rgba(0x3c0a12, 200));
-            dragon(g, place);
+    if choice == 2 {
+        // The month in one line.
+        const FAINT: u32 = rgb(0x3a1820);
+        for i in 0..9 {
+            let at = place.at((272.0 + i as f32 * 92.0, 400.0));
+            let radius = if i == 4 { 40.0 } else { 27.0 } * scale;
+            g.ring(at.0, at.1, radius, 1.2 * scale, rgb(0x4a1f29));
+            let (angle, phase) = if i <= 4 { (0.0, i as f32 / 4.0) } else { (3.14159, (8 - i) as f32 / 4.0) };
+            crescent(g, at, radius, angle, phase, if i == 4 { rgb(0xa81f2f) } else { rgb(0x8a1c2b) });
         }
-        1 => {
-            circle(g, (x, y), 372.0 * scale, FAINT, scale);
-            moon(g, place, center, 268.0, RED, rgba(0x8a1826, 70), rgba(0x5c101b, 190));
-        }
-        2 => {
-            // The month in one line.
-            for i in 0..9 {
-                let at = place.at((272.0 + i as f32 * 92.0, 400.0));
-                let radius = if i == 4 { 40.0 } else { 27.0 } * scale;
-                g.ring(at.0, at.1, radius, 1.2 * scale, rgb(0x4a1f29));
-                let (angle, phase) = if i <= 4 { (0.0, i as f32 / 4.0) } else { (3.14159, (8 - i) as f32 / 4.0) };
-                crescent(g, at, radius, angle, phase, if i == 4 { RED } else { rgb(0x8a1c2b) });
-            }
-            let (a, b) = (place.at((60.0, 400.0)), place.at((1220.0, 400.0)));
-            g.line(a, (a.0 + 160.0 * scale, a.1), 1.0 * scale, FAINT);
-            g.line((b.0 - 160.0 * scale, b.1), b, 1.0 * scale, FAINT);
-        }
-        _ => {}
+        let (a, b) = (place.at((60.0, 400.0)), place.at((1220.0, 400.0)));
+        g.line(a, (a.0 + 160.0 * scale, a.1), 1.0 * scale, FAINT);
+        g.line((b.0 - 160.0 * scale, b.1), b, 1.0 * scale, FAINT);
     }
 }
 

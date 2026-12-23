@@ -188,7 +188,7 @@ def trace_objects(root, inputs, links):
                             "-Cpanic=abort", *options, *flags, source], cwd=root, check=True)
             if digest(dest) != link["object_sha256"]:
                 raise ValueError(f"recompiled object mismatch: {name}")
-            pictures = {name for name in inputs if path.stem == "desktop" and name.endswith(".jpg")}
+            pictures = {name for name in inputs if name.startswith("desktop/art/")}
             files = compiler_inputs((root/deps).read_text(encoding="utf8"), root, rust_sources | generated | pictures)
             if source not in files or not generated <= files:
                 raise ValueError(f"missing compiler input: {name}")
@@ -200,7 +200,7 @@ def reproduce(local=False):
     lock = check_tools()
     original = sources()
     # Pictures are not text. Every byte of them counts.
-    normalized = {name: data if name.endswith(".jpg") else data.replace(b"\r\n", b"\n") for name, data in original.items()}
+    normalized = {name: data if name.startswith("desktop/art/") else data.replace(b"\r\n", b"\n") for name, data in original.items()}
     with TemporaryDirectory(prefix="ms5 clean ") as folder:
         root = Path(folder).resolve()
         for name, data in normalized.items():

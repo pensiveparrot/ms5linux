@@ -1701,7 +1701,7 @@ boot/font.rs defines original 5-column glyphs for printable ASCII, the Latin-1 s
 Run `display` to see the active text size, palette, framebuffer dimensions and console grid. The following commands work at the shell prompt. Tab completes their arguments.
 
 - `display large` doubles the text and cursor in the console body. `display normal` restores the original size. Changing size clears the visible grid. Files and command history survive. The header and footer keep their original dimensions.
-- `display contrast` redraws visible cells in white on black with a yellow cursor and accents. `display color` restores the standard palette. Changing the palette preserves the current text size.
+- `display contrast` redraws visible cells in white on black with a bright crimson cursor and accents, the same colors as high contrast on the desktop. `display color` restores the standard palette. Changing the palette preserves the current text size.
 - Use `display save` to keep both choices in `display.cfg` on a writable guest disk. Disk boots load this file before the shell starts. Use `display load` to undo unsaved changes. The first save needs one free file slot. Repeating the same save leaves the previous snapshot intact.
 - The file is ordinary text. Inspect it with `cat display.cfg`. Move it with `mv display.cfg old.cfg` to return to defaults on the next boot. A malformed file triggers a warning and is never overwritten by `display save`. Move it aside before saving again.
 - Settings survive `clear`. Live and recovery sessions start at defaults and save only in RAM. Serial-only systems cannot save framebuffer settings.

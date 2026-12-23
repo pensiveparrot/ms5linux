@@ -56,7 +56,24 @@ def load(data):
     return width, height, step, rows
 
 
-def planes(width, height, step, rows):
+def smaller(width, height, step, rows, wide):
+    """A copy of this width. Every point is the mean of the area that it covers."""
+    high = max(1, round(height*wide/width))
+    sums = [[0]*(wide*3) for _ in range(high)]
+    counts = [[0]*wide for _ in range(high)]
+    columns = [x*wide//width for x in range(width)]
+    for y, row in enumerate(rows):
+        line, count = sums[y*high//height], counts[y*high//height]
+        for x, to in enumerate(columns):
+            at = x*step
+            line[to*3] += row[at]
+            line[to*3+1] += row[at+1]
+            line[to*3+2] += row[at+2]
+            count[to] += 1
+    return wide, high, 3, [bytearray(v//max(n, 1) for v, n in zip(line, (c for c in count for _ in range(3)))) for line, count in zip(sums, counts)]
+
+
+def planes(width, height, step, rows, light=1.0):
     """Brightness and two color differences, padded to whole blocks."""
     wide, high = -(-width//8)*8, -(-height//8)*8
     out = [[], [], []]
@@ -65,7 +82,7 @@ def planes(width, height, step, rows):
         lines = [[], [], []]
         for x in range(wide):
             at = min(x, width-1)*step
-            r, g, b = row[at], row[at+1], row[at+2]
+            r, g, b = row[at]*light, row[at+1]*light, row[at+2]*light
             top = max(r, g, b)
             if top < 34:
                 t = max(0.0, (top - 14)/20)
@@ -160,9 +177,11 @@ def codes(amount, order):
     return found
 
 
-def encode(png, quality):
+def encode(png, quality, wide=None, light=1.0):
     width, height, step, rows = load(png)
-    wide, high, parts = planes(width, height, step, rows)
+    if wide:
+        width, height, step, rows = smaller(width, height, step, rows, wide)
+    wide, high, parts = planes(width, height, step, rows, light)
     factor = 5000/quality if quality < 50 else 200 - 2*quality
     tables = [[min(255, max(1, int((v*factor + 50)/100))) for v in table] for table in (LIGHT, COLOR)]
     streams = [blocks(part, wide, high, tables[i > 0]) for i, part in enumerate(parts)]
@@ -204,7 +223,9 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
     parser.add_argument("--quality", type=int, default=90)
+    parser.add_argument("--width", type=int, help="make a smaller copy of this width")
+    parser.add_argument("--light", type=int, default=100, metavar="PERCENT", help="make a bright picture calmer")
     options = parser.parse_args()
-    data = encode(options.source.read_bytes(), options.quality)
+    data = encode(options.source.read_bytes(), options.quality, options.width, options.light/100)
     options.target.write_bytes(data)
     print(f"{options.target}: {len(data)} bytes")

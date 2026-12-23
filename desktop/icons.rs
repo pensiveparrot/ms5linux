@@ -1,8 +1,7 @@
 //! Original icons drawn from shapes at any size.
 use crate::{
     gfx::{between, rect, rgb, rgba, Canvas, Rect},
-    rt::{cos, sin, smooth, unit},
-    sky::crescent,
+    rt::{floor, unit},
     typeface::stroke,
 };
 
@@ -210,37 +209,20 @@ pub fn draw(g: &mut Canvas, icon: Icon, area: Rect, color: u32) {
     }
 }
 
-/// A dragon that bites its tail, around the crescent moon. The oldest sign for
-/// things that begin again, like a system that starts. Also the launch button.
+/// The emblem: a dragon that bites its tail, around the crescent moon. Also
+/// the launch button. A dark disc keeps it readable on any background.
 pub fn emblem(g: &mut Canvas, center: (f32, f32), radius: f32) {
-    const HALF: usize = 48;
     const RED: u32 = rgb(0xbf2e43);
-    let at = |angle: f32, r: f32| (center.0 + sin(angle) * radius * r, center.1 - cos(angle) * radius * r);
-    g.disc(center.0, center.1, radius, rgb(0x131216));
-    // The body grows from the tip of the tail to the neck.
-    let mut body = [(0.0, 0.0); HALF * 2];
-    for (i, slot) in body.iter_mut().enumerate() {
-        let (back, i) = (i >= HALF, if i >= HALF { 2 * HALF - 1 - i } else { i });
-        let t = i as f32 / (HALF - 1) as f32;
-        let thick = 0.02 + 0.085 * smooth(unit(t * 1.7));
-        *slot = at(0.62 + t * 5.35, 0.84 + if back { -thick } else { thick });
-    }
-    g.polygon(&[&body], |_, _| RED);
-    // Head: brow, snout, open jaw and a horn that lies back along the neck.
-    let point = |along: f32, out: f32| at(5.97 + along, 0.84 + out);
-    g.polygon(&[&[
-        point(-0.1, 0.105), point(0.06, 0.15), point(0.24, 0.135), point(0.47, 0.06), point(0.5, 0.02), point(0.33, 0.0), point(0.44, -0.075), point(0.4, -0.1), point(0.18, -0.12), point(-0.1, -0.105),
-    ]], |_, _| RED);
-    g.polygon(&[&[point(0.02, 0.12), point(-0.26, 0.235), point(-0.1, 0.09)]], |_, _| RED);
-    let (x, y) = point(0.16, 0.05);
-    g.disc(x, y, radius * 0.035, rgb(0x131216));
-    // Plates along the back, where there is room to see them.
-    if radius > 30.0 {
-        for i in 0..22 {
-            let angle = 1.5 + i as f32 * 0.195;
-            g.polygon(&[&[at(angle, 0.935), at(angle + 0.06, 1.0), at(angle + 0.12, 0.935)]], |_, _| RED);
-            g.line(at(angle, 0.78), at(angle + 0.07, 0.9), radius * 0.014, rgb(0x7c1828));
+    const IVORY: u32 = rgb(0xefe8e1);
+    g.disc(center.0, center.1, radius * 0.93, rgb(0x0d0c0f));
+    let side = floor(radius * 2.0).max(1);
+    let area = rect(floor(center.0 - radius + 0.5), floor(center.1 - radius + 0.5), side, side);
+    g.shade(area, |x, y| {
+        let (red, ivory) = crate::emblem::pixel((x - area.x) as usize, (y - area.y) as usize, side as usize);
+        let both = red + ivory;
+        if both == 0 {
+            return (0, 0.0);
         }
-    }
-    crescent(g, (center.0 - radius * 0.02, center.1), radius * 0.47, 2.6, 0.3, rgb(0xe9e2dc));
+        (between(RED, IVORY, ivory as f32 / both as f32), both.min(255) as f32 / 255.0)
+    });
 }

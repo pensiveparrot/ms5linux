@@ -14,12 +14,6 @@ pub const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect { x, y, w, h }
 }
 
-/// Square of pixels around a point, padded for soft edges.
-pub fn floor_rect(center: (f32, f32), reach: f32) -> Rect {
-    let side = (2.0 * reach) as i32 + 3;
-    rect(floor(center.0 - reach) - 1, floor(center.1 - reach) - 1, side, side)
-}
-
 impl Rect {
     pub const EMPTY: Self = rect(0, 0, 0, 0);
 

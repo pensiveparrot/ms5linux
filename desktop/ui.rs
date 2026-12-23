@@ -53,25 +53,28 @@ const NIGHT: Colors = Colors {
     focus: rgb(0xe8dccd),
 };
 
+/// High contrast keeps the colorway and leaves out everything in between: white
+/// text and lines on pure black, and a crimson bright enough to read. Each pair
+/// of text and background differs at least seven to one.
 const CONTRAST: Colors = Colors {
     base: rgb(0x000000),
     side: rgb(0x000000),
     raised: rgb(0x000000),
-    hover: rgb(0x303000),
-    press: rgb(0x505000),
+    hover: rgb(0x4a0014),
+    press: rgb(0x7a0020),
     field: rgb(0x000000),
     line: rgb(0xffffff),
     text: rgb(0xffffff),
     muted: rgb(0xffffff),
-    accent: rgb(0xffff00),
+    accent: rgb(0xff5c75),
     deep: rgb(0x000000),
     on_accent: rgb(0x000000),
-    select: rgb(0x0037a8),
-    gold: rgb(0xffff00),
-    good: rgb(0x00ff66),
+    select: rgb(0xa3001e),
+    gold: rgb(0xffe6c4),
+    good: rgb(0x8dffb5),
     glass: rgb(0x000000),
     glass_idle: rgb(0x000000),
-    focus: rgb(0xffff00),
+    focus: rgb(0xff5c75),
 };
 
 /// Everything needed to draw: colors, type sizes and the interface scale.
@@ -476,6 +479,8 @@ impl<'a, 'b> Ui<'a, 'b> {
             let radius = self.u(6);
             let down = reply.held && reply.hot;
             let (fill, edge, ink) = match kind {
+                // Pressed, high contrast shows white on deep crimson.
+                Kind::Primary if down && self.look.contrast => (c.select, c.accent, c.text),
                 Kind::Primary => (if down { c.deep } else { c.accent }, c.accent, c.on_accent),
                 Kind::Danger if reply.hot => (c.deep, c.accent, c.text),
                 _ => (if down { c.press } else if reply.hot { c.hover } else { c.raised }, c.line, c.text),

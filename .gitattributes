@@ -1,3 +1,4 @@
 # Pictures are data. Git must never change their bytes.
 *.jpg binary
 *.png binary
+*.bin binary

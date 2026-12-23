@@ -98,18 +98,18 @@ Three anime characters watch over the desktop, each under another moon. **Tsukiy
 
 ![Mikazuki before an eclipse](docs/images/mikazuki.png)
 
-Without a character: **Dragon**, **Circle**, **Phases** and **Plain black**.
+Without a character: the **Dragon** with its pearl, the moon in its **Circle**, the **Phases** of a month and **Plain black**.
 
-![The dragon](docs/images/dragon.png)
+![The dragon holds a pearl before the red moon](docs/images/dragon.png)
 
-![A moon in a circle of phases](docs/images/circle.png)
+![The moon in a circle of phases and stars](docs/images/circle.png)
 
 ![The month in one line](docs/images/phases.png)
 
 - Right-click the empty desktop and choose **Next background** to try them one after another.
 - Open **Settings** to choose one from small previews and keep it. **Every hour** lets the three characters take turns.
 
-All three are original characters, made for ms5linux. Their pictures were created with an image model from [our own descriptions](desktop/art/README.md) and are the only drawings that did not start as code. The system reads them with its own JPEG decoder and scales them to your screen. The dragon, the circle and the phases are painted from curves.
+The characters, the dragon and the moon are original pictures, made for ms5linux with an image model from [our own descriptions](desktop/art/README.md). The system reads them with its own JPEG decoder and scales them to your screen. The emblem of the system, a dragon that bites its tail around the crescent moon, comes from such a picture too. It is stored as two masks, so the desktop and the text console draw it sharply at any size. Icons and the phases are painted from shapes.
 
 ### Files
 
@@ -238,6 +238,7 @@ Create, edit and delete plans for virtual machines: name, processors, memory, an
 ![Appearance settings](docs/images/settings.png)
 
 - **Appearance** has an interface size from 100 to 200 percent, the [backgrounds](#backgrounds) with previews, high contrast, desktop icons and seconds in the clock.
+- **High contrast** keeps the colors of the system and leaves out everything in between: white text and lines on pure black, and a bright crimson for what is active. Every text differs from its background at least seven to one.
 - **Pointer** has speed and swapped buttons. **Keyboard** has US, UK, Dvorak, Greek and Korean layouts.
 - **Storage** shows the space under `/home`. **Check every file** compares all contents with their checksums.
 - On an installed disk, **Start with the desktop** opens the desktop at every boot.
@@ -391,10 +392,10 @@ The [reference](#reference) links to a detailed page for each.
 
 ![The full-screen text console](docs/images/console.png)
 
-Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back.
+Choose **Text console** in the launch menu or type `console`. `desktop` or F7 goes back. It has the colors and the emblem of the desktop.
 
 - `menu` or F5 opens a menu with numbered shortcuts.
-- `display large` doubles the letters, `display contrast` turns on white on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk.
+- `display large` doubles the letters, `display contrast` turns on white and bright crimson on black, `display normal` and `display color` undo that. `display save` keeps the choice on a disk.
 - `layout uk`, `dvorak`, `greek` or `korean` changes the keyboard. F1 always returns to US.
 - F2, a hexadecimal number and Enter type any character, for example `20AC` for the euro sign.
 - `shutdown` writes everything to the disk and turns the machine off.

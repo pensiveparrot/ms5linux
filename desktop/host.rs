@@ -9,7 +9,7 @@ mod date;
 mod decimal;
 mod desk;
 mod document;
-mod dragon;
+mod emblem;
 mod edit;
 #[path = "../boot/font.rs"]
 mod font;

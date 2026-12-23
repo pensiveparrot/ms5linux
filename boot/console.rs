@@ -33,11 +33,17 @@ struct Info {
 
 pub type Locate = extern "efiapi" fn(*const u32, *mut u8, *mut *mut Graphics) -> usize;
 
+// The colors of the desktop: neutral blacks, one crimson and ivory.
 const BG: u32 = 0x0b0a0d;
 const PANEL: u32 = 0x17161a;
+const LINE: u32 = 0x2b2930;
 const FG: u32 = 0xeae6e9;
-const RED: u32 = 0xd8475b;
+const MARK: u32 = 0xbf2e43;
+const GOLD: u32 = 0xd9c9b8;
+const IVORY: u32 = 0xefe8e1;
 const MUTED: u32 = 0xa39ca5;
+/// High contrast keeps the colorway: white and a bright crimson on black.
+const BRIGHT: u32 = 0xff5c75;
 const WIDTH: usize = 12;
 const HEIGHT: usize = 20;
 
@@ -146,18 +152,23 @@ impl Screen {
     }
 
     fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
-        if self.hidden || x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
-            return;
-        }
         let color = if self.contrast {
             match color {
                 BG | PANEL => 0,
-                RED => 0xffff00,
+                MARK => BRIGHT,
                 _ => 0xffffff,
             }
         } else {
             color
         };
+        self.fill(x, y, w, h, color);
+    }
+
+    /// Fill a rectangle with exactly this color.
+    fn fill(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        if self.hidden || x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
+            return;
+        }
         let pixel = if self.rgb {
             color.swap_bytes() >> 8
         } else {
@@ -169,6 +180,18 @@ impl Screen {
                 unsafe {
                     write_volatile(self.base.add(first.wrapping_add(col)), pixel);
                 }
+            }
+        }
+    }
+
+    /// The emblem of the system, as the desktop shows it.
+    fn emblem(&self, x: usize, y: usize, side: usize) {
+        let (panel, crimson, ivory) = if self.contrast { (0, BRIGHT, 0xffffff) } else { (PANEL, MARK, IVORY) };
+        for row in 0..side {
+            for column in 0..side {
+                let (red, pale) = crate::emblem::pixel(column, row, side);
+                let color = crate::emblem::over(crate::emblem::over(panel, crimson, red), ivory, pale);
+                self.fill(x.wrapping_add(column), y.wrapping_add(row), 1, 1, color);
             }
         }
     }
@@ -216,17 +239,22 @@ impl Screen {
     fn frame(&self) {
         self.rect(0, 0, self.width, self.height, BG);
         self.rect(0, 0, self.width, 58, PANEL);
-        self.rect(0, 56, self.width, 2, RED);
-        self.rect(24, 15, 28, 26, RED);
-        self.glyph(33, 21, b'M'.into(), BG, 1);
-        self.label(66, 21, b"ms5linux", FG);
+        self.rect(0, 57, self.width, 1, LINE);
+        // The emblem with the mark of the running window below it, as on the taskbar.
+        self.emblem(18, 8, 40);
+        self.rect(24, 55, 28, 2, MARK);
+        self.label(70, 21, b"ms5linux", FG);
         #[cfg(live)]
-        self.label(184, 21, b"/  LIVE   RAM files only", RED);
+        {
+            self.label(190, 21, b"LIVE", GOLD);
+            self.label(250, 21, b"RAM files only", MUTED);
+        }
         #[cfg(not(live))]
-        self.label(184, 21, b"/  Console", MUTED);
+        self.label(190, 21, b"Console", MUTED);
         self.label(self.width.saturating_sub(156), 21, b"x86-64 UEFI", MUTED);
         let foot = self.height.saturating_sub(38);
         self.rect(0, foot, self.width, 38, PANEL);
+        self.rect(0, foot, self.width, 1, LINE);
         self.label(
             24,
             foot.saturating_add(12),
@@ -237,7 +265,7 @@ impl Screen {
             self.width.saturating_sub(168),
             foot.saturating_add(12),
             b"EXPERIMENTAL",
-            RED,
+            GOLD,
         );
     }
 
@@ -335,7 +363,7 @@ impl Screen {
                 _ => {}
             }
         }
-        self.cursor(RED);
+        self.cursor(MARK);
     }
 
     fn cursor(&self, color: u32) {
@@ -386,7 +414,7 @@ pub unsafe fn attach(hidden: bool) {
             (screen.cols, screen.rows) = (cols, rows);
             screen.reshape(full.0, full.1);
             screen.repaint();
-            screen.cursor(RED);
+            screen.cursor(MARK);
         }
     }
 }

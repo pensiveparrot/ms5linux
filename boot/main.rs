@@ -10,6 +10,8 @@ mod crc;
 mod date;
 mod desktop;
 mod disk;
+#[path = "../desktop/emblem.rs"]
+mod emblem;
 mod folders;
 mod font;
 mod foreign;

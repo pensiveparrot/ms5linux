@@ -73,8 +73,24 @@ class Decoder(unittest.TestCase):
         result = subprocess.run([PROGRAM, self.file, "damage"], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout[:19]), (0, "PASS damaged files "), result.stderr[-600:])
 
-    def test_characters_can_be_drawn(self):
-        for file in sorted((ROOT/"desktop/art").glob("*.jpg")):
+    def test_emblem_at_every_size(self):
+        result = subprocess.run([PROGRAM, "emblem"], capture_output=True, text=True, check=True).stdout.splitlines()
+        for line in result[:-1]:
+            side, crimson, ivory, most, corners = map(int, line.split())
+            self.assertLessEqual(most, 255, line)
+            if side >= 16:
+                # A ring of crimson, a smaller crescent of ivory and empty corners.
+                self.assertTrue(150 < crimson < 400 and 20 < ivory < 120 and corners == 0, line)
+        self.assertEqual(result[-1], "(0, 0) (0, 0) 16777215")
+        masks = (ROOT/"desktop/art/emblem.bin").read_bytes()
+        self.assertEqual(len(masks), 2*256*256)
+        # No point is crimson and ivory at once.
+        self.assertLess(max(a + b for a, b in zip(masks[:65536], masks[65536:])), 300)
+
+    def test_pictures_leave_the_icon_side_dark(self):
+        files = sorted((ROOT/"desktop/art").glob("*.jpg"))
+        self.assertEqual(len(files), 10)
+        for file in files:
             pixel = self.draw(1280, 800, file)
             # Icons and their names lie on the calm side.
             dark = [max(pixel(x, y)) for x in range(20, 230, 14) for y in range(20, 700, 34)]
