@@ -51,3 +51,28 @@ pub fn now() -> u64 {
     u64::from_le_bytes([second, minute, hour, day, month, 0, 0, 0])
         | (2000 + u64::from(year)) << 40
 }
+
+/// Tick and time of the last look at the clock chip.
+static mut KNOWN: (u64, u64) = (0, 0);
+/// Ticks until the next look.
+const TRUST: u64 = 256;
+
+/// Seconds since 1970, and nanoseconds. Asking the chip takes dozens of port
+/// accesses, so the timer measures the time between two looks. The result only
+/// goes back if somebody sets the chip.
+pub unsafe fn real() -> (u64, u64) {
+    use crate::linux::{SECOND, TICK};
+    let now = crate::task::ticks();
+    let (tick, seconds) = KNOWN;
+    let passed = now.wrapping_sub(tick).wrapping_mul(TICK);
+    let guess = (seconds.wrapping_add(passed / SECOND), passed % SECOND);
+    if seconds != 0 && now.wrapping_sub(tick) % TRUST != TRUST - 1 {
+        return guess;
+    }
+    let chip = crate::date::seconds(self::now());
+    if seconds != 0 && chip.wrapping_sub(guess.0).wrapping_add(1) <= 2 {
+        return guess;
+    }
+    KNOWN = (now, chip);
+    (chip, 0)
+}

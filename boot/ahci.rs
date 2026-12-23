@@ -413,6 +413,10 @@ impl Bulk for Partition {
         self.transfer(0x35, span, WRITES)
     }
 
+    fn stopped(&self) -> bool {
+        OFFLINE.load(Ordering::Relaxed)
+    }
+
     #[cfg_attr(not(power_test), allow(unused_variables))]
     fn flush(&mut self, header: bool) -> bool {
         let Some(port) = &self.port else { return false };

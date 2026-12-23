@@ -28,22 +28,17 @@ unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, size: usize) -> 
 
 global_asm!(".globl start", "start:", "mov rcx, rsp", "and rsp, -16", "sub rsp, 32", "call {main}", "ud2", main = sym main);
 
-fn call(number: usize, a: [usize; 6]) -> isize {
+fn call(number: usize, a: &[usize]) -> isize {
     let mut result = number as isize;
+    let at = |place: usize| a.get(place).copied().unwrap_or(0);
     unsafe {
-        asm!("syscall", inlateout("rax") result, in("rdi") a[0], in("rsi") a[1], in("rdx") a[2], in("r10") a[3],
-             in("r8") a[4], in("r9") a[5], out("rcx") _, out("r11") _, options(nostack));
+        asm!("syscall", inlateout("rax") result, in("rdi") at(0), in("rsi") at(1), in("rdx") at(2), in("r10") at(3),
+             in("r8") at(4), in("r9") at(5), out("rcx") _, out("r11") _, options(nostack));
     }
     result
 }
 macro_rules! sys {
-    ($n:expr $(, $a:expr)*) => {{
-        let mut a = [0usize; 6];
-        let mut i = 0;
-        $( if let Some(slot) = a.get_mut(i) { *slot = $a as usize; } i += 1; )*
-        let _ = i;
-        call($n, a)
-    }};
+    ($n:expr $(, $a:expr)*) => { call($n, &[$($a as usize),*]) };
 }
 fn exit(code: usize) -> ! {
     sys!(231, code);
@@ -124,6 +119,19 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
         let times = [0u64, 0, 1_000_000_000, 0];
         sys!(280, -100isize, name, times.as_ptr(), 0) == 0 && sys!(4, name, facts.as_mut_ptr()) == 0 && word(&facts, 88) == 1_000_000_000
     });
+    check(b"open file without a name", {
+        let gone = b"gone.dat\0".as_ptr();
+        let file = sys!(2, gone, 0o1102);
+        let fine = sys!(1, file, b"still".as_ptr(), 5) == 5 && sys!(87, gone) == 0 && sys!(21, gone, 0) == -2 && sys!(1, file, b" here".as_ptr(), 5) == 5
+            && sys!(17, file, back.as_mut_ptr(), 100, 0) == 10 && back.starts_with(b"still here");
+        // A new name for an open file, over another one that is open, too.
+        let other = sys!(2, b"other.dat\0".as_ptr(), 0o1102);
+        let third = sys!(2, gone, 0o1102);
+        let moved = sys!(82, gone, b"other.dat\0".as_ptr()) == 0 && sys!(1, third, b"new".as_ptr(), 3) == 3 && sys!(1, other, b"old one".as_ptr(), 7) == 7
+            && sys!(4, b"other.dat\0".as_ptr(), facts.as_mut_ptr()) == 0 && word(&facts, 48) == 3;
+        for handle in [file, other, third] { sys!(3, handle); }
+        fine && moved && sys!(87, b"other.dat\0".as_ptr()) == 0
+    });
     check(b"exclusive", sys!(2, name, 0o302, 0o644) == -17);
     check(b"append", {
         let file = sys!(2, name, 0o2001);
@@ -145,7 +153,7 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
         loop {
             let size = sys!(217, folder, back.as_mut_ptr(), 32);
             if size <= 0 {
-                break total == 3 && names == 1 && size == 0;
+                break sys!(3, folder) == 0 && total == 3 && names == 1 && size == 0;
             }
             total += 1;
             names += back.get(19..24).is_some_and(|n| n == b"moved") as i32;
@@ -173,7 +181,21 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     check(b"fixed mapping", sys!(9, place + (1 << 20), 4096, 3, 0x32, -1isize, 0) == place + (1 << 20) && *((place + (1 << 20)) as *const u8) == 0);
     check(b"file mapping", {
         let file = sys!(2, b"/proc/self/exe\0".as_ptr(), 0);
-        file == -2
+        let place = sys!(9, 0, 4096, 1, 2, file, 0);
+        sys!(3, file);
+        file >= 3 && place > 0 && (*(place as *const [u8; 4])) == *b"\x7fELF"
+    });
+    check(b"mremap", {
+        let place = sys!(9, 0, 8192, 3, 0x22, -1isize, 0);
+        let wall = sys!(9, place + 8192, 4096, 1, 0x32, -1isize, 0);
+        *((place + 8000) as *mut u8) = 77;
+        let moved = sys!(25, place, 8192, 1 << 20, 1);
+        wall == place + 8192 && moved > 0 && moved != place && *((moved + 8000) as *const u8) == 77 && *((moved + 900_000) as *const u8) == 0
+            && sys!(1, 1, place, 1) == -14 && sys!(25, moved, 1 << 20, 4096, 0) == moved && sys!(1, 1, moved + 4096, 1) == -14
+    });
+    check(b"many areas", {
+        // Neighbors with the same rights count as one area.
+        (0..3000).all(|_| sys!(9, 0, 4096, 3, 0x22, -1isize, 0) > 0)
     });
 
     // Thread data, time, identity and calls that do not exist.
@@ -187,14 +209,14 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     // The kernel keeps its notes about this program somewhere in low memory.
     // Pages of our own at every free address there, full of ones, must not
     // change what it reads when it comes back to us after the sleep below.
-    let mut covered = 0usize;
-    let mut at = 4usize << 20;
-    while at < 256 << 20 {
+    let (mut covered, mut ours) = (0usize, 0u128);
+    for piece in 2..128usize {
+        let at = piece << 21;
         if sys!(9, at, 2 << 20, 3, 0x10_0022, -1isize, 0) == at as isize {
             core::ptr::write_bytes(at as *mut u8, 0xff, 2 << 20);
             covered += 2;
+            ours |= 1 << piece;
         }
-        at += 2 << 20;
     }
     check(b"own pages in low memory", covered >= 200);
     let mut clock = [0u64; 2];
@@ -211,6 +233,8 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
         asm!("mov {}, fs:[0]", out(reg) seen);
         seen == data
     });
+    // Give the pages back. A copy of this program for a child stays small then.
+    check(b"low memory returned", (2..128usize).all(|piece| ours >> piece & 1 == 0 || sys!(11, piece << 21, 2 << 20) == 0));
     check(b"sysinfo", sys!(99, back.as_mut_ptr()) == 0 && word(back, 32) > 1 << 28 && word(back, 40) < word(back, 32));
     check(b"uname", sys!(63, back.as_mut_ptr()) == 0 && back.starts_with(b"Linux\0"));
     let mut wanted = [1u64 | 4 << 32];
@@ -223,10 +247,302 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
         asm!("mov eax, 39", "syscall", inout("r12") b, inout("r13") c, inout("r14") d, out("rax") _, out("rcx") _, out("r11") _);
         (b, c, d) == (11, 22, 33)
     });
-    check(b"no threads", sys!(56, 0, 0, 0, 0, 0) == -38);
+    children();
+    signals();
+    threads();
+    waiting();
+    links();
     number(COUNTS.0);
     print(b" checks passed, ");
     number(COUNTS.1);
     print(b" failed\n");
     exit((COUNTS.1 != 0) as usize)
+}
+
+/// Start a copy of this program that runs some code and ends with its result.
+unsafe fn copy(work: impl Fn() -> usize) -> isize {
+    let id = sys!(57);
+    if id == 0 {
+        exit(work());
+    }
+    id
+}
+unsafe fn ended(id: isize) -> i32 {
+    let mut status = -1i32;
+    if sys!(61, id, &mut status as *mut i32, 0, 0) == id { status } else { -1 }
+}
+
+static mut SHARED: usize = 5;
+
+unsafe fn children() {
+    let own = sys!(39);
+    let mut ends = [0i32; 2];
+    check(b"pipe", sys!(22, ends.as_mut_ptr()) == 0 && ends[0] >= 3 && ends[1] > ends[0]);
+    // Two pipes are two files. diff compares what bash hands it as two pipes.
+    let mut more = [0i32; 2];
+    sys!(22, more.as_mut_ptr());
+    let number = |handle: i32| {
+        let mut facts = [0u8; 144];
+        sys!(5, handle, facts.as_mut_ptr());
+        word(&facts, 8)
+    };
+    check(b"each pipe is a file of its own", number(ends[0]) == number(ends[1]) && number(ends[0]) != number(more[0]) && number(more[0]) != 0);
+    sys!(3, more[0]);
+    sys!(3, more[1]);
+    SHARED = 6;
+    let child = copy(|| {
+        // A copy has the same memory, but its own from here on.
+        let same = SHARED == 6 && sys!(110) == own && sys!(39) != own;
+        SHARED = 7;
+        sys!(1, ends[1], [same as u8, 42].as_ptr(), 2);
+        3
+    });
+    check(b"fork", child > 0);
+    sys!(3, ends[1]);
+    let mut data = [0u8; 8];
+    check(b"child writes", sys!(0, ends[0], data.as_mut_ptr(), 8) == 2 && data.starts_with(&[1, 42]));
+    check(b"end of a pipe", sys!(0, ends[0], data.as_mut_ptr(), 8) == 0);
+    check(b"exit status", ended(child) == 3 << 8 && SHARED == 6);
+    check(b"no more children", sys!(61, -1isize, 0, 0, 0) == -10);
+    sys!(3, ends[0]);
+
+    // More than a pipe holds has to wait for the reader.
+    sys!(22, ends.as_mut_ptr());
+    let child = copy(|| {
+        sys!(3, ends[0]);
+        (0..60).all(|_| sys!(1, ends[1], BLOCK.as_ptr(), 5000) == 5000) as usize
+    });
+    sys!(3, ends[1]);
+    let back = &mut *core::ptr::addr_of_mut!(BACK);
+    let mut total = 0;
+    loop {
+        let size = sys!(0, ends[0], back.as_mut_ptr(), 9100);
+        if size <= 0 || !back.iter().take(size as usize).all(|&b| b == 7) {
+            break;
+        }
+        total += size;
+    }
+    check(b"long pipe", total == 300_000 && ended(child) == 1 << 8);
+    sys!(3, ends[0]);
+
+    // Another program takes the place of a copy. Its output goes into a pipe.
+    sys!(22, ends.as_mut_ptr());
+    let child = copy(|| {
+        sys!(33, ends[1], 1);
+        sys!(3, ends[0]);
+        sys!(3, ends[1]);
+        let words = [b"hello\0".as_ptr(), b"exit\0".as_ptr(), core::ptr::null()];
+        let settings = [b"A=B\0".as_ptr(), core::ptr::null()];
+        sys!(59, b"Programs/hello-linux\0".as_ptr(), words.as_ptr(), settings.as_ptr());
+        99
+    });
+    sys!(3, ends[1]);
+    while sys!(0, ends[0], back.as_mut_ptr(), 9100) > 0 {}
+    check(b"execve", ended(child) == 7 << 8);
+    check(b"execve of nothing", sys!(59, b"missing\0".as_ptr(), 0, 0) == -2 && sys!(59, b"Documents\0".as_ptr(), 0, 0) == -13
+        && sys!(59, b"guests.txt\0".as_ptr(), 0, 0) < 0);
+    sys!(3, ends[0]);
+    check(b"kill", {
+        let child = copy(|| loop { sys!(34); });
+        sys!(61, child, 0, 1, 0) == 0 && sys!(62, child, 0) == 0 && sys!(62, child, 15) == 0 && ended(child) == 15 && sys!(62, child, 15) == -3
+    });
+    check(b"a crash ends only the child", {
+        let child = copy(|| *(core::hint::black_box(8usize) as *const usize));
+        ended(child) == 11
+    });
+    check(b"close on exec", {
+        let file = sys!(2, b"/dev/null\0".as_ptr(), 0o2000000);
+        sys!(72, file, 1, 0) == 1 && sys!(72, file, 2, 0) == 0 && sys!(72, file, 1, 0) == 0 && sys!(3, file) == 0
+    });
+    check(b"dup", {
+        let file = sys!(2, b"dup.txt\0".as_ptr(), 0o1102);
+        let second = sys!(32, file);
+        let third = sys!(72, file, 0, 20);
+        // All of them share one position.
+        let fine = second > file && third == 20 && sys!(1, file, b"ab".as_ptr(), 2) == 2 && sys!(1, second, b"cd".as_ptr(), 2) == 2 && sys!(8, third, 0, 1) == 4;
+        sys!(3, file); sys!(3, second); sys!(3, third);
+        fine && sys!(87, b"dup.txt\0".as_ptr()) == 0
+    });
+}
+
+static mut CAUGHT: [usize; 4] = [0; 4];
+global_asm!(".globl leave", "leave:", "mov eax, 15", "syscall");
+extern "C" { fn leave(); }
+
+/// Linux passes the number, facts and registers. The flags say that we want them.
+unsafe extern "sysv64" fn caught(number: usize, facts: *const usize, context: *mut usize) {
+    CAUGHT[0] += 1;
+    CAUGHT[1] = number;
+    CAUGHT[2] = *facts.add(2);
+    if number == 11 {
+        // Go on behind the instruction that failed. It is three bytes long.
+        *context.add(21) += 3;
+    }
+}
+
+unsafe fn handle(number: usize, address: usize, flags: usize) -> isize {
+    let action = [address, flags | 0x0400_0000, leave as *const () as usize, 0];
+    sys!(13, number, action.as_ptr(), 0, 8)
+}
+
+unsafe fn signals() {
+    let own = sys!(39);
+    check(b"sigaction", handle(10, caught as *const () as usize, 4) == 0 && handle(9, caught as *const () as usize, 4) == -22);
+    let before = 0x1122_3344usize;
+    let kept: usize;
+    asm!("syscall", inout("rax") 62usize => _, in("rdi") own, in("rsi") 10usize, inout("r12") before => kept, out("rcx") _, out("r11") _);
+    check(b"handler", CAUGHT[0] == 1 && CAUGHT[1] == 10 && kept == before);
+    let (mask, mut old) = (1u64 << 9, 0u64);
+    sys!(14, 0, &mask as *const u64, &mut old as *mut u64, 8);
+    sys!(62, own, 10);
+    let held = CAUGHT[0] == 1;
+    let mut waits = 0u64;
+    sys!(127, &mut waits as *mut u64, 8);
+    sys!(14, 2, &old as *const u64, 0, 8);
+    check(b"blocked signal", held && waits == mask && CAUGHT[0] == 2);
+    handle(11, caught as *const () as usize, 4);
+    asm!("mov rax, [rcx]", in("rcx") 0x18usize, out("rax") _);
+    check(b"handler for a crash", CAUGHT[1] == 11 && CAUGHT[2] == 0x18);
+    handle(11, 0, 0);
+    check(b"interrupted sleep", {
+        let child = copy(|| {
+            let pause = [0u64, 60_000_000];
+            sys!(35, pause.as_ptr(), 0);
+            sys!(62, own, 10);
+            0
+        });
+        let pause = [5u64, 0];
+        sys!(35, pause.as_ptr(), 0) == -4 && ended(child) == 0
+    });
+    check(b"ignored signal", handle(10, 1, 0) == 0 && sys!(62, own, 10) == 0 && CAUGHT[0] == 4);
+    check(b"broken pipe", {
+        let mut ends = [0i32; 2];
+        sys!(22, ends.as_mut_ptr());
+        sys!(3, ends[0]);
+        handle(13, 1, 0);
+        let refused = sys!(1, ends[1], b"x".as_ptr(), 1) == -32;
+        handle(13, 0, 0);
+        let child = copy(|| sys!(1, ends[1], b"x".as_ptr(), 1) as usize);
+        sys!(3, ends[1]);
+        refused && ended(child) == 13
+    });
+    // A handler can run on a stack of its own.
+    let back = core::ptr::addr_of_mut!(BACK) as usize;
+    let stack = [back, 0, 9100];
+    handle(10, on_stack as *const () as usize, 0x0800_0000);
+    check(b"signal stack", sys!(131, stack.as_ptr(), 0) == 0 && sys!(62, own, 10) == 0 && (back..back + 9100).contains(&CAUGHT[3]));
+}
+unsafe extern "sysv64" fn on_stack(_: usize) {
+    let here = 0u8;
+    CAUGHT[3] = &here as *const u8 as usize;
+}
+
+static mut STACKS: [[u64; 1024]; 3] = [[0; 1024]; 3];
+static mut GATE: u32 = 0;
+static mut SUM: u32 = 0;
+static mut GONE: [u32; 3] = [1; 3];
+static mut DATA: [usize; 3] = [100, 200, 300];
+
+unsafe extern "sysv64" fn work(which: usize) -> ! {
+    // Wait for the gate, then add this thread's own data.
+    while core::ptr::read_volatile(core::ptr::addr_of!(GATE)) == 0 {
+        sys!(202, core::ptr::addr_of!(GATE), 128, 0, 0);
+    }
+    let own: usize;
+    asm!("mov {}, fs:[0]", out(reg) own);
+    let sum = core::ptr::addr_of_mut!(SUM);
+    for _ in 0..1000 {
+        (*(sum as *const core::sync::atomic::AtomicU32)).fetch_add((own + which) as u32, core::sync::atomic::Ordering::SeqCst);
+    }
+    sys!(60, 0);
+    loop {}
+}
+
+unsafe fn threads() {
+    const FLAGS: usize = 0x3d0f00; // everything shared, thread data, and a place to clear
+    for which in 0..3usize {
+        let top = core::ptr::addr_of_mut!(STACKS[which]).cast::<usize>().add(1022);
+        *top = work as *const () as usize;
+        let id: isize;
+        // The new thread takes its first address from its own stack.
+        asm!("syscall", "test rax, rax", "jnz 2f", "mov rdi, r12", "ret", "2:",
+             inout("rax") 56usize => id, in("rdi") FLAGS, in("rsi") top, in("rdx") core::ptr::addr_of_mut!(GONE[which]),
+             in("r10") core::ptr::addr_of_mut!(GONE[which]), in("r8") core::ptr::addr_of!(DATA[which]), in("r12") which, out("rcx") _, out("r11") _);
+        if id < 0 {
+            check(b"thread starts", false);
+            return;
+        }
+    }
+    let pause = [0u64, 40_000_000];
+    sys!(35, pause.as_ptr(), 0);
+    let waited = core::ptr::read_volatile(core::ptr::addr_of!(SUM)) == 0;
+    core::ptr::write_volatile(core::ptr::addr_of_mut!(GATE), 1);
+    let woken = sys!(202, core::ptr::addr_of!(GATE), 129, 10);
+    for which in 0..3usize {
+        // The kernel clears the place and wakes us when the thread has ended.
+        loop {
+            let value = core::ptr::read_volatile(core::ptr::addr_of!(GONE[which]));
+            if value == 0 {
+                break;
+            }
+            sys!(202, core::ptr::addr_of!(GONE[which]), 0, value, 0);
+        }
+    }
+    check(b"threads", waited && woken == 3 && core::ptr::read_volatile(core::ptr::addr_of!(SUM)) == 603_000);
+    let limit = [0u64, 30_000_000];
+    check(b"futex time limit", sys!(202, core::ptr::addr_of!(GATE), 0, 1, limit.as_ptr()) == -110 && sys!(202, core::ptr::addr_of!(GATE), 0, 5, 0) == -11);
+}
+
+unsafe fn waiting() {
+    let mut ends = [0i32; 2];
+    sys!(293, ends.as_mut_ptr(), 0o4000);
+    let mut one = [0u8; 1];
+    check(b"pipe that never waits", sys!(0, ends[0], one.as_mut_ptr(), 1) == -11);
+    let list = sys!(291, 0);
+    let mut event = [0u32; 3];
+    event[0] = 1;
+    event[1] = 77;
+    check(b"epoll", sys!(233, list, 1, ends[0], event.as_ptr()) == 0 && sys!(232, list, event.as_mut_ptr(), 1, 20) == 0);
+    let child = copy(|| {
+        let pause = [0u64, 40_000_000];
+        sys!(35, pause.as_ptr(), 0);
+        sys!(1, ends[1], b"!".as_ptr(), 1);
+        0
+    });
+    check(b"epoll wakes", sys!(232, list, event.as_mut_ptr(), 1, 3000) == 1 && core::ptr::read_volatile(&event[1]) == 77);
+    ended(child);
+    let mut set = [1u64 << ends[0], 0];
+    let limit = [1u64, 0];
+    check(b"select", sys!(23, ends[0] + 1, set.as_mut_ptr(), 0, 0, limit.as_ptr()) == 1 && core::ptr::read_volatile(&set[0]) == 1 << ends[0]);
+    let counter = sys!(290, 0, 0o4000);
+    let (mut value, more) = (0u64, 5u64);
+    check(b"eventfd", sys!(0, counter, &mut value as *mut u64, 8) == -11 && sys!(1, counter, &more as *const u64, 8) == 8
+        && sys!(0, counter, &mut value as *mut u64, 8) == 8 && core::ptr::read_volatile(&value) == 5);
+    for handle in [ends[0] as isize, ends[1] as isize, list, counter] {
+        sys!(3, handle);
+    }
+    check(b"every handle came back", sys!(32, 0) == 3 && sys!(3, 3) == 0);
+}
+
+unsafe fn links() {
+    let mut text = [0u8; 64];
+    let mut facts = [0u8; 144];
+    sys!(83, b"links\0".as_ptr(), 0o755);
+    let file = sys!(2, b"links/file\0".as_ptr(), 0o1101);
+    sys!(1, file, b"data".as_ptr(), 4);
+    sys!(3, file);
+    check(b"symlink", sys!(88, b"links\0".as_ptr(), b"other\0".as_ptr()) == 0 && sys!(88, b"x\0".as_ptr(), b"other\0".as_ptr()) == -17);
+    check(b"readlink", sys!(89, b"other\0".as_ptr(), text.as_mut_ptr(), 64) == 5 && text.starts_with(b"links\0"));
+    check(b"through a link", sys!(4, b"other/file\0".as_ptr(), facts.as_mut_ptr()) == 0 && word(&facts, 48) == 4);
+    check(b"lstat", sys!(6, b"other\0".as_ptr(), facts.as_mut_ptr()) == 0 && word(&facts, 24) as u32 & 0o170000 == 0o120000
+        && sys!(4, b"other\0".as_ptr(), facts.as_mut_ptr()) == 0 && word(&facts, 24) as u32 & 0o170000 == 0o040000);
+    sys!(88, b"round\0".as_ptr(), b"round\0".as_ptr());
+    check(b"circle of links", sys!(4, b"round\0".as_ptr(), facts.as_mut_ptr()) == -40);
+    check(b"unlink links", sys!(87, b"round\0".as_ptr()) == 0 && sys!(87, b"other\0".as_ptr()) == 0 && sys!(4, b"links/file\0".as_ptr(), facts.as_mut_ptr()) == 0);
+    sys!(87, b"links/file\0".as_ptr());
+    sys!(84, b"links\0".as_ptr());
+    let file = sys!(2, b"/proc/self/status\0".as_ptr(), 0);
+    check(b"proc", sys!(0, file, text.as_mut_ptr(), 64) == 64 && text.starts_with(b"Name:\tcheck\n"));
+    sys!(3, file);
+    check(b"fsync", sys!(162) == 0);
 }

@@ -42,8 +42,9 @@ def live_image(verified):
     return image
 
 
-def installed_disk(verified, programs=None):
-    """The layout that the installer writes, with the desktop at startup."""
+def installed_disk(verified, programs=None, linux=None):
+    """The layout that the installer writes, with the desktop at startup. More
+    programs go into /home/Programs, files of a Linux distribution into /home/Linux."""
     payload = verified("boot.efi")
     if b"MS5 root=ahci" not in payload or b"MS5 LIVE root=ram" in payload:
         raise ValueError("expected the installed kernel")
@@ -52,7 +53,7 @@ def installed_disk(verified, programs=None):
     if home_image() != verified("home.bin"):
         raise ValueError("rebuild after changing the first files of /home")
     disk = Disk(65536)
-    disk.gpt(verified("live/programs.bin"), programs=programs)
+    disk.gpt(verified("live/programs.bin"), programs=programs, linux=linux)
     disk.fat(payload)
     disk.put(ESP + LENGTH, snapshot_v2([(b"desktop.cfg", SETTINGS)])*2)
     return disk
@@ -106,12 +107,20 @@ def contents(folder):
     return {p.name: contents(p) if p.is_dir() else p.read_bytes() for p in sorted(folder.iterdir())}
 
 
-def disk_with(build, destination, folder):
-    """One installed disk whose /home/Programs also holds the files of a folder."""
+def disk_with(build, destination, folder=None, names=()):
+    """One installed disk whose /home/Programs also holds the files of a folder,
+    and whose /home/Linux holds packages of Alpine Linux with all they need."""
     verified = inputs(build)
-    disk = installed_disk(verified, contents(folder))
+    linux = None
+    if names:
+        import packages  # only this needs the network
+        linux, chosen = packages.collect(names)
+        for package in chosen:
+            print(f"{package.name} {package.version}")
+    disk = installed_disk(verified, contents(folder) if folder else None, linux)
     destination.mkdir(parents=True, exist_ok=True)
-    target = destination/f"ms5linux-playtest-{sha256(live_image(verified)).hexdigest()[:12]}-with-{folder.name}.vdi"
+    label = "-".join([*([folder.name] if folder else []), *names])
+    target = destination/f"ms5linux-playtest-{sha256(live_image(verified)).hexdigest()[:12]}-with-{label}.vdi"
     publish(target, disk.sectors // 2048, disk.indices(), disk.read)
     return target
 
@@ -182,7 +191,10 @@ Ten-minute tour
         Programs/hello-windows.exe
         Programs/hello-macos
         cat guests.txt
-    A double-click in Files starts them too. Ctrl+C stops a program.
+        Programs/hello-linux one two | grep one
+    A double-click in Files starts them too. Ctrl+C stops a program. Or run
+    Programs/hello-linux loop, press Ctrl+Shift+Esc, select hello-linux in
+    Task Manager and click End task.
  8. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
     0.1+0.2= and expect 0.3.
  9. Open Settings. Try 150%, High contrast and another wallpaper: Tsukiyo,
@@ -242,5 +254,10 @@ optical drive and boot from DVD without a hard disk, or attach
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--add", type=Path, metavar="FOLDER", help="only write one more disk, with these files in /home/Programs")
+    parser.add_argument("--linux", nargs="+", default=(), metavar="PACKAGE",
+                        help="only write one more disk, with these packages of Alpine Linux in /home/Linux, for example: bash python3")
     options = parser.parse_args()
-    print(disk_with(ROOT/"build", ROOT/"deploy", options.add.resolve()) if options.add else deploy(ROOT/"build", ROOT/"deploy"))
+    if options.add or options.linux:
+        print(disk_with(ROOT/"build", ROOT/"deploy", options.add and options.add.resolve(), options.linux))
+    else:
+        print(deploy(ROOT/"build", ROOT/"deploy"))

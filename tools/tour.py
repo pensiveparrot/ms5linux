@@ -145,6 +145,8 @@ def guide(t):
         time.sleep(.3)
     t.type("cat guests.txt\n")
     t.until(b"says macOS.\r\n")
+    t.type("Programs/hello-linux one two | grep one\n")
+    t.until(b"Arguments: [one] [two]\r\n")
     time.sleep(.3)
     t.picture("programs")
     # 8. The calculator.
@@ -223,11 +225,27 @@ def more(t):
     t.type("virtual\n")
     t.said(b"open Virtual Machines\r\n")
     t.picture("machines")
+    # Task Manager lists what runs and ends it. The copy on this computer runs
+    # no programs, so it is told about this one.
     t.key("alt+f4", "super")
+    t.type("terminal\n")
+    time.sleep(1)
+    t.type("Programs/hello-linux loop\n")
+    # It says nothing and works until someone ends it.
+    time.sleep(2)
+    t.twin.ask("task 101 1 1 hello-linux")
+    t.key("super")
     t.type("task\n")
     t.said(b"open Task Manager\r\n")
     time.sleep(6)
+    t.click("hello-linux")
+    # The pointer leaves the name before the picture.
+    x, y, w, h = t.twin.front()
+    t.pointer(x + w//4, y + h - 40, 0)
     t.picture("monitor")
+    t.click("End task")
+    t.until(b"ms5> ")
+    time.sleep(1)
     t.key("super+e", "super+left", "super+n", "super+right")
     t.picture("snapped", WHOLE)
     t.hold("alt", True)

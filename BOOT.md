@@ -160,7 +160,7 @@ The shell reports saved in RAM only. Expect three words, 14 bytes and the answer
 
 The builder compiles a second EFI executable from the same sources with the live configuration. boot/disk.rs shares the program catalog, entry checks and CRC validation across builds. boot/live.rs reads five embedded MS5APP02 records. The live configuration excludes boot/ahci.rs at compile time. boot/fs.rs initializes one empty snapshot of settings files in memory. boot/live.rs keeps the home volume in page frames, up to a quarter of the RAM and 1 GiB, and leaves 64 MiB for everything else. The guest does not access the optical drive after firmware handoff or scan for hard disks. There is no automatic fallback between storage modes.
 
-tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside a 4 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
+tools/live_iso.py writes ISO 9660 descriptors and an El Torito UEFI no-emulation catalog. Firmware reads the EFI/BOOT/BOOTX64.EFI fallback path inside an 8 MiB FAT12 image. Fixed metadata and a single directory tree make the image repeatable. The builder rejects empty payloads and executables exceeding the available clusters. Only VirtualBox EFI64 on one Windows host has been exercised. Legacy BIOS, physical optical drives, USB boot and Secure Boot remain unqualified.
 
 ## Experimental installer ISO
 
@@ -304,7 +304,7 @@ Start with `ls` for current names or `previous` for previous names. Use `cat NAM
 - `head` and `tail` select the first or last ten rows. Use `-n COUNT` for an unsigned decimal count. Zero selects nothing and a count above the row count selects everything.
 - Tab completes filter names after a pipe, as in `ls | so` followed by Tab.
 
-The shell buffers up to 32 row references within the usual 112-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
+The shell buffers up to 32 row references within the usual 240-byte command limit. A missing file or invalid filter rejects the command before any rows print. Only these built-in sources and filters participate. There are no process pipes yet. The characters `|` and `>` in `write NAME TEXT` stay in the text. The separate `pair` command still schedules two independent programs.
 
 ## Select fields and calculate totals
 
@@ -1651,8 +1651,12 @@ Recovery is explicit and repeatable. A complete record can replay even if the or
 
 ## Evidence on one Windows host
 
-The working tree and an empty folder produced the same images. The SHA-256 of the developer VDI is `4de3e8a569640e9bae95fa7e81d9cf3271e61b7be664a80697388d0964704566`, of the live ISO `18d87834bdcf783474728163763d97713cbeb49ab05ee90a7425d407b33044ba`, of the installer ISO `7aac55e3d4ebd7d60c0f82e38963aa34d88f9691d60ef263c19ed8f5da8461b6` and of the recovery ISO `7357f8bac8df8410ebc6e890a56b2bbcb15b517b9ccf86378f584d4e118e7f58`. All suites [listed above](#reproduce-on-windows) passed on these images in VirtualBox 7.2.24 on one Windows 11 computer. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
+The working tree and an empty folder produced the same images. The SHA-256 of the developer VDI is `f0232b26c616cd6facabcd77f4bf928566d455619ca349c7052c127b0448b663`, of the live ISO `9b9567788649653132b1a354b0cd83257218434b15695049f1308c84177c9e99`, of the installer ISO `3cc349e885e5c45030565a7d38d5756e0bc87bfbe17bc60535516f7a3cf8357b` and of the recovery ISO `607091de71175f9167e694d1374d921ef17269bedac6453febefcee833c04904`. All suites [listed above](#reproduce-on-windows) passed on these images in VirtualBox 7.2.24 on one Windows 11 computer. See build/manifest.json for input and artifact hashes, build/boot.map for symbols and the following generated transcripts.
 
+- **folders-live.log** and **folders-disk.log** show every folder command on the live ISO and on a disk. **folders-restart.log** reads the files after a cold boot and fills the disk. **folders-damaged.log**, **folders-fallback.log** and **folders-repaired.log** follow single changed bits in a file and in a header. **folders-absent.log** boots a disk without a home partition.
+- **desktop-main.log** and the **desktop-*.png** screenshots record the desktop workflow, **desktop-save.log** and **desktop-start.log** the installed desktop before and after a restart.
+- **folders-live.log** and **folders-disk.log** show every folder command on the live ISO and on a disk. **folders-restart.log** reads the files after a cold boot and fills the disk. **folders-damaged.log**, **folders-fallback.log** and **folders-repaired.log** follow single changed bits in a file and in a header. **folders-absent.log** boots a disk without a home partition.
+- **desktop-main.log** and the **desktop-*.png** screenshots record the desktop workflow, **desktop-save.log** and **desktop-start.log** the installed desktop before and after a restart.
 - **folders-live.log** and **folders-disk.log** show every folder command on the live ISO and on a disk. **folders-restart.log** reads the files after a cold boot and fills the disk. **folders-damaged.log**, **folders-fallback.log** and **folders-repaired.log** follow single changed bits in a file and in a header. **folders-absent.log** boots a disk without a home partition.
 - **desktop-main.log** and the **desktop-*.png** screenshots record the desktop workflow, **desktop-save.log** and **desktop-start.log** the installed desktop before and after a restart.
 - **install-sector-*.log** record six pre-flush cuts and completion on the same disk with the regular installer.
@@ -1731,7 +1735,7 @@ The console and editor share the same limited grouping rules. Combining marks U+
 
 Storage and COM1 preserve the original UTF-8 encoding. For example, the precomposed é occupies two bytes and e followed by U+0301 occupies three. Literal searches distinguish the two.
 
-COM1 accepts UTF-8. A malformed sequence or C1 control invalidates the line through Enter. The shell rejects a line exceeding 112 bytes even if the last character would only partially fit.
+COM1 accepts UTF-8. A malformed sequence or C1 control invalidates the line through Enter. The shell rejects a line exceeding 240 bytes even if the last character would only partially fit.
 
 boot/keyboard.rs decodes translated PS/2 scan codes. It supports Shift, Caps Lock, Backspace, Enter and printable characters. It discards auxiliary mouse bytes. USB keyboards and hotplug remain untested. The smoke test injects a typo followed by Backspace and a corrected character, then lists applications and calculates 6 times 7.
 
@@ -1933,7 +1937,7 @@ Everything else returns "function not implemented". If the program then fails, t
 
 A program may use all memory except 16 MB that the system keeps, 192 separate areas, 16 open files and 280 bytes of arguments. Its stack is 8 MB. One such program runs at a time.
 
-`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, and `samples/check.rs` with its 54 checks. One of them covers 250 MiB of low memory with pages of the program, filled with ones, and sleeps. The kernel keeps its notes about a program in that region and must still read its own. Files placed in `build/third-party` join the test disk.
+`python tools/programs_smoke.py` runs the samples on the live ISO and on a disk, including crashes, Ctrl+C and a comparison of free memory, pipelines of the three samples with the filters of the shell and with each other, output into files, a script that names its interpreter, and `samples/check.rs` with its 95 checks, which also start child processes and threads, send signals and fill pipes. One of them covers 250 MiB of low memory with pages of the program, filled with ones, and sleeps. The kernel keeps its notes about a program in that region and must still read its own. Files placed in `build/third-party` join the test disk.
 
 ### Home volume (MS5FS003)
 
@@ -1964,7 +1968,7 @@ Each mutation writes all 16 data sectors of the inactive copy, flushes and compa
 
 Older ASCII-only kernels can reject a snapshot containing non-ASCII text and roll back to an earlier generation or fail to mount. Keep a backup before upgrading and avoid downgrading a modified volume.
 
-The shell line limit remains 112 bytes. Use `new NAME`, `edit NAME` or repeated `append NAME TEXT` commands to reach 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
+A command line holds 240 bytes, as much as a settings file, so `write NAME TEXT` leaves a little less for the text. `new NAME`, `edit NAME` or repeated `append NAME TEXT` commands reach the full 240 bytes. Append requires an existing file and adds no implicit space. The commands `cp FROM TO` and `mv FROM TO` refuse existing destinations. Move reuses the original slot.
 
 ### Interrupted writes
 

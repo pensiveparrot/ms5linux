@@ -147,6 +147,12 @@ impl Node {
         Self { folder: true, height: 0, size: 0, modified, root: HOLE, total: 0, count: 0, blocks: 0 }
     }
 
+    /// Stands for something that is not stored on the volume.
+    #[allow(dead_code)] // only the kernel makes up files
+    pub const fn blank(folder: bool) -> Self {
+        Self { folder, ..Self::folder(0) }
+    }
+
     fn decode(data: &[u8]) -> Option<Self> {
         let &[kind, height, _, flags, ..] = data.first_chunk::<NODE>()?;
         let node = Self {
@@ -265,6 +271,8 @@ struct Maps {
     held: u32,
     /// The two counts at the last save.
     kept: (u32, u32),
+    /// Blocks taken and given back so far.
+    moves: u32,
 }
 /// The generation being built, the last one saved and the one before it.
 const NEW: usize = 0;
@@ -283,6 +291,7 @@ impl Maps {
             used: 0,
             held: 0,
             kept: (0, 0),
+            moves: 0,
         }
     }
 
@@ -396,6 +405,7 @@ impl Maps {
         self.flip(NEW, block);
         self.touch(block);
         self.used = self.used.wrapping_add(1);
+        self.moves = self.moves.wrapping_add(1);
         self.cursor = block.wrapping_add(1);
         Some(block)
     }
@@ -415,6 +425,7 @@ impl Maps {
         self.flip(NEW, block);
         self.touch(block);
         self.used = self.used.wrapping_sub(1);
+        self.moves = self.moves.wrapping_add(1);
         let kept = self.has(LAST, block) || self.has(OLD, block);
         self.held = self.held.wrapping_add(kept as u32);
         !kept
@@ -571,6 +582,11 @@ pub struct Volume<D> {
     oldest: usize,
     /// Folders of up to this many entry blocks are simply read in order.
     pub few: u32,
+    /// Collect changes in one unsaved generation until settle(). Programs of
+    /// other systems write often and say when it matters.
+    pub lazy: bool,
+    /// Such changes got lost, because a later one failed halfway.
+    lost: bool,
 }
 
 impl<D: Device> Volume<D> {
@@ -591,6 +607,8 @@ impl<D: Device> Volume<D> {
             names: [const { Names::NONE }; INDEXED],
             oldest: 0,
             few: 4,
+            lazy: false,
+            lost: false,
         }
     }
 
@@ -801,7 +819,15 @@ impl<D: Device> Volume<D> {
 
     /// Replace one block of a tree and every pointer block above it.
     fn put(&mut self, node: &mut Node, index: u32, data: &Page) -> Result<()> {
-        while u64::from(index) >= span(node.height.into()) {
+        let ptr = self.keep(data)?;
+        self.place(node, index, &[ptr])
+    }
+
+    /// Let a tree lead to new blocks. They are neighbors below one pointer
+    /// block, so each pointer block above them is written once.
+    fn place(&mut self, node: &mut Node, index: u32, fresh: &[Ptr]) -> Result<()> {
+        let last = u64::from(index).saturating_add(fresh.len() as u64).saturating_sub(1);
+        while last >= span(node.height.into()) {
             if usize::from(node.height) >= LEVELS {
                 return Err(Error::TooLarge);
             }
@@ -824,20 +850,32 @@ impl<D: Device> Volume<D> {
             }
             ptr = next;
         }
-        let mut next = self.keep(data)?;
+        let mut next = *fresh.first().ok_or(Error::Damaged)?;
         let mut replaced = ptr;
         for level in 0..height {
-            node.blocks = node.blocks.wrapping_add((replaced.block == 0) as u32);
-            self.free(replaced);
             let Some((mut page, old)) = path.get_mut(level).and_then(Option::take) else { continue };
-            set_pointer(&mut page, slot(index, level), next);
+            if level == 0 {
+                for (after, ptr) in (0..fresh.len()).zip(fresh) {
+                    let at = slot(index, 0).wrapping_add(after);
+                    self.replace(node, pointer(&page, at), *ptr);
+                    set_pointer(&mut page, at, *ptr);
+                }
+            } else {
+                self.replace(node, replaced, next);
+                set_pointer(&mut page, slot(index, level), next);
+            }
             next = self.keep(&page)?;
             replaced = old;
         }
-        node.blocks = node.blocks.wrapping_add((replaced.block == 0) as u32);
-        self.free(replaced);
+        self.replace(node, replaced, next);
         node.root = next;
         Ok(())
+    }
+
+    /// Count and free the block that a new one stands in for.
+    fn replace(&mut self, node: &mut Node, old: Ptr, new: Ptr) {
+        node.blocks = node.blocks.wrapping_add((new.block != 0) as u32).wrapping_sub((old.block != 0) as u32);
+        self.free(old);
     }
 
     fn push(&mut self, builder: &mut Builder, ptr: Ptr) -> Result<()> {
@@ -1153,9 +1191,16 @@ impl<D: Device> Volume<D> {
         if !self.writable() {
             return Err(Error::ReadOnly);
         }
+        // Changes wait for others only while there is plenty of room.
+        let margin = (self.maps.blocks / 8).min(16_384);
+        let lazy = self.lazy && self.maps.open() > margin && self.device.room() > margin;
+        if self.root != self.saved && !lazy {
+            self.publish()?;
+        }
         self.spare = spare;
+        let (waiting, moves) = (self.root != self.saved, self.maps.moves);
         let mut outcome = work(self);
-        if matches!(outcome, Err(Error::Full)) && self.maps.kept.1 != 0 {
+        if matches!(outcome, Err(Error::Full)) && self.maps.kept.1 != 0 && !waiting {
             // Recently freed blocks still belong to the last two generations.
             self.undo();
             self.publish()?;
@@ -1163,11 +1208,26 @@ impl<D: Device> Volume<D> {
             outcome = work(self);
         }
         if outcome.is_err() {
-            self.undo();
-        } else if self.root != self.saved {
+            // A change that failed before it wrote anything left no traces.
+            if !waiting || self.maps.moves != moves {
+                self.lost |= waiting;
+                self.undo();
+            }
+        } else if self.root != self.saved && !lazy {
             self.publish()?;
         }
         outcome
+    }
+
+    /// Are there changes that no saved generation has?
+    pub fn waiting(&self) -> bool {
+        self.root != self.saved
+    }
+
+    /// Save the changes that waited. False if any of them got lost.
+    pub fn settle(&mut self) -> bool {
+        let saved = !self.waiting() || self.publish().is_ok();
+        saved && !core::mem::take(&mut self.lost)
     }
 
     fn undo(&mut self) {
@@ -1278,18 +1338,32 @@ impl<D: Device> Volume<D> {
                 return Err(Error::TooLarge);
             }
             while !rest.is_empty() {
-                let (index, within) = ((at / BLOCK as u64) as u32, at as usize % BLOCK);
-                let (piece, later) = rest.split_at_checked(BLOCK.wrapping_sub(within)).unwrap_or((rest, b""));
-                let mut page = page()?;
-                if piece.len() < BLOCK && u64::from(index) << 12 < node.size {
-                    let ptr = v.find(&node, index)?;
-                    v.fetch(ptr, &mut page)?;
+                // All blocks below one pointer block at a time.
+                let first = (at / BLOCK as u64) as u32;
+                let (mut fresh, mut used) = ([HOLE; FANOUT], 0usize);
+                while let Some(slot) = fresh.get_mut(used).filter(|_| !rest.is_empty()) {
+                    let (index, within) = ((at / BLOCK as u64) as u32, at as usize % BLOCK);
+                    if index >> 9 != first >> 9 {
+                        break;
+                    }
+                    let (piece, later) = rest.split_at_checked(BLOCK.wrapping_sub(within)).unwrap_or((rest, b""));
+                    *slot = if let Ok(whole) = <&Block>::try_from(piece) {
+                        if whole.iter().all(|&b| b == 0) { HOLE } else { v.store(whole)? }
+                    } else {
+                        let mut page = page()?;
+                        if u64::from(index) << 12 < node.size {
+                            let ptr = v.find(&node, index)?;
+                            v.fetch(ptr, &mut page)?;
+                        }
+                        copy(&mut page[..], within, piece);
+                        v.store(&page)?
+                    };
+                    used = used.wrapping_add(1);
+                    at = at.wrapping_add(piece.len() as u64);
+                    rest = later;
                 }
-                copy(&mut page[..], within, piece);
-                v.put(&mut node, index, &page)?;
-                at = at.wrapping_add(piece.len() as u64);
+                v.place(&mut node, first, fresh.get(..used).unwrap_or_default())?;
                 node.size = node.size.max(at);
-                rest = later;
             }
             node.total = node.size;
             node.modified = v.now;

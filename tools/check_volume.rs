@@ -90,7 +90,7 @@ impl Device for Disk {
 }
 
 /// The same disk as the SATA driver reaches it, in runs of blocks.
-struct Runs { disk: Disk, memory: [Vec<u8>; 2], blocks: u32, commands: usize }
+struct Runs { disk: Disk, memory: [Vec<u8>; 2], blocks: u32, commands: usize, stopped: bool }
 impl Runs {
     /// Fill a buffer that nobody may read any more.
     fn spoil(&mut self, which: usize) { self.memory[which].fill(0xee) }
@@ -122,6 +122,7 @@ impl Bulk for Runs {
         }
         self.disk.flush()
     }
+    fn stopped(&self) -> bool { self.stopped }
 }
 
 /// Volumes in memory use the disk directly, installed ones through buffers.
@@ -138,10 +139,15 @@ impl Host for Disk {
 impl Host for Buffered<Runs> {
     const DISCARDS: bool = false;
     fn over(disk: Disk, blocks: u32) -> Self {
-        Buffered::new(Runs { disk, memory: [vec![0xee; RUN * 4096], vec![0xee; RUN * 4096]], blocks, commands: 0 }, blocks)
+        let mut buffered = Buffered::new(Runs { disk, memory: [vec![0xee; RUN * 4096], vec![0xee; RUN * 4096]], blocks, commands: 0, stopped: false }, blocks);
+        buffered.remember(COPIES.get());
+        buffered
     }
     fn disk(&mut self) -> &mut Disk { &mut self.disk.disk }
 }
+
+// Blocks of which new devices keep copies in memory.
+thread_local! { static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 struct Random(u64);
 impl Random {
@@ -424,6 +430,47 @@ fn histories<D: Host>(seeds: std::ops::Range<u64>, steps: usize, cuts: bool) {
     println!("PASS histories changes={done} refused={refused} interruptions={checked}");
 }
 
+/// Changes that wait for others. Everybody sees them at once, but the disk only
+/// has complete generations: the last one saved, or the one being saved.
+fn patience<D: Host>(seeds: std::ops::Range<u64>, steps: usize, cuts: bool) {
+    let (mut done, mut saves, mut checked) = (0, 0, 0);
+    for seed in seeds {
+        let mut random = Random(0x1234_5678_9abc_def1 ^ (seed + 1).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let mut volume = fresh::<D>(2048);
+        volume.few = (seed % 2 * 4) as u32;
+        let (mut model, mut saved) = (Model::new(), Model::new());
+        let mut before = volume.device.disk().data.clone();
+        volume.device.disk().recording = cuts;
+        for _ in 0..steps {
+            let generation = volume.generation();
+            volume.now += 1;
+            volume.lazy = random.below(6) != 0;
+            let was_waiting = volume.waiting();
+            let (label, result, next) = step(&mut random, &mut volume, &mut model);
+            let failed = result.is_err();
+            let now = contents(&mut volume).unwrap();
+            assert!(now == if failed { model.clone() } else { next.clone() }, "{label} after {generation}, failed: {failed}");
+            if !failed { (done, model) = (done + 1, next) }
+            let settle = random.below(5) == 0;
+            if settle { assert!(volume.settle()) }
+            if volume.waiting() { continue }
+            // A change that does not wait saves the others first, on their own.
+            let alone = was_waiting && !settle && !volume.lazy && !failed;
+            let log = std::mem::take(&mut volume.device.disk().log);
+            if cuts && !alone && volume.generation() == generation + 1 {
+                checked += interruptions(&mut random, &before, &log, &saved, &model, 2048);
+            }
+            saves += 1;
+            let mut again: Tree = reopen(volume.device.disk().data.clone(), 2048).unwrap();
+            assert!(contents(&mut again).unwrap() == model, "{label} did not reach the disk");
+            assert_eq!(again.space().used, volume.space().used, "map differs after mounting");
+            before = volume.device.disk().data.clone();
+            saved = model.clone();
+        }
+    }
+    println!("PASS waiting changes={done} saves={saves} interruptions={checked}");
+}
+
 fn sizes<D: Host>() {
     let mut volume = fresh::<D>(60_000);
     let mut random = Random(77);
@@ -678,6 +725,14 @@ fn streams() {
         }
     }
     println!("PASS streams commands={}", device.disk.commands);
+    // A disk that has given up answers nothing, and neither do the copies of
+    // its blocks in memory.
+    let mut device = Buffered::<Runs>::over(Disk::default(), BLOCKS);
+    let mut data = [7; 4096];
+    assert!(device.write(3, &data) && device.flush() && device.read(3, &mut data) && device.read(90, &mut data));
+    device.disk.stopped = true;
+    assert!(!device.read(3, &mut data) && !device.read(90, &mut data));
+    println!("PASS a stopped disk answers nothing");
 }
 
 /// Large files must travel in long runs, also while reads and writes alternate.
@@ -796,6 +851,9 @@ fn main() {
     match mode.as_str() {
         "histories" => histories::<Disk>(number(2, 0)..number(3, 8), 120, false),
         "buffered" => histories::<Buffered<Runs>>(number(2, 0)..number(3, 8), 120, false),
+        "cached" => { COPIES.set(number(4, 100) as usize); histories::<Buffered<Runs>>(number(2, 0)..number(3, 8), 120, false) }
+        "waiting" => patience::<Disk>(number(2, 0)..number(3, 8), 200, false),
+        "waiting-cuts" => { COPIES.set(37); patience::<Buffered<Runs>>(number(2, 0)..number(3, 4), 60, true) }
         "cuts" => histories::<Buffered<Runs>>(number(2, 100)..number(3, 104), 40, true),
         "speed" => speed(),
         "growth" => growth(number(2, 16_000)),
@@ -829,7 +887,17 @@ fn main() {
             }
             volume.make_folder(b"added by the kernel code").unwrap();
         }
-        "driver" => { streams(); runs(); sizes::<Buffered<Runs>>(); failures::<Buffered<Runs>>(); }
+        "driver" => {
+            streams();
+            runs();
+            sizes::<Buffered<Runs>>();
+            failures::<Buffered<Runs>>();
+            for copies in [1, 700] {
+                COPIES.set(copies);
+                sizes::<Buffered<Runs>>();
+                failures::<Buffered<Runs>>();
+            }
+        }
         _ => { names(); sizes::<Disk>(); full(); failures::<Disk>(); damage(); limits(); }
     }
 }

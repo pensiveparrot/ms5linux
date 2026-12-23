@@ -1,11 +1,13 @@
-//! Processor, memory and device activity, sampled once per second.
+//! Task Manager: processor and memory over time, the programs that run, with a
+//! way to end one, and device activity. Sampled once per second.
 use crate::{
     desk::SECOND,
     edit::Text,
     gfx::{fade, rect, Rect},
     shared::{Shared, HISTORY},
-    typeface::Align,
-    ui::Ui,
+    sys,
+    typeface::{text_of, Align},
+    ui::{Kind, Ui},
 };
 
 pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
@@ -32,19 +34,46 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
     ui.card(first, c.side);
     ui.card(columns, c.side);
     let mut tasks = first.shrink(look.u(12));
-    ui.strong(tasks.cut_top(look.u(24)), "Tasks", c.text);
-    for (i, (name, state)) in [
-        ("Desktop", "Running"),
-        ("Command shell", if info.children != 0 { "Waiting for programs" } else { "Waiting for input" }),
-        ("Program slot 1", ""), ("Program slot 2", ""), ("Program slot 3", ""), ("Program slot 4", ""),
-    ].into_iter().enumerate() {
-        let state = if i < 2 { state } else if info.children >> (i - 2) & 1 != 0 { "Running" } else { "Free" };
+    let mut head = tasks.cut_top(look.u(28));
+    let inset = |line: Rect| rect(line.x + look.u(6), line.y, line.w - look.u(12), line.h);
+    let running = sys::tasks();
+    let chosen = running.iter().any(|task| task.number != 0 && task.number == shared.task);
+    if !chosen {
+        shared.task = 0;
+    }
+    if ui.button(head.cut_right(look.u(92)), None, "End task", Kind::Plain, chosen) {
+        sys::end(shared.task);
+        shared.task = 0;
+    }
+    ui.strong(head, "Tasks", c.text);
+    tasks.cut_top(look.u(2));
+    for (name, state) in [("Desktop", "Running"), ("Command shell", if info.children != 0 { "Waiting for programs" } else { "Waiting for input" })] {
         let line = tasks.cut_top(look.u(23));
-        if line.h < look.u(20) {
-            break;
+        ui.text(inset(line), name, c.text, Align::Left);
+        ui.text(inset(line), state, if state == "Running" { c.good } else { c.muted }, Align::Right);
+    }
+    let count = running.iter().filter(|task| task.number != 0).count();
+    let rows = ((tasks.h / look.u(23).max(1)) as usize).max(1);
+    // The last line tells how many more there are.
+    let shown = if count > rows { rows - 1 } else { count };
+    for task in running.iter().filter(|task| task.number != 0).take(shown) {
+        let line = tasks.cut_top(look.u(23));
+        if ui.row(line, task.number == shared.task).clicked {
+            shared.task = task.number;
         }
-        ui.text(line, name, if state == "Free" { c.muted } else { c.text }, Align::Left);
-        ui.text(line, state, if state == "Running" { c.good } else { c.muted }, Align::Right);
+        let name = task.name.split(|&b| b == 0).next().unwrap_or_default();
+        let mut memory = Text::EMPTY;
+        memory.size(task.bytes).push(if task.busy != 0 { "  Running" } else { "  Waiting" });
+        let inner = inset(line);
+        ui.text(rect(inner.x, inner.y, inner.w * 45 / 100, inner.h), text_of(name), c.text, Align::Left);
+        ui.text(inner, memory.as_str(), if task.busy != 0 { c.good } else { c.muted }, Align::Right);
+    }
+    if count == 0 {
+        ui.note(inset(tasks.cut_top(look.u(23))), "No programs. Start one in Terminal.");
+    } else if count > shown {
+        let mut more = Text::EMPTY;
+        more.push("and ").number((count - shown) as u64).push(" more");
+        ui.note(inset(tasks.cut_top(look.u(23))), more.as_str());
     }
     let mut stats = columns.shrink(look.u(12));
     ui.strong(stats.cut_top(look.u(24)), "Devices", c.text);

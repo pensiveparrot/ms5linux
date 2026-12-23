@@ -44,7 +44,22 @@ def samples(shell, _):
     say("Documents/", "error: this is a folder. cd enters it")
     say("./guests.txt", "error: this file is not a program")
     say("./missing", ABSENT)
-    say("Programs/hello-linux | sort", "error: programs of other systems cannot use | or > yet")
+    # Programs take part in pipelines, with the shell's filters and with each other.
+    for name, system in (("hello-linux", "Linux"), ("hello-macos", "macOS"), ("hello-windows.exe", "Windows")):
+        say(f"Programs/{name} one two | grep one", "Arguments: [one] [two]")
+        say(f"Programs/{name} b a | sed s/A/a/", "arguments: [b] [a]")
+        say(f"Programs/{name} kept > out.txt", shell.saved)
+        say(f"Programs/{name} more >> out.txt", shell.saved)
+        say("cat out.txt", "Arguments: [kept]\r\nArguments: [more]")
+        say("write name.txt Eve", shell.saved)
+        say(f"cat name.txt | Programs/{name}", f"Hello! I am a program for {system}.\r\nWhat is your name? Welcome, Eve!\r\nYou are in guests.txt now.")
+        say(f"cat name.txt | Programs/{name} | grep -v Hello | wc -l", "2")
+        say(f"Programs/{name} x | Programs/hello-linux | tail -n 2 | head -n 1", "What is your name? Welcome, Arguments: [x]!")
+        say(f"{name} by name", "Arguments: [by] [name]")
+        say("tail -n 2 guests.txt", f"Eve was here, says {system}.\r\nArguments: [x] was here, says Linux.")
+    say("Programs/hello-linux one | sort -x", re.compile("usage: .*", re.S))
+    say("Programs/hello-linux one > Documents", "error: is a folder")
+    say("rm out.txt name.txt guests.txt", shell.saved)
     say("check", CHECKED)
     # Every page and table comes back, whatever ended the program.
     free = shell.ask("mem")
@@ -58,14 +73,17 @@ def samples(shell, _):
 def calls(shell, _):
     samples(shell, _)
     shell.expect("Programs/check one two", re.compile(r"writev works\r\n(\d+) checks passed, 0000 failed"))
+    # A script names its interpreter, and a link names its target.
+    shell.expect("write Programs/again #!/home/Programs/hello-linux script", shell.saved)
+    shell.expect("again more", "Arguments: [script] [/home/Programs/again] [more]")
     for name in sorted(p.name for p in ELSEWHERE.iterdir()) if ELSEWHERE.is_dir() else ():
         print(f"INFO {name}: {shell.ask(f'Programs/{name} --help')[:300]!r}", flush=True)
 
 
-def machine(path, extra):
+def machine(path, extra, linux=None):
     """An installed disk with more programs under /home/Programs."""
     disk = Disk(65536)
-    disk.gpt((OUT/"live/programs.bin").read_bytes(), programs=extra)
+    disk.gpt((OUT/"live/programs.bin").read_bytes(), programs=extra, linux=linux)
     disk.fat((OUT/"boot.efi").read_bytes())
     disk.write(path)
 

@@ -2,12 +2,12 @@
 //! loader turns every imported function into a call with a number from this
 //! list. A program may import other functions, as long as it never calls them.
 use crate::{
-    foreign::{Outcome, State, END, EXECUTE, HANDLES, PAGE, READ, WRITE},
+    foreign::{Outcome, Program, State, END, EXECUTE, HANDLES, PAGE, READ, WRITE},
     handles::{self, look, Problem, Wish},
     linux::{sleep, TICK},
     loader::BLOCK,
 };
-use Outcome::{Again, Done, Exit};
+use Outcome::{Done, End};
 
 /// Marks a function that is missing here, above the place of its name.
 pub const UNKNOWN: usize = 0x8000_0000;
@@ -31,7 +31,7 @@ const BYTES: usize = BLOCK + 0x1000;
 const WIDE: usize = BLOCK + 0x1800;
 
 /// The thread block that programs reach through GS, and the command line.
-pub unsafe fn prepare(state: &mut State, arguments: &[u8], stack: usize) -> Option<()> {
+pub unsafe fn prepare(state: &mut Program, arguments: &[u8], stack: usize) -> Option<()> {
     state.add(BLOCK, BLOCK + 0x3000, READ | WRITE)?;
     let process = BLOCK + 0x800;
     for (at, value) in [(8, END), (16, END.wrapping_sub(stack)), (0x30, BLOCK), (0x40, 100), (0x48, 100), (0x60, process), (0x810, state.image)] {
@@ -39,7 +39,7 @@ pub unsafe fn prepare(state: &mut State, arguments: &[u8], stack: usize) -> Opti
     }
     state.bases.1 = BLOCK;
     let mut used = 0usize;
-    for argument in arguments.split(|&b| b == 0) {
+    for argument in arguments.strip_suffix(b"\0").unwrap_or(arguments).split(|&b| b == 0) {
         let quoted = argument.is_empty() || argument.iter().any(|&b| b == b' ');
         for part in [if used == 0 { &b""[..] } else { b" " }, if quoted { b"\"" } else { b"" }, argument, if quoted { b"\"" } else { b"" }] {
             if used.wrapping_add(part.len()) < 0x7ff {
@@ -103,10 +103,10 @@ fn windows_error(problem: Problem) -> usize {
     }
 }
 
-pub unsafe fn call(state: &mut State, function: usize, a: [usize; 4], stack: usize) -> Outcome {
+pub unsafe fn call(state: &mut Program, function: usize, a: [usize; 4], stack: usize) -> Outcome {
     if function & UNKNOWN != 0 {
         state.missing = function;
-        return Exit(255);
+        return End(255);
     }
     match serve(state, function, a, stack) {
         Ok(outcome) => outcome,
@@ -127,11 +127,11 @@ unsafe fn give(state: &mut State, to: usize, value: usize, size: usize) -> Resul
     state.write(to, value.to_le_bytes().get(..size).unwrap_or_default()).ok_or(Problem::Address)
 }
 
-unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize) -> Result<Outcome, Problem> {
+unsafe fn serve(state: &mut Program, function: usize, a: [usize; 4], stack: usize) -> Result<Outcome, Problem> {
     let mut text = [0u8; 512];
     Ok(Done(match function {
-        0 => return Ok(Exit(a[0] & 0xffff_ffff)),
-        34 => return Ok(Exit(a[1] & 0xffff_ffff)),
+        0 => return Ok(End(a[0] & 0xffff_ffff)),
+        34 => return Ok(End(a[1] & 0xffff_ffff)),
         1 => match a[0] as i32 {
             -10 => 4,
             -11 => 8,
@@ -139,9 +139,10 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
             _ => 0,
         },
         2 | 4 => {
-            let done = state.put(index(a[0]), a[1], a[2] as u32 as usize, None)?;
-            if a[3] != 0 {
-                give(state, a[3], done, 4)?;
+            match state.put(index(a[0]), a[1], a[2] as u32 as usize, None)? {
+                Done(done) if a[3] != 0 => give(state, a[3], done, 4)?,
+                Done(_) => {}
+                other => return Ok(other),
             }
             1
         }
@@ -213,7 +214,7 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
         }
         59 => state.word(a[2].wrapping_sub(16)).ok_or(Problem::Address)?,
         14 => {
-            let start = if a[0] == 0 { state.place(a[1]) } else { a[0] & !(PAGE - 1) };
+            let start = if a[0] == 0 { state.place(a[1], 0x10000) } else { a[0] & !(PAGE - 1) };
             let end = start.checked_add(a[1]).and_then(|end| end.checked_add(PAGE - 1)).ok_or(Problem::Invalid)? & !(PAGE - 1);
             let rights = rights(a[3])?;
             // Reserving and committing are the same here. Repeats are harmless.
@@ -239,10 +240,11 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
                 b"CONIN$" | b"CONOUT$" => &b"/dev/tty"[..],
                 other => other,
             };
-            state.open(name, wish)?.wrapping_add(1).wrapping_mul(4)
+            let folder = state.folder;
+            state.open(&folder, name, wish)?.wrapping_add(1).wrapping_mul(4)
         }
         18 => {
-            state.file(index(a[0]))?.kind = handles::FREE;
+            state.close(index(a[0]))?;
             1
         }
         19 => {
@@ -268,7 +270,7 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
         24 | 56 | 57 => 65001,
         25 => {
             let ticks = (a[0] as u32 as u64).wrapping_mul(1_000_000) / TICK;
-            return Ok(match sleep(state, ticks.saturating_add(1)) { Again => Again, _ => Done(0) });
+            return Ok(sleep(state, ticks.saturating_add(1)));
         }
         26 | 27 => crate::task::ticks().wrapping_mul(TICK / 1_000_000) as usize,
         28 | 29 => {
@@ -278,11 +280,13 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
         }
         30 => {
             // Hundreds of nanoseconds since 1601.
-            let seconds = crate::date::seconds(crate::clock::now()).wrapping_add(11_644_473_600);
-            give(state, a[0], seconds.wrapping_mul(10_000_000) as usize, 8)?;
+            let (seconds, rest) = crate::clock::real();
+            let time = seconds.wrapping_add(11_644_473_600).wrapping_mul(10_000_000).wrapping_add(rest / 100);
+            give(state, a[0], time as usize, 8)?;
             0
         }
-        31 | 32 => 100,
+        31 => state.group,
+        32 => state.id,
         33 => usize::MAX,
         35 | 36 => if a[0] == 0 { state.image } else { 0 },
         37 => match state.file(index(a[0]))?.kind {
@@ -290,7 +294,8 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
             _ => 2,
         },
         // Nothing to do, and always successful.
-        22 | 23 | 38 | 55 | 61 | 64 => 1,
+        22 | 23 | 55 | 61 | 64 => 1,
+        38 => crate::home::settle() as usize,
         39..=44 | 62 | 63 => {
             if matches!(function, 62 | 63) {
                 state.write(a[0], &[0; 104]).ok_or(Problem::Address)?;
@@ -314,12 +319,14 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
         }
         49 | 50 => {
             let name = path(state, a[0], function == 50, &mut text)?;
-            let place = state.locate(name)?;
+            let folder = state.folder;
+            let place = state.locate(&folder, name, true)?;
             if look(&place)?.folder { 0x10 } else { 0x80 }
         }
         51 | 52 => {
             let name = path(state, a[0], function == 52, &mut text)?;
-            let place = state.locate(name)?;
+            let folder = state.folder;
+            let place = state.locate(&folder, name, true)?;
             if look(&place)?.folder {
                 return Err(Problem::Denied);
             }
@@ -328,7 +335,8 @@ unsafe fn serve(state: &mut State, function: usize, a: [usize; 4], stack: usize)
         }
         53 | 54 => {
             let name = path(state, a[0], function == 54, &mut text)?;
-            let place = state.locate(name)?;
+            let folder = state.folder;
+            let place = state.locate(&folder, name, true)?;
             crate::home::volume().make_folder(handles::inside(&place)?)?;
             1
         }
@@ -372,7 +380,7 @@ unsafe fn allocate(state: &mut State, size: usize, clear: bool) -> Option<usize>
         let (used, end) = (state.heap.1, state.heap.0);
         if used.wrapping_add(room) > end || used == 0 {
             let bytes = room.max(1 << 20);
-            let start = state.place(bytes);
+            let start = state.place(bytes, 0x10000);
             state.add(start, start.wrapping_add(bytes), READ | WRITE)?;
             state.heap = (start.wrapping_add(bytes), start);
         }

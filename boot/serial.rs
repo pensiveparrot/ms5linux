@@ -64,6 +64,11 @@ pub fn enable_irq() -> bool {
 }
 
 pub fn receive() -> Option<u8> {
+    waiting().then(|| read(0))
+}
+
+/// Has a byte arrived?
+pub fn waiting() -> bool {
     let status = read(5);
-    (status != 0xff && status & 1 != 0).then(|| read(0))
+    status != 0xff && status & 1 != 0
 }

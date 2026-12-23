@@ -114,6 +114,53 @@ fn worker(mode: usize) -> ! {
     }
 }
 
+/// Bytes of a command line, and of a settings file.
+const LINE: usize = 240;
+
+/// Completed commands from old to new, one after another. The stack is a single
+/// page, so long commands leave room for fewer others.
+struct History {
+    text: [u8; 720],
+    ends: [usize; 7],
+    count: usize,
+}
+
+impl History {
+    fn get(&self, index: usize) -> &[u8] {
+        let end = |place: usize| self.ends.get(place).copied().unwrap_or(0);
+        self.text.get(end(index.wrapping_sub(1))..end(index)).unwrap_or_default()
+    }
+
+    fn push(&mut self, line: &[u8]) {
+        let mut used = self.ends.get(self.count.wrapping_sub(1)).copied().unwrap_or(0);
+        while self.count >= self.ends.len() || used.wrapping_add(line.len()) > self.text.len() {
+            // The oldest makes room.
+            let gone = self.ends.first().copied().unwrap_or(0);
+            for at in gone..used {
+                let byte = self.text.get(at).copied().unwrap_or(0);
+                if let Some(slot) = self.text.get_mut(at.wrapping_sub(gone)) {
+                    *slot = byte;
+                }
+            }
+            for place in 1..self.count {
+                let end = self.ends.get(place).copied().unwrap_or(0).wrapping_sub(gone);
+                if let Some(slot) = self.ends.get_mut(place.wrapping_sub(1)) {
+                    *slot = end;
+                }
+            }
+            self.count = self.count.wrapping_sub(1);
+            used = used.wrapping_sub(gone);
+        }
+        for (slot, byte) in self.text.iter_mut().skip(used).zip(line) {
+            *slot = *byte;
+        }
+        if let Some(slot) = self.ends.get_mut(self.count) {
+            *slot = used.wrapping_add(line.len());
+            self.count = self.count.wrapping_add(1);
+        }
+    }
+}
+
 fn launch(args: &[u8], pair: bool) {
     if call(
         if pair { 15 } else { 10 },
@@ -203,14 +250,14 @@ fn next_group(line: &[u8], pos: usize, mut end: usize) -> usize {
 }
 
 fn edit(
-    line: &mut [u8; 240],
+    line: &mut [u8; LINE],
     n: &mut usize,
     pos: &mut usize,
     start: usize,
     end: usize,
     insert: &[u8],
 ) {
-    let mut result = [0u8; 240];
+    let mut result = [0u8; LINE];
     let prefix = line.get(..start).unwrap_or_default();
     let suffix = line.get(end..*n).unwrap_or_default();
     let target = prefix.len().saturating_add(insert.len());
@@ -523,7 +570,7 @@ pub extern "win64" fn shell() -> ! {
         || call(2, 0x100004fff, 2) != usize::MAX
         || call(1, usize::MAX, 2) != usize::MAX
         || call(1, 0x100004000, 241) != usize::MAX
-        || call(2, 0x100004000, 113) != usize::MAX
+        || call(2, 0x100004000, 241) != usize::MAX
         || call(2, 0x100004000, 0) != usize::MAX
     {
         print(b"FAIL syscall-bounds\r\n");
@@ -546,18 +593,18 @@ pub extern "win64" fn shell() -> ! {
         menu();
     }
     // Seven completed commands and one draft, local to this shell's stack.
-    let mut history = [[0u8; 112]; 8];
-    let mut lengths = [0usize; 8];
-    let mut head = 0usize;
+    let mut history = History { text: [0; 720], ends: [0; 7], count: 0 };
+    let mut draft = [0u8; LINE];
+    let mut drafted = 0usize;
     let mut document = [0u8; 256];
     let mut pending = None;
     'prompt: loop {
         let editing = pending.is_some();
-        let mut cursor = head;
-        let mut line = [0u8; 240];
+        let mut cursor = history.count;
+        let mut line = [0u8; LINE];
         let (mut n, save) = pending.take().unwrap_or((0, 0));
         let naming = matches!(save, COPY | RENAME | RESTORE);
-        let limit = if naming { 16 } else if editing { 240 } else { 112 };
+        let limit = if naming { 16 } else { LINE };
         if !editing {
             call(35, 0, 0);
         }
@@ -731,26 +778,21 @@ pub extern "win64" fn shell() -> ! {
                     pos = 0;
                 }
                 16 | 14 if !editing && !overflow && !invalid => {
-                    let next = if c == 16 {
-                        let older = cursor.wrapping_sub(1) & 7;
-                        if older == head || lengths[older & 7] == 0 {
-                            continue;
-                        }
-                        if cursor == head {
-                            history[head & 7].copy_from_slice(&line[..112]);
-                            lengths[head & 7] = n;
-                        }
-                        older
-                    } else if cursor != head {
-                        cursor.wrapping_add(1) & 7
-                    } else {
+                    let next = if c == 16 { cursor.wrapping_sub(1) } else { cursor.wrapping_add(1) };
+                    if next > history.count {
                         continue;
-                    };
+                    }
+                    if cursor == history.count {
+                        (draft, drafted) = (line, n);
+                    }
                     forward(&line, pos, n);
                     rewind(&line, n, 0, true);
                     cursor = next;
-                    line[..112].copy_from_slice(&history[next & 7]);
-                    n = lengths[next & 7];
+                    let text = if next == history.count { draft.get(..drafted).unwrap_or_default() } else { history.get(next) };
+                    n = text.len();
+                    for (slot, byte) in line.iter_mut().zip(text) {
+                        *slot = *byte;
+                    }
                     pos = n;
                     if n != 0 {
                         print(line.get(..n).unwrap_or_default());
@@ -824,9 +866,7 @@ pub extern "win64" fn shell() -> ! {
             continue;
         }
         if n != 0 {
-            history[head & 7].copy_from_slice(&line[..112]);
-            lengths[head & 7] = n;
-            head = head.wrapping_add(1) & 7;
+            history.push(line.get(..n).unwrap_or_default());
         }
         let typed = line.get(..n).unwrap_or_default();
         let command = shortcut(typed);

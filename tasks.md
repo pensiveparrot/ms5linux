@@ -117,6 +117,14 @@ All milestone gates remain open. See [prototype evidence](BOOT.md). Follow [desi
 - [x] Draw the dragon, the moon and the emblem in the style of the characters, show the emblem in the text console, and give high contrast the colors of the system on the desktop and in the console.
 - [x] Tint prompts, failures and notices in the text console as the Terminal window does, keep the mark of the prompt crimson in high contrast, and find Task Manager by typing "monitor".
 - [x] Keep the kernel on its own page tables until a foreign program runs again, so that a large program cannot hide the kernel's notes about it, and name the place of a fatal trap.
+- [x] Let Linux programs start other programs, run threads, catch signals and use pipes, epoll, select and futexes.
+- [x] Load the shared libraries of a Linux distribution from `/home/Linux`, with links, `/proc` and `/dev`, and run scripts that name their interpreter.
+- [x] Put programs of other systems into pipelines of the shell and send their output into files.
+- [x] Fetch packages of Alpine Linux onto a disk with their signature checked (`tools/deploy.py --linux`).
+- [x] List every program in Task Manager and end the selected one.
+- [x] Keep read blocks in memory and write files in large pieces, so that starting programs and copying files is quick.
+- [ ] Networks and sockets for programs, and installing packages from inside the system.
+- [ ] Share pages between a program and its copy until one of them writes.
 - [x] Give the desktop three original characters in real anime style (Tsukiyo is the mascot), decode and scale their pictures in first-party code, let them take turns every hour and show real previews in Settings. Use neutral blacks and one quiet crimson for windows, icons and the text console. Show tonight's moon beside the clock.
 - [x] Edit notes with selection, clipboard, undo and unsaved-change prompts. Browse, search, copy, rename, delete and restore files. Cover full volumes, name conflicts and 240-byte limits.
 - [x] Browse folders with multiple selection, drag and drop, clipboard, context menus, search in names and contents, trash, undo and a choice for every name clash.

@@ -16,7 +16,7 @@ pub const SHELL_ENTRY: usize =
 const _: () = assert!(
     IMAGE.len() == 4 + (CODE_PAGES + 1) * 4096
         && CODE_PAGES >= 1
-        && CODE_PAGES <= 4
+        && CODE_PAGES <= 5
         && SHELL_ENTRY >= SHELL_BASE + 4096
         && SHELL_ENTRY < CONSTANTS
 );
@@ -126,7 +126,15 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             crate::schedule::idle();
         },
         18 => crate::frames::free(),
-        37 => crate::schedule::watch(),
+        37 => {
+            let result = crate::schedule::watch();
+            // The rest of a pipeline goes on with the output of its programs.
+            let more = match &mut *addr_of_mut!(ROOT) {
+                Some(root) => result == 0 && root.resume(),
+                None => false,
+            };
+            if more { usize::MAX } else { result }
+        }
         35 => {
             // Folder in front of the shell's prompt.
             if let Some(root) = &*addr_of_mut!(ROOT) {
@@ -190,12 +198,8 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             let Some(end) = ptr.checked_add(len) else {
                 return usize::MAX;
             };
-            // Redraw the entire editor line without splitting a UTF-8 scalar.
-            let limit = if matches!(op, 1 | 21) && !crate::schedule::child() {
-                240
-            } else {
-                112
-            };
+            // The shell passes whole lines, small programs up to 112 bytes.
+            let limit = if crate::schedule::child() { 112 } else { 240 };
             if len == 0
                 || len > limit
                 || !((ptr >= constants && end <= constants + 4096)
@@ -299,6 +303,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
 /// Flush storage and request ACPI power-off. Returns only if S5 is missing.
 pub unsafe fn power_off(root: &mut Root) {
     root.reset_shell();
+    crate::handles::end();
     if root.sync() {
         crate::power::shutdown();
     } else {

@@ -33,6 +33,17 @@ pub fn info() -> Info {
     exchange().info
 }
 
+/// The programs of other systems that run now.
+pub fn tasks() -> [abi::Task; abi::TASK_COUNT] {
+    call(abi::TASKS, 0);
+    exchange().tasks
+}
+
+/// End one of them. False if it is gone already.
+pub fn end(number: u32) -> bool {
+    call(abi::END, number as usize) == abi::OK
+}
+
 pub fn wait(ticks: u32, console: bool) -> usize {
     call(abi::WAIT, ticks as usize | if console { abi::WATCH_CONSOLE } else { 0 })
 }

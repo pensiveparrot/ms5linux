@@ -395,6 +395,11 @@ pub unsafe fn dispatch(root: &mut Root, op: usize, arg: usize) -> usize {
             }
             None => abi::ABSENT,
         },
+        abi::TASKS => {
+            exchange.tasks = [abi::NO_TASK; abi::TASK_COUNT];
+            schedule::tasks(&mut exchange.tasks)
+        }
+        abi::END => if schedule::end(arg) { abi::OK } else { abi::ABSENT },
         _ => abi::DENIED,
     }
 }

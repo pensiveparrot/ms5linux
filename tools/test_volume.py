@@ -21,8 +21,8 @@ from vdi import locked, parse
 PROGRAM = OUT/"check_volume.exe"
 # Independent runs, side by side. Every cut run replays about 700 interruptions.
 PARTS = {"limits": [()], "driver": [("driver",)],
-         "histories": [(kind, n, n+6) for kind in ("histories", "buffered") for n in range(0, 30, 6)],
-         "cuts": [("cuts", n, n+2) for n in range(100, 124, 2)]}
+         "histories": [(kind, n, n+6) for kind in ("histories", "buffered", "cached", "waiting") for n in range(0, 30, 6)],
+         "cuts": [("cuts", n, n+2) for n in range(100, 124, 2)] + [("waiting-cuts", n, n+3) for n in range(0, 18, 3)]}
 
 
 def check(*args):

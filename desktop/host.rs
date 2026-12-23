@@ -137,6 +137,7 @@ mod sys {
         pub labels: Option<Vec<(Rect, String)>>,
         pub home: Option<Box<Volume<Store>>>,
         pub wanted: Option<Path>,
+        pub tasks: Vec<abi::Task>,
     }
     unsafe impl Send for Kernel {}
     static KERNEL: Mutex<Kernel> = Mutex::new(Kernel {
@@ -153,6 +154,7 @@ mod sys {
         labels: None,
         home: None,
         wanted: None,
+        tasks: Vec::new(),
     });
 
     pub fn kernel() -> MutexGuard<'static, Kernel> {
@@ -224,6 +226,18 @@ mod sys {
         result
     }
     pub fn opened() -> Option<Path> { kernel().wanted.take() }
+    pub fn tasks() -> [abi::Task; abi::TASK_COUNT] {
+        let mut tasks = [abi::NO_TASK; abi::TASK_COUNT];
+        tasks.iter_mut().zip(&kernel().tasks).for_each(|(slot, task)| *slot = *task);
+        tasks
+    }
+    pub fn end(number: u32) -> bool {
+        let mut kernel = kernel();
+        let before = kernel.tasks.len();
+        kernel.tasks.retain(|task| task.number != number);
+        kernel.lines.push(format!("log end {number}"));
+        kernel.tasks.len() != before
+    }
     pub fn info() -> Info {
         let mut kernel = kernel();
         kernel.info.home = kernel.home.as_ref().map_or(0, |home| home.generation());
@@ -458,6 +472,15 @@ fn main() {
                 kernel.info.ticks += ticks;
                 kernel.info.cycles += ticks * 1000;
                 kernel.info.idle_cycles += ticks * 700;
+            }
+            "task" => {
+                // A program that seems to run: number, megabytes, busy, name.
+                let mut words = rest.splitn(4, ' ');
+                let mut number = || words.next().unwrap().parse::<u64>().unwrap();
+                let (id, bytes, busy) = (number() as u32, number() << 20, number() as u32);
+                let mut name = [0; 32];
+                name.iter_mut().zip(words.next().unwrap().bytes()).for_each(|(slot, byte)| *slot = byte);
+                kernel().tasks.push(abi::Task { number: id, parent: 1, threads: 1, busy, bytes, name });
             }
             "clock" => {
                 let (hour, minute) = rest.split_once(' ').unwrap();

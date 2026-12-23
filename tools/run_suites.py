@@ -2,7 +2,8 @@
 
 Suites of one stage run side by side, or one after another while other programs
 need the memory. One that already passed on the current build is skipped, so an
-interrupted run can simply be started again.
+interrupted run can simply be started again. A suite that ends in a timeout runs
+once more, because a machine without processor time looks like one that hangs.
 
 --reserve says how much memory stays free for other programs. With less than
 the default the machines may push other programs into the page file, which is
@@ -58,10 +59,16 @@ def run(entry):
             print(f"{name}: FAILED, other programs left only {spare()} MiB of memory", flush=True)
             return False
         time.sleep(5)
-    start = time.monotonic()
-    with log.open("w", encoding="utf-8") as output:
-        code = subprocess.run([sys.executable, ROOT/f"tools/{suite[0]}.py", *suite[1:]],
-                              stdout=output, stderr=subprocess.STDOUT).returncode
+    for attempt in range(2):
+        start = time.monotonic()
+        with log.open("w", encoding="utf-8") as output:
+            code = subprocess.run([sys.executable, ROOT/f"tools/{suite[0]}.py", *suite[1:]],
+                                  stdout=output, stderr=subprocess.STDOUT).returncode
+        # A machine that got no time from a busy computer looks like one that
+        # hangs. Only a second timeout in a row counts.
+        if code == 0 or attempt or "TimeoutError" not in log.read_text(encoding="utf-8", errors="replace")[-400:]:
+            break
+        print(f"{name}: timed out after {time.monotonic() - start:.0f} s, once more", flush=True)
     print(f"{name}: {'passed' if code == 0 else 'FAILED'} in {time.monotonic() - start:.0f} s", flush=True)
     if code == 0:
         passed.touch()

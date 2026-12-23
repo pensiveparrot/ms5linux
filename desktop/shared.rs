@@ -251,6 +251,8 @@ pub struct Shared {
     pub cpu_load: [u8; HISTORY],
     pub memory_load: [u8; HISTORY],
     pub busy: u32,
+    /// The program that is selected in the Task Manager.
+    pub task: u32,
     /// Small copies of the wallpapers, painted when Settings first opens.
     pub thumbs: &'static mut [u32],
     pub painted: bool,
@@ -273,6 +275,7 @@ impl Shared {
             cpu_load: [0; HISTORY],
             memory_load: [0; HISTORY],
             busy: 0,
+            task: 0,
             thumbs: &mut [],
             painted: false,
             face: &mut [],

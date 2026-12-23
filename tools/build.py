@@ -51,9 +51,11 @@ def identity(data):
     return UUID(bytes=hashlib.sha256(data).digest()[:16], version=4).bytes_le
 
 
-def home_volume(programs=None):
+def home_volume(programs=None, linux=None):
     """Used blocks of a new home volume. It grows into its partition when mounted."""
     items = {".trash": {}, **home.seed(ROOT/"seed"), "Programs": {**samples.programs(), **(programs or {})}}
+    if linux:
+        items["Linux"] = linux  # what packages.py collected
     return home.Writer(home.stamp(HOME_DATE)).image(items, identity(b"ms5-home-volume"))
 
 
@@ -95,9 +97,9 @@ class Disk:
             offset += length
             data = data[length:]
 
-    def gpt(self, program, *, home=True, programs=None):
+    def gpt(self, program, *, home=True, programs=None, linux=None):
         """Partition the disk. Disks made before home volumes have three entries.
-        More programs go into /home/Programs."""
+        More programs go into /home/Programs, and files of Linux into /home/Linux."""
         mbr = bytearray(512)
         pack_into("<B3sB3sII", mbr, 446, 0, bytes([0, 2, 0]), 238,
                   bytes([255]*3), 1, self.sectors - 1)
@@ -117,7 +119,7 @@ class Disk:
                 raise ValueError("programs reach the home partition")
             pack_into("<16s16sQQQ72s", entries, 384, identity(b"ms5-home"), identity(b"ms5-files"),
                       HOME, self.sectors - 2049, 0, "MS5 home".encode("utf-16le"))
-            for block, data in home_volume(programs).items():
+            for block, data in home_volume(programs, linux).items():
                 self.put(HOME + block*8, data)
         self.put(root + ROOT_SECTORS, program)
         self.put(root, snapshot_v2() * 2)
@@ -259,7 +261,7 @@ def user_image(payload, *, shell=False):
         expected = (b".text", 0x60000000) if not seen else (b".rdata", 0x40000000)
         if (name, flags & 0xe0000000) != expected or rva != 4096 + len(image):
             raise ValueError(f"unsupported user section {name}")
-        limit = 4*4096 if shell and name == b".text" else 4096
+        limit = 5*4096 if shell and name == b".text" else 4096
         if name in seen or not 0 < length <= size <= limit or start + size > len(payload):
             raise ValueError("bad user section extent")
         if name == b".text" and not rva <= entry < rva + length:

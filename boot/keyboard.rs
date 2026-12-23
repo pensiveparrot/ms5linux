@@ -179,6 +179,12 @@ pub enum Key {
     Commit,
 }
 
+/// Does the controller hold a byte that nobody has fetched?
+pub fn waiting() -> bool {
+    let status = read(0x64);
+    status != 0xff && status & 1 != 0
+}
+
 /// One byte from the controller and whether the pointer port produced it.
 /// Bytes with a parity or timeout error are consumed and skipped.
 pub fn poll() -> Option<(u8, bool)> {

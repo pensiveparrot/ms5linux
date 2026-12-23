@@ -31,10 +31,10 @@ The goal is a daily driver with a quiet black and red desktop, its own productiv
 - **A shell** with pipelines, wildcards, name completion and more than 50 commands.
 - **Three ways to run it**: a live ISO that keeps everything in memory, a ready disk that keeps your files, and an installer for an empty virtual disk.
 - **Recovery** with a rescue ISO and with tools on the host that read, check and repair a stopped disk.
-- **Programs made for other systems.** Complete command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. The unchanged BusyBox for Linux works.
+- **Programs made for other systems.** Command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. Linux programs start other programs and use threads, signals, pipes and shared libraries: the unchanged Bash, Python, SQLite and Go programs work.
 - **Virtual machine plans** that you create and review in the guest and turn into stopped machines on the host.
 
-Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and foreign programs with windows, threads or shared libraries. [Limits](#limits) has the full list.
+Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and foreign programs with windows or networks. [Limits](#limits) has the full list.
 
 ## Start in five minutes
 
@@ -184,29 +184,60 @@ Terminal shows the same shell session as the full-screen text console. The [shel
 
 ms5linux runs complete command-line programs of other systems as they are: ELF files for Linux, `.exe` files for Windows and Mach-O files for macOS, all for x86-64. Nothing is emulated and no foreign system is inside. The kernel reads the three formats and answers the calls itself.
 
-- Double-click a program in Files, or type its path in Terminal, such as `Programs/hello-linux` or `./tool.exe "two words"`.
-- **Ctrl+C** stops it. If a program fails, only that program ends, and the shell says why.
+- Double-click a program in Files, or type its path in Terminal, such as `Programs/hello-linux` or `./tool.exe "two words"`. A program in `/home/Programs` or in a `bin` folder of `/home/Linux` starts by its name alone.
+- Programs join pipelines with the commands of the shell and with each other: `Programs/hello-linux one | grep one`, `cat name.txt | Programs/hello-macos`, `jq . data.json > pretty.json`.
+- **Ctrl+C** stops what runs in front. If a program fails, only that program ends, and the shell says why. [Task Manager](#task-manager) lists every program and ends the one you select.
+- Linux programs start other programs, run threads, catch signals and talk through pipes. A text file that begins with `#!` runs with the interpreter that it names.
 - A program sees your home folder and the terminal, nothing else of the system.
+- What such a program writes is collected for up to a second and saved as one change, or at once when the program asks for it (`fsync`, `sync`) or ends. Each change still arrives completely or not at all. Commands of the shell save at once, as before.
 - `/home/Programs` holds one small sample for each system. They greet you, use files and memory, and can crash on request: try `Programs/hello-linux crash`, `divide`, `loop` or `memory`.
 
 ![Files shows what a program was made for](docs/images/program.png)
+
+**Programs of a Linux distribution**
+
+Most programs of a distribution need shared libraries and the usual folders: `/bin/sh`, `/usr/lib`, `/etc`. ms5linux keeps them in `/home/Linux`. A Linux program sees that folder as `/` and your files as `/home`. The kernel makes up `/proc` and `/dev`.
+
+~~~powershell
+python tools/deploy.py --linux bash python3 sqlite lua5.4
+~~~
+
+This fetches the packages from Alpine Linux 3.25 with everything they need, checks Alpine's signature on the index and the checksum of every package, and writes `deploy/ms5linux-playtest-HASH-with-bash-python3-sqlite-lua5.4.vdi`. Attach it like the playtest disk. `bash`, `python3` and `sqlite3` then start by name in Terminal:
+
+~~~text
+~ ms5> python3 -c 'import json, hashlib; print(json.dumps({"sum": hashlib.sha256(b"x").hexdigest()[:8]}))'
+{"sum": "2d711642"}
+~ ms5> bash -c 'diff <(echo a) <(echo b) || echo differs'
+--- /dev/fd/63
++++ /dev/fd/62
+@@ -1 +1 @@
+-a
++b
+differs
+~~~
+
+ms5linux contains none of these programs and none of their code. They are downloads that you choose.
 
 **What has been tested**
 
 | Program | Made for | Result |
 | --- | --- | --- |
-| `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
-| `tools/programs_smoke.py` checker | Linux | 54 of 54 checks of files, folders, memory, time and rights pass |
-| [BusyBox](https://busybox.net) 1.35.0, official musl build | Linux | 32 of 38 commands tried work, among them `ls`, `awk`, `sed`, `grep`, `sort`, `find`, `tar`, `gzip`, `sha256sum`, `date` and a shell with loops. `df`, `ps` and `free` want `/proc`. `zcat`, `timeout` and pipes inside its shell want child processes |
-| [jq](https://jqlang.github.io/jq/) 1.7.1, official build | Linux | Reads, filters and sorts JSON |
-| [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official musl build | Linux | Searches files |
+| `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, pipelines, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
+| `tools/programs_smoke.py` checker | Linux | 95 of 95 checks of files, folders, memory, time, rights, pipes, child processes, threads and signals pass |
+| BusyBox 1.38.0 of Alpine Linux | Linux | Shell scripts with pipes, loops, traps, background jobs, `timeout`, `gzip` and `zcat`, `tar`, `find`, `awk`, `sed`, `xargs`, `ps`, `free`, `df` and `dd` |
+| Bash 5.3.9 of Alpine Linux | Linux | Arrays, brace expansion and `<(...)` |
+| Python 3.14.11 of Alpine Linux | Linux | `json`, `hashlib`, `subprocess`, `threading`, `tempfile` and `sqlite3` |
+| SQLite 3.54.1 and Lua 5.4.9 of Alpine Linux | Linux | Tables in a file, queries, scripts |
+| [yq](https://github.com/mikefarah/yq) 4.55.1 and [fzf](https://github.com/junegunn/fzf) 0.76.0, official builds in Go | Linux | Read YAML, write JSON, filter lists. Go starts several threads |
+| [BusyBox](https://busybox.net) 1.35.0, [jq](https://jqlang.github.io/jq/) 1.7.1 and [ripgrep](https://github.com/BurntSushi/ripgrep) 14.1.1, official static builds | Linux | Commands, JSON and searching in files |
 
-The last three are unchanged downloads from their projects. They only served as tests and are not part of ms5linux.
+All of them are unchanged downloads from their projects. They only served as tests and are not part of ms5linux.
 
 **What does not work yet**
 
-- Threads, signals, child processes, sockets, graphics, and `|` or `>` together with such programs.
-- Programs that need shared libraries: most programs that a Linux distribution installs, all ordinary macOS programs, and Windows programs that use the C runtime library or open a window. They are refused with a message, or the first missing function is named.
+- Networks and sockets, graphics, windows and sound.
+- Installing packages from inside the system, because that needs a network. Packages come onto a disk with `tools/deploy.py --linux`.
+- Windows programs that use the C runtime library or open a window, and ordinary macOS programs, which need Apple's libraries. They are refused with a message, or the first missing function is named.
 - Programs for ARM or 32-bit processors.
 
 To bring your own programs, put them into a folder on the host and build a disk that contains them:
@@ -215,7 +246,7 @@ To bring your own programs, put them into a folder on the host and build a disk 
 python tools/deploy.py --add C:/path/to/folder
 ~~~
 
-This writes `deploy/ms5linux-playtest-HASH-with-folder.vdi`. Attach it like the playtest disk and find the files in `/home/Programs`. The technical side is in [the design](design.md#programs-of-other-systems).
+This writes `deploy/ms5linux-playtest-HASH-with-folder.vdi`. Attach it like the playtest disk and find the files in `/home/Programs`. Both options can be combined. The technical side is in [the design](design.md#programs-of-other-systems).
 
 ### Virtual Machines
 
@@ -262,7 +293,7 @@ Tab, Shift+Tab, Enter, Space and Esc reach and use every control. Focus always h
 
 ![Processor, memory, tasks and devices](docs/images/monitor.png)
 
-Task Manager draws processor and memory use, and lists tasks, uptime, device interrupts and lost input events. **Ctrl+Shift+Esc** opens it from anywhere.
+Task Manager draws processor and memory use and lists every program that runs, with its memory and whether it works or waits. Select one and click **End task** to stop it. Next to the list are uptime, device interrupts and lost input events. **Ctrl+Shift+Esc** opens it from anywhere.
 
 ### When something crashes
 
@@ -467,6 +498,17 @@ Measured in VirtualBox on a Ryzen 5 5600X with 1 GB for the machine:
 | Check every checksum | 1,600 MB/s | 170 MB/s | 28 MB/s |
 | Save a small file | 2 ms | 3 ms | 5 to 9 ms |
 
+Programs of a Linux distribution on a disk, measured the same way while other programs kept the computer busy:
+
+| Operation | Time |
+| --- | --- |
+| Start `/bin/true` 100 times in a loop of the shell | 0.12 s |
+| Start yq, a program of 15 MB, the first time and again | 0.03 s and 0.01 s |
+| Read a file of 15 MB the first time and again | 0.48 s and under 0.01 s |
+| Copy 8 MB into another file | 0.01 s |
+
+Blocks that were read stay in memory, and what programs write is collected into pieces of up to 1 MiB.
+
 The work does not grow with what is already there:
 
 | Operation | Before | Now |
@@ -530,7 +572,7 @@ The tests are part of the design:
 
 - One user, no login, permissions, encryption, links, quotas or older versions of files under `/home`.
 - One window per application. All windows share one process, so a crash closes them all.
-- Foreign programs have to be complete, for x86-64 and for the command line. [The list](#linux-windows-and-macos-programs) says what is missing.
+- Foreign programs are for x86-64 and the command line, without networks. [The list](#linux-windows-and-macos-programs) says what is missing.
 - No sound, network, printing, screen reader or animations that can be reduced.
 - Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
 - Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.

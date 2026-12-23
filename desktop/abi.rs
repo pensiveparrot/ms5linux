@@ -35,6 +35,8 @@ pub const LAYOUT: usize = 77; // (0..=4) selects a keyboard layout
 pub const TICKS: usize = 78; // () -> timer interrupts since boot
 pub const TREE: usize = 79; // (operation | flags) runs Exchange::request on the file tree
 pub const OPENED: usize = 80; // () moves the path of an OPEN event into Exchange::request
+pub const TASKS: usize = 81; // () fills Exchange::tasks -> number of programs
+pub const END: usize = 82; // (number) ends that program
 
 pub const WATCH_CONSOLE: usize = 1 << 32;
 pub const WAKE_INPUT: usize = 1;
@@ -133,6 +135,23 @@ pub struct Info {
     /// Changes whenever anything under /home changes. Zero without a volume.
     pub home: u64,
 }
+
+pub const TASK_COUNT: usize = 24;
+
+/// A program of another system that runs now.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Task {
+    /// Zero marks an unused entry.
+    pub number: u32,
+    pub parent: u32,
+    pub threads: u32,
+    /// Not zero while one of its threads has something to do.
+    pub busy: u32,
+    pub bytes: u64,
+    pub name: [u8; 32],
+}
+pub const NO_TASK: Task = Task { number: 0, parent: 0, threads: 0, busy: 0, bytes: 0, name: [0; 32] };
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -249,5 +268,6 @@ pub struct Exchange {
     pub files: [File; FILE_COUNT],
     pub previous: [File; FILE_COUNT],
     pub cells: [u16; CELL_STRIDE * CELL_ROWS],
+    pub tasks: [Task; TASK_COUNT],
 }
 const _: () = assert!(core::mem::size_of::<Exchange>() <= PIXELS - ARENA);

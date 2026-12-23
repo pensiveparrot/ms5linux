@@ -154,17 +154,40 @@ pub unsafe fn pending() -> bool {
     q.head != q.tail
 }
 
-/// Look for Ctrl+C among the waiting events and drop everything up to it.
-pub unsafe fn interrupted() -> bool {
+/// Changes with every event that arrives.
+pub unsafe fn count() -> u16 {
+    (*addr_of_mut!(INPUT)).tail
+}
+
+/// Look for Ctrl+C, if programs do not read it themselves, and for Ctrl+\ among
+/// the waiting events. Drops everything up to it.
+pub unsafe fn interrupted(both: bool) -> Option<usize> {
     let q = &mut *addr_of_mut!(INPUT);
     let (head, tail) = (q.head, q.tail);
     while let Some(event) = q.pop() {
-        if event == 3 {
-            return true;
+        if event == 28 || event == 3 && both {
+            return Some(event);
         }
     }
     (q.head, q.tail) = (head, tail);
-    false
+    None
+}
+
+static mut LOOKED: u64 = 0;
+
+/// A device whose interrupt got lost would stay silent for good. So look once
+/// per tick whether a byte waits, and fetch it as if the interrupt had come.
+pub unsafe fn check() {
+    let now = crate::task::ticks();
+    if core::mem::replace(&mut *addr_of_mut!(LOOKED), now) == now {
+        return;
+    }
+    if serial::waiting() {
+        interrupt(4);
+    }
+    if keyboard::waiting() {
+        interrupt(1);
+    }
 }
 
 /// Queue one event for the shell on behalf of the desktop's terminal window.

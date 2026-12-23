@@ -4,9 +4,13 @@
 use crate::{
     abi::{self, Item, Request},
     date,
+    foreign::{self, Program},
     frames::Run,
     fs::{lines, Root},
+    handles::{self, Text, NO_TEXT},
+    loader,
     path::Path,
+    schedule,
     serial::print,
     text,
     vfs::{self, decimal, tally},
@@ -18,6 +22,29 @@ const SHOWN: usize = 500;
 const COMMANDS: &[u8] = b"cd mkdir rmdir touch tree trash open check";
 /// Commands whose arguments complete as names in the current folder.
 const NAMED: &[u8] = b"cd mkdir rmdir touch tree trash open ls cat cp mv rm stat du find head tail wc sort grep edit new write append";
+
+/// Commands of the shell itself. They come before programs with the same name.
+const OWN: &[u8] = b"menu files deleted recover new edit xargs preview replace previous restore revert rollback repair vm apps run pair calc \
+display layout irqs mem ticks probe probe-restart probe-desktop halt shutdown desktop console help pwd clear ls cat cp mv rm stat du df \
+head tail wc sort write append find grep";
+/// Stages of a pipeline that the shell does itself.
+const FILTERS: &[u8] = b"sort head tail paste grep cut wc sed xargs awk uniq";
+/// Folders with programs that need no path.
+const PLACES: [&[u8]; 6] = [b"/home/Programs", b"/home/Linux/usr/local/bin", b"/home/Linux/usr/bin", b"/home/Linux/bin", b"/home/Linux/usr/sbin", b"/home/Linux/sbin"];
+
+fn listed(list: &[u8], name: &[u8]) -> bool {
+    list.split(|&b| b == b' ').any(|own| own == name)
+}
+
+/// A pipeline that goes on when its programs have ended: the stages that are
+/// left, and the file for the result.
+struct Job {
+    waiting: bool,
+    rest: [u8; 240],
+    used: usize,
+    target: Option<(Path, bool)>,
+}
+static mut JOB: Job = Job { waiting: false, rest: [0; 240], used: 0, target: None };
 
 /// Words of a command. Quotes and backslashes keep spaces and signs.
 struct Words {
@@ -168,11 +195,6 @@ fn cut(line: &[u8], sign: u8) -> (&[u8], Option<&[u8]>) {
 
 fn is_path(word: &[u8]) -> bool {
     word == b"~" || word.iter().any(|&b| b == b'/')
-}
-
-/// A command with a slash is a file to run.
-fn names_program(word: &[u8]) -> bool {
-    word.iter().any(|&b| b == b'/')
 }
 
 type Reply = Result<(), &'static [u8]>;
@@ -351,7 +373,7 @@ impl Root {
                 || destination.is_some_and(is_path)
         };
         let here = !self.folder.is_top();
-        let ours = COMMANDS.split(|&b| b == b' ').any(|c| c == op) || match op {
+        let ours = listed(COMMANDS, op) || match op {
             b"ls" | b"cat" | b"cp" | b"mv" | b"rm" | b"stat" | b"du" | b"df" | b"head" | b"tail" | b"wc" | b"sort" | b"edit" | b"new" => here || named(1),
             b"write" | b"append" | b"find" => here || words.as_ref().and_then(|w| w.get(1)).is_some_and(is_path),
             b"grep" => here || named(2),
@@ -359,7 +381,7 @@ impl Root {
             b"run" => words.as_ref().and_then(|w| w.get(1)).is_some_and(|name| {
                 is_path(name) || Path::resolve(&self.folder, name).is_some_and(|path| path.in_home() && self.tree().stat(&path).is_ok())
             }),
-            _ => words.as_ref().and_then(|w| w.get(0)).is_some_and(names_program),
+            _ => !listed(OWN, op) && words.as_ref().and_then(|w| w.get(0)).is_some_and(|name| self.program(name).is_some()),
         };
         if ours {
             let result = match words {
@@ -419,38 +441,176 @@ impl Root {
                 }
                 Ok(())
             }
-            _ if op == b"run" || words.get(0).is_some_and(names_program) => {
-                if destination.is_some() || cut(body, b'|').1.is_some() {
-                    return Err(b"error: programs of other systems cannot use | or > yet\r\n");
-                }
-                self.execute(words, (op == b"run") as usize)
+            _ if op == b"run" || !listed(OWN, op) => {
+                let target = self.target(destination)?;
+                self.launch(body, target, NO_TEXT)
             }
             _ => self.stream(op, words, body, destination),
         }
     }
 
-    /// Start a program that was made for Linux, Windows or macOS.
-    fn execute(&mut self, words: &Words, first: usize) -> Reply {
-        let path = self.resolve(words.get(first).unwrap_or_default())?;
-        let item = self.tree().stat(&path).map_err(explain)?;
-        if item.kind == abi::DIRECTORY {
-            return Err(b"error: this is a folder. cd enters it\r\n");
-        }
-        let below = path.below(vfs::HOME).ok_or(&b"error: this file is not a program\r\n"[..])?;
-        let (mut arguments, mut used) = ([0u8; 280], 0usize);
-        for word in (first..32).map_while(|i| words.get(i)) {
-            // A zero stays behind each word.
-            for (slot, byte) in arguments.get_mut(used..).unwrap_or_default().iter_mut().zip(word) {
-                *slot = *byte;
+    /// The program that a command names: a path, or a name in one of the folders
+    /// for programs.
+    fn program(&self, name: &[u8]) -> Option<Path> {
+        if is_path(name) {
+            let plain = Path::resolve(&self.folder, name)?;
+            // A path as a Linux program writes it: /bin/ls lies in /home/Linux/bin.
+            // Only a file there counts. Every other path keeps its own meaning.
+            if name.starts_with(b"/") && !plain.in_home() {
+                let there = unsafe { handles::place(&self.folder, true, name).and_then(|path| handles::follow(path, true).ok()) };
+                if let Some(path) = there.filter(|path| unsafe { handles::look(path) }.is_ok_and(|node| !node.folder)) {
+                    return Some(path);
+                }
             }
-            used = used.wrapping_add(word.len()).wrapping_add(1);
+            return Some(plain);
         }
-        let arguments = arguments.get(..used.wrapping_sub(1)).unwrap_or_default();
+        PLACES.iter().find_map(|folder| {
+            let path = Path::from(folder).join(name)?;
+            unsafe { handles::follow(path, true).ok().filter(|path| handles::look(path).is_ok_and(|node| !node.folder)) }
+        })
+    }
+
+    /// Words of a stage and the place of the program's name, if it is one.
+    fn stage(&self, stage: &[u8]) -> Option<(Words, usize, Path)> {
+        let words = Words::parse(stage)?;
+        let first = (words.get(0) == Some(b"run")) as usize;
+        let name = words.get(first)?;
+        if first == 0 && listed(FILTERS, name) {
+            return None;
+        }
+        let path = if first == 1 { Path::resolve(&self.folder, name) } else { self.program(name) }?;
+        Some((words, first, path))
+    }
+
+    /// Load a program that was made for Linux, Windows or macOS.
+    unsafe fn load(&mut self, words: &Words, first: usize, path: &Path) -> Result<Program, &'static [u8]> {
+        let path = handles::follow(*path, true).map_err(|_| explain(abi::ABSENT))?;
+        match handles::look(&path) {
+            Ok(node) if node.folder => return Err(b"error: this is a folder. cd enters it\r\n"),
+            Ok(_) => {}
+            Err(_) if !path.in_home() && self.tree().stat(&path).is_ok() => return Err(b"error: this file is not a program\r\n"),
+            Err(_) => return Err(explain(abi::ABSENT)),
+        }
+        // A zero stays behind each word.
+        let mut texts = Row::EMPTY;
+        for word in (first..32).map_while(|i| words.get(i)) {
+            texts.push(word).push(b"\0");
+        }
         let folder = if self.folder.in_home() { self.folder } else { Path::from(vfs::HOME) };
-        unsafe {
-            let node = crate::home::volume().stat(below).map_err(|_| explain(abi::ABSENT))?;
-            crate::schedule::start(crate::loader::load(&path, &folder, &node, arguments)?);
+        let mut settings = Text { data: None, used: 0 };
+        for part in [loader::SETTINGS, b"PWD=", folder.as_bytes(), b"\0"] {
+            settings.add(part).ok_or(explain(abi::NO_MEMORY))?;
         }
+        let mut program = loader::load(&path, &folder, texts.bytes(), settings.bytes())?;
+        program.id = foreign::number_next(false);
+        (program.group, program.parent) = (program.id, foreign::SHELL);
+        Ok(program)
+    }
+
+    /// Start programs for the first stages, up to one that is a filter. Some
+    /// text goes into the first one. What the last one prints comes back if
+    /// something follows. The shell then waits and calls resume().
+    fn launch(&mut self, stages: &[u8], target: Option<(Path, bool)>, input: Text) -> Reply {
+        const USAGE: Reply = Err(b"error: unfinished quote\r\n");
+        let mut programs = [const { None }; 8];
+        let mut rest = Some(stages);
+        unsafe { schedule::begin() };
+        for slot in &mut programs {
+            let Some(stages) = rest else { break };
+            let (stage, later) = cut(stages, b'|');
+            let Some((words, first, path)) = self.stage(stage) else { break };
+            *slot = Some(unsafe { self.load(&words, first, &path)? });
+            rest = later;
+        }
+        if programs.iter().all(Option::is_none) {
+            return USAGE;
+        }
+        let (feed, catch) = (input.data.is_some(), rest.is_some() || target.is_some());
+        let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
+        let left = rest.unwrap_or_default();
+        job.rest.iter_mut().zip(left).for_each(|(slot, byte)| *slot = *byte);
+        (job.used, job.target, job.waiting) = (left.len().min(240), target, catch);
+        unsafe {
+            (handles::INPUT, handles::OUTPUT) = (input, NO_TEXT);
+            let mut before: Option<&mut Program> = None;
+            for program in programs.iter_mut().flatten() {
+                let first = before.is_none();
+                let state = before.map(|program| &mut **program);
+                program.connect_first(state, first && feed, catch).map_err(|_| explain(abi::NO_MEMORY))?;
+                before = Some(program);
+            }
+            for program in programs.into_iter().flatten() {
+                schedule::start(program, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// The programs of a command have ended. Go on with what they printed.
+    /// Returns true if the shell has to wait for more programs.
+    pub fn resume(&mut self) -> bool {
+        let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
+        let mut text = unsafe {
+            handles::INPUT = NO_TEXT;
+            core::mem::replace(&mut *core::ptr::addr_of_mut!(handles::OUTPUT), NO_TEXT)
+        };
+        if !core::mem::take(&mut job.waiting) || unsafe { schedule::cancelled() } {
+            return false;
+        }
+        let (rest, target) = (job.rest, job.target);
+        let result = match (rest.get(..job.used).filter(|rest| !rest.is_empty()), target) {
+            (Some(stages), _) => self.reread(&mut text).and_then(|()| self.filter(text, b"", Some(stages), target)),
+            (None, Some((path, append))) => self.save(&path, append, text.bytes()),
+            (None, None) => Ok(()),
+        };
+        if let Err(message) = result {
+            print(message);
+        }
+        unsafe { schedule::running() }
+    }
+
+    /// Make the output of a program fit for the shell's own filters: no control
+    /// sequences, and a line break at the end.
+    fn reread(&self, text: &mut Text) -> Reply {
+        let mut used = 0usize;
+        let mut escape = 0u8;
+        let size = text.used;
+        let bytes = text.data.as_mut().and_then(|run| run.bytes().get_mut(..size)).unwrap_or_default();
+        for at in 0..size {
+            let byte = bytes.get(at).copied().unwrap_or(0);
+            match (escape, byte) {
+                (0, 27) => escape = 1,
+                (0, b'\n' | b'\t' | 32..) => {
+                    if let Some(slot) = bytes.get_mut(used) {
+                        *slot = byte;
+                        used = used.wrapping_add(1);
+                    }
+                }
+                (1, b'[') => escape = 2,
+                (1, _) | (2, 0x40..=0x7e) => escape = 0,
+                _ => {}
+            }
+        }
+        text.used = used;
+        if text.bytes().last().is_some_and(|&b| b != b'\n') {
+            text.add(b"\n").ok_or(explain(abi::NO_MEMORY))?;
+        }
+        if plain(text.bytes()) { Ok(()) } else { Err(b"error: the program did not print text. > FILE keeps it\r\n") }
+    }
+
+    /// The file behind the > sign, and whether text goes to its end.
+    fn target(&self, destination: Option<&[u8]>) -> Result<Option<(Path, bool)>, &'static [u8]> {
+        let Some(tail) = destination else { return Ok(None) };
+        let append = tail.starts_with(b">");
+        let name = Words::parse(tail.strip_prefix(b">").unwrap_or(tail));
+        let name = name.filter(|w| w.count == 1).ok_or(&b"usage: > FILE or >> FILE\r\n"[..])?;
+        Ok(Some((self.resolve(name.get(0).unwrap_or_default())?, append)))
+    }
+
+    fn save(&mut self, path: &Path, append: bool, data: &[u8]) -> Reply {
+        let mut tree = self.tree();
+        if append { tree.append(path, data) } else { tree.write(path, data, false) }.map_err(explain)?;
+        saved();
         Ok(())
     }
 
@@ -741,15 +901,7 @@ impl Root {
     /// Read a source, run its rows through the filters and print or save them.
     fn stream(&mut self, op: &[u8], words: &Words, body: &[u8], destination: Option<&[u8]>) -> Reply {
         const MEMORY: usize = abi::NO_MEMORY;
-        let target = match destination {
-            None => None,
-            Some(tail) => {
-                let append = tail.starts_with(b">");
-                let name = Words::parse(tail.strip_prefix(b">").unwrap_or(tail));
-                let name = name.filter(|w| w.count == 1).ok_or(&b"usage: > FILE or >> FILE\r\n"[..])?;
-                Some((self.resolve(name.get(0).unwrap_or_default())?, append))
-            }
-        };
+        let target = self.target(destination)?;
 
         // The first stage names its input and may carry options for a filter.
         let mut buffer = Run::take(TEXT + 4096).ok_or(explain(MEMORY))?;
@@ -813,12 +965,10 @@ impl Root {
         if lines.full {
             return Err(b"error: too many names\r\n");
         }
-        let (used, count) = (lines.used, lines.rows);
-        let mut table = Run::take(count.wrapping_add(1).wrapping_mul(32)).ok_or(explain(MEMORY))?;
-        let mut memory = Run::take(used.wrapping_add(65_536)).ok_or(explain(MEMORY))?;
-        let mut scratch = Run::take(16_384).ok_or(explain(MEMORY))?;
-        let text = buffer.bytes().get(..used).unwrap_or_default();
+        let used = lines.used;
+        let text = Text { data: Some(buffer), used };
         if op == b"wc" && body.iter().all(|&b| b != b'|') && words.get(1).is_some_and(|w| !w.starts_with(b"-")) {
+            let text = text.bytes();
             let mut row = Row::EMPTY;
             let count = tally(text.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty()));
             row.number(lines_in(text), 1).push(b" lines, ").number(count as u64, 1).push(b" words, ");
@@ -826,6 +976,19 @@ impl Root {
             show(row.bytes());
             return Ok(());
         }
+        let own = if matches!(op, b"cat" | b"ls" | b"du" | b"find") { b"" } else { own.bytes() };
+        self.filter(text, own, cut(body, b'|').1, target)
+    }
+
+    /// Send text through one filter and then the other stages of a pipeline, up
+    /// to the first that is a program. Every line of the text ends with a break.
+    fn filter(&mut self, text: Text, own: &[u8], stages: Option<&[u8]>, target: Option<(Path, bool)>) -> Reply {
+        const MEMORY: usize = abi::NO_MEMORY;
+        let text = text.bytes();
+        let count = tally(text.iter().filter(|&&b| b == b'\n'));
+        let mut table = Run::take(count.wrapping_add(1).wrapping_mul(32)).ok_or(explain(MEMORY))?;
+        let mut memory = Run::take(text.len().wrapping_add(65_536)).ok_or(explain(MEMORY))?;
+        let mut scratch = Run::take(16_384).ok_or(explain(MEMORY))?;
         let (rows, spare) = table.rows().split_at_mut_checked(count.wrapping_add(1)).unwrap_or_default();
         let mut filled = 0usize;
         for (slot, row) in rows.iter_mut().zip(text.split(|&b| b == b'\n')).take(count) {
@@ -841,12 +1004,20 @@ impl Root {
             separator: None,
             counted: false,
         };
-        if !matches!(op, b"cat" | b"ls" | b"du" | b"find") {
-            work.apply(own.bytes())?;
+        if !own.is_empty() {
+            work.apply(own)?;
         }
-        let mut rest = cut(body, b'|').1;
+        let mut rest = stages;
         while let Some(stages) = rest {
             let (stage, later) = cut(stages, b'|');
+            if self.stage(stage).is_some() {
+                let size = work.rows.iter().take(work.count).fold(1usize, |n, row| n.wrapping_add(row.len()).wrapping_add(1));
+                let mut input = Text { data: Some(Run::take(size).ok_or(explain(MEMORY))?), used: 0 };
+                for row in work.rows.iter().take(work.count) {
+                    input.add(row).and_then(|()| input.add(b"\n")).ok_or(explain(MEMORY))?;
+                }
+                return self.launch(stages, target, input);
+            }
             // A pattern in quotes means the text between them.
             let mut plain = Row::EMPTY;
             let quoted = match stage.strip_prefix(b"grep ") {
@@ -894,12 +1065,7 @@ impl Root {
         }
         let data = output.bytes().get(..used).unwrap_or_default();
         match target {
-            Some((path, append)) => {
-                let mut tree = self.tree();
-                let data = vfs::ended(&path, data);
-                if append { tree.append(&path, data) } else { tree.write(&path, data, false) }.map_err(explain)?;
-                saved();
-            }
+            Some((path, append)) => self.save(&path, append, vfs::ended(&path, data))?,
             None => show(data.strip_suffix(b"\n").unwrap_or(data)),
         }
         Ok(())

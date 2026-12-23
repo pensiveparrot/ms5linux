@@ -2,7 +2,7 @@
 //! shell and desktop can give up the CPU while they wait for input. The desktop
 //! runs between the turns of other tasks so input stays responsive under load.
 //! All scheduler state changes run with maskable interrupts off.
-use crate::foreign::{Outcome, Program};
+use crate::foreign::{Outcome, Program, System, Wait, SHELL as SHELL_NUMBER};
 use crate::process::{Space, SLOTS};
 use crate::task::{BASE, SHELL_ENTRY};
 use core::{
@@ -10,15 +10,16 @@ use core::{
     ptr::{addr_of_mut, copy_nonoverlapping, write_bytes},
 };
 
-// Exact stack layout produced by ms5_save below. IRETQ consumes the last 5 words.
+/// Exact stack layout produced by ms5_save below. IRETQ consumes the last 5 words.
 #[repr(C, align(16))]
-struct Context {
-    fx: [u8; 512],
-    regs: [usize; 15],
-    rip: usize,
+pub struct Context {
+    pub fx: [u8; 512],
+    /// r15 to r8, rbp, rdi, rsi, rcx, rbx, rax and rdx.
+    pub regs: [usize; 15],
+    pub rip: usize,
     cs: usize,
-    flags: usize,
-    rsp: usize,
+    pub flags: usize,
+    pub rsp: usize,
     ss: usize,
 }
 const _: () = assert!(core::mem::size_of::<Context>() == 672);
@@ -32,20 +33,14 @@ const EMPTY: Context = Context {
     ss: 0x2b,
 };
 
+/// Unused slots are all zeros, so that they take no room in the kernel's file.
+const UNUSED: Context = Context { fx: [0; 512], regs: [0; 15], rip: 0, cs: 0, flags: 0, rsp: 0, ss: 0 };
+
 static mut SHELL: Context = EMPTY;
 /// Memory of a child: a small program of this system or one made for another.
 enum Memory {
     Own(Space),
     Foreign(Program),
-}
-
-impl Memory {
-    fn root(&self) -> usize {
-        match self {
-            Self::Own(space) => space.root(),
-            Self::Foreign(program) => program.root(),
-        }
-    }
 }
 
 struct Child {
@@ -62,7 +57,7 @@ struct Child {
 
 impl Child {
     const EMPTY_SLOT: Self = Self {
-        context: EMPTY,
+        context: UNUSED,
         space: None,
         mode: 0,
         tls_offset: 0,
@@ -74,8 +69,11 @@ impl Child {
     };
 }
 
-static mut CHILDREN: [Child; SLOTS] = [const { Child::EMPTY_SLOT }; SLOTS];
-// Zero denotes the permanently runnable shell. Children use 1..=SLOTS.
+/// Programs of other systems and their threads can use all of these. The small
+/// ones of this system use the first SLOTS.
+pub const TASKS: usize = 32;
+static mut CHILDREN: [Child; TASKS] = [const { Child::EMPTY_SLOT }; TASKS];
+// Zero denotes the permanently runnable shell. Children use 1..=TASKS.
 static mut CURRENT: usize = 0;
 static mut SHELL_ROOT: usize = 0;
 static mut SHELL_STACK: usize = 0;
@@ -86,11 +84,27 @@ static mut RESTARTING: bool = false;
 static mut SHELL_WAITING: bool = false;
 // The shell waits for the foreign program that it started.
 static mut WATCHING: bool = false;
+// Input events that it has looked at for Ctrl+C.
+static mut SEEN: u16 = 0;
 /// The program asked for something with the fast call instruction.
 const CALL: usize = 1 << 62;
-/// The program ended by itself with the exit code below this bit.
+/// The program ended by itself with the exit code below this bit, or because of
+/// a signal.
 const EXITED: usize = 1 << 32;
-const INTERRUPTED: usize = EXITED | 130;
+const SIGNALED: usize = 1 << 33;
+
+/// How the last program of a command ended, and what it lacked. Zero in result
+/// means that it is still running, one means success.
+struct Ending {
+    group: usize,
+    result: usize,
+    note: [u8; 512],
+    used: usize,
+}
+static mut ENDING: Ending = Ending { group: 0, result: 0, note: [0; 512], used: 0 };
+
+/// Programs that ended before their parent asked: number, parent and status.
+static mut ENDED: [(usize, usize, usize); 64] = [(0, 0, 0); 64];
 // Most recent task other than the desktop. Keeps round-robin order fair.
 static mut LAST: usize = 0;
 // Requests a context switch on return from the current system call.
@@ -98,7 +112,7 @@ pub static mut YIELD: bool = false;
 static mut IDLE: u64 = 0;
 
 /// The desktop sits after the child slots and outside their batch lifetime.
-const DESKTOP: usize = SLOTS + 1;
+const DESKTOP: usize = TASKS + 1;
 struct Desktop {
     context: Context,
     space: Option<crate::desktop::Space>,
@@ -138,11 +152,40 @@ pub unsafe fn shell_ready() {
     RESTARTING = false;
 }
 
+impl Child {
+    fn program(&mut self) -> Option<&mut Program> {
+        match self.space.as_mut()? {
+            Memory::Foreign(program) => Some(program),
+            Memory::Own(_) => None,
+        }
+    }
+}
+
 /// The foreign program that is running now.
 unsafe fn foreign() -> Option<&'static mut Program> {
-    match (*addr_of_mut!(CHILDREN)).get_mut(CURRENT.wrapping_sub(1))?.space.as_mut()? {
-        Memory::Foreign(program) => Some(program),
-        Memory::Own(_) => None,
+    (*addr_of_mut!(CHILDREN)).get_mut(CURRENT.wrapping_sub(1))?.program()
+}
+
+/// All threads of foreign programs.
+unsafe fn threads() -> impl Iterator<Item = &'static mut Program> {
+    (*addr_of_mut!(CHILDREN)).iter_mut().filter_map(Child::program)
+}
+
+/// Number of the foreign program that makes the current call.
+pub unsafe fn current() -> Option<usize> {
+    foreign().map(|program| program.group)
+}
+
+/// Visit every foreign program once, however many threads it has.
+pub unsafe fn each(visit: &mut dyn FnMut(&mut Program)) {
+    let mut seen = [0usize; TASKS];
+    for (index, program) in (0..TASKS).zip(threads()) {
+        if seen.iter().take(index).all(|group| *group != program.group) {
+            visit(program);
+        }
+        if let Some(slot) = seen.get_mut(index) {
+            *slot = program.group;
+        }
     }
 }
 
@@ -166,45 +209,248 @@ pub unsafe fn is_foreign() -> bool {
     foreign().is_some()
 }
 
-/// Start a program that was made for another system.
-pub unsafe fn start(program: Program) {
+/// Forget the programs of the last command.
+pub unsafe fn begin() {
     reset_children();
-    let c = &mut CHILDREN[0];
-    initialize(&mut c.context, program.entry);
-    c.context.rsp = program.stack;
+    let ending = &mut *addr_of_mut!(ENDING);
+    (ending.group, ending.result, ending.used) = (0, 0, 0);
+    ENDED = [(0, 0, 0); 64];
+    crate::foreign::number_next(true);
+    crate::handles::begin();
+}
+
+/// Let a program or thread run next to the others. One without a first
+/// instruction goes on with the registers of its maker. Returns false if there
+/// are too many.
+pub unsafe fn start(program: Program, maker: Option<&Context>) -> bool {
+    let Some(c) = (*addr_of_mut!(CHILDREN)).iter_mut().find(|c| c.space.is_none()) else {
+        return false;
+    };
+    *c = Child::EMPTY_SLOT;
+    match maker {
+        Some(context) => {
+            copy_nonoverlapping(context, &mut c.context, 1);
+            c.context.regs[13] = 0;
+        }
+        None => initialize(&mut c.context, program.entry),
+    }
+    if program.stack != 0 {
+        c.context.rsp = program.stack;
+    }
     c.mode = 6;
     c.space = Some(Memory::Foreign(program));
+    true
+}
+
+/// End a program with all its threads. The status is what its parent gets to
+/// see, the result what the shell tells.
+unsafe fn quit(group: usize, status: usize, result: usize) {
+    let mut parent = 0;
+    let ending = &mut *addr_of_mut!(ENDING);
+    for c in &mut *addr_of_mut!(CHILDREN) {
+        let Some(program) = c.program().filter(|program| program.group == group) else { continue };
+        parent = program.parent;
+        if parent == SHELL_NUMBER && group >= ending.group {
+            // The last program of a pipeline speaks for all of them.
+            (ending.group, ending.result) = (group, result);
+            ending.used = missing(program, &mut ending.note);
+        }
+        // The kernel's own tables are in use, so the memory can go at once.
+        c.space = None;
+    }
+    let ended = &mut *addr_of_mut!(ENDED);
+    ended.iter_mut().filter(|e| e.1 == group).for_each(|e| *e = (0, 0, 0));
+    let (mut top, mut known) = (false, false);
+    for program in threads() {
+        if program.parent == group {
+            program.parent = 0;
+        }
+        top |= program.parent == SHELL_NUMBER;
+        if program.group == parent {
+            program.notify(crate::signal::CHILD, false);
+            known = true;
+        }
+    }
+    if parent == SHELL_NUMBER && !top {
+        // The command is over, and so is everything that it left behind.
+        reset_children();
+    } else if known {
+        if let Some(slot) = ended.iter_mut().find(|e| e.0 == 0) {
+            *slot = (group, parent, status);
+        }
+    }
+}
+
+/// Did Ctrl+C or Ctrl+\ end the last command?
+pub unsafe fn cancelled() -> bool {
+    matches!(ENDING.result ^ SIGNALED, 2 | 9)
+}
+
+/// The status of a child that has ended. Zero asks for any child.
+pub unsafe fn reap(parent: usize, wanted: usize) -> Option<(usize, usize)> {
+    let slot = (*addr_of_mut!(ENDED)).iter_mut().find(|e| e.0 != 0 && e.1 == parent && (wanted == 0 || e.0 == wanted))?;
+    let (id, _, status) = core::mem::take(slot);
+    Some((id, status))
+}
+
+/// Does a program have such a child that still runs?
+pub unsafe fn family(parent: usize, wanted: usize) -> bool {
+    threads().any(|program| program.parent == parent && (wanted == 0 || program.group == wanted))
+}
+
+/// Send a signal to one program, to one thread, or with zero and less to all.
+pub unsafe fn send(target: isize, number: usize, only: bool) -> bool {
+    let mut found = false;
+    for program in threads() {
+        if target <= 0 || target as usize == if only { program.id } else { program.group } {
+            found = true;
+            if number != 0 {
+                program.notify(number, only);
+            }
+        }
+    }
+    found
+}
+
+/// Ctrl+C asks the programs to stop. Ctrl+\ stops them whatever they do.
+pub unsafe fn interrupt(key: usize) {
+    send(0, if key == 28 { 9 } else { crate::signal::INTERRUPT }, false);
+    for program in threads().filter(|program| program.system != System::Linux) {
+        program.notify(9, false);
+    }
+}
+
+/// Facts about the programs of other systems, for the Task Manager.
+pub unsafe fn tasks(out: &mut [crate::abi::Task]) -> usize {
+    let mut count = 0usize;
+    for program in threads() {
+        let group = program.group as u32;
+        // position() counts with a check that the kernel must not contain.
+        let place = (0..count).zip(out.iter()).find(|(_, task)| task.number == group).map_or(count, |(place, _)| place);
+        let Some(task) = out.get_mut(place) else { continue };
+        if place == count {
+            count = count.wrapping_add(1);
+            let mut name = [0u8; 32];
+            let path = program.program;
+            name.iter_mut().zip(path.name()).for_each(|(slot, byte)| *slot = *byte);
+            let bytes = (program.pages as u64).wrapping_mul(4096);
+            *task = crate::abi::Task { number: group, parent: program.parent as u32, threads: 0, busy: 0, bytes, name };
+        }
+        task.threads = task.threads.wrapping_add(1);
+        task.busy |= (program.wait == Wait::Nothing) as u32;
+    }
+    count
+}
+
+/// End a program because the user asked for it.
+pub unsafe fn end(number: usize) -> bool {
+    number > SHELL_NUMBER && send(number as isize, 9, false)
+}
+
+/// Wake threads that wait at an address, or let them wait at another one.
+pub unsafe fn wake(group: usize, address: usize, elsewhere: Option<usize>, most: usize) -> usize {
+    let mut count = 0usize;
+    for program in threads().filter(|program| program.group == group && program.wait == Wait::Word(address)) {
+        if count >= most {
+            break;
+        }
+        match elsewhere {
+            Some(place) => program.wait = Wait::Word(place),
+            None => (program.wait, program.woken) = (Wait::Nothing, true),
+        }
+        count = count.wrapping_add(1);
+    }
+    count
+}
+
+/// Handle a call. Returns true if another task has to run now.
+unsafe fn serve(program: &'static mut Program, frame: &mut Context) -> bool {
+    frame.flags = frame.flags & 0xcd5 | 0x202;
+    let group = program.group;
+    match crate::foreign::answer(program, &mut frame.regs, frame.rsp, &mut frame.flags) {
+        Outcome::Done(_) => return YIELD,
+        // Step back to the call. The thread sleeps until it can go on.
+        Outcome::Again(wait) => {
+            frame.rip = frame.rip.wrapping_sub(2);
+            program.wait = wait;
+        }
+        Outcome::New(new) => {
+            let id = new.id;
+            frame.regs[13] = if start(new, Some(frame)) { id } else { 11usize.wrapping_neg() };
+            return false;
+        }
+        Outcome::Replace(new) => {
+            // Other threads end, and the old memory goes with the last one.
+            for c in &mut *addr_of_mut!(CHILDREN) {
+                if c.program().is_some_and(|other| other.group == group && other.id != program.id) {
+                    c.space = None;
+                }
+            }
+            *program = new;
+            initialize(frame, program.entry);
+            frame.rsp = program.stack;
+            return false;
+        }
+        Outcome::Back => {
+            if crate::signal::back(program, frame).is_some() {
+                return false;
+            }
+            quit(group, 11, 14);
+        }
+        Outcome::Exit(_) if !program.alone() => {
+            let clear = program.clear;
+            if clear != 0 {
+                program.write(clear, &[0; 4]);
+                wake(group, clear, None, 1);
+            }
+            if let Some(c) = (*addr_of_mut!(CHILDREN)).get_mut(CURRENT.wrapping_sub(1)) {
+                c.space = None;
+            }
+        }
+        Outcome::Exit(code) | Outcome::End(code) => quit(group, (code & 255) << 8, if code == 0 { 1 } else { EXITED | code }),
+    }
+    true
 }
 
 /// The shell sleeps until its program has ended and then tells why.
 pub unsafe fn watch() -> usize {
     if running() {
-        if !crate::input::interrupted() {
-            WATCHING = true;
-            YIELD = true;
-            return usize::MAX;
+        let interrupts = (*addr_of_mut!(crate::handles::TERMINAL)).interrupts();
+        if let Some(key) = crate::input::interrupted(interrupts) {
+            crate::serial::print(if key == 3 { b"^C\r\n" } else { b"^\\\r\n" });
+            interrupt(key);
         }
-        reset_children();
-        crate::serial::print(b"^C\r\n");
-        return 0;
+        if crate::home::overdue() {
+            crate::home::settle();
+        }
+        SEEN = crate::input::count();
+        WATCHING = true;
+        YIELD = true;
+        return usize::MAX;
     }
-    let c = &mut CHILDREN[0];
-    crate::serial::print(match c.result {
-        // Success, or Ctrl+C while the program was reading.
-        1 | INTERRUPTED => b"",
+    if !crate::handles::end() {
+        crate::serial::print(b"error: a program could not save everything\r\n");
+    }
+    let ending = &*addr_of_mut!(ENDING);
+    let result = ending.result;
+    crate::serial::print(match result {
+        1 => b"",
         6 => b"stopped: this instruction is not allowed\r\n",
         14 => b"stopped: it used memory that does not belong to it\r\n",
         32 => b"stopped: division by zero\r\n",
         fault if fault < EXITED => b"stopped: fault in the program\r\n",
-        _ => b"exit code ",
+        exit if exit < SIGNALED => b"exit code ",
+        // Ctrl+C and a pipe that nobody reads need no words.
+        _ if matches!(result ^ SIGNALED, 2 | 9 | 13) => b"",
+        _ => b"stopped by signal ",
     });
-    if c.result >= EXITED && c.result != INTERRUPTED {
-        crate::folders::number((c.result ^ EXITED) as u64);
+    if result >= EXITED && !matches!(result ^ SIGNALED, 2 | 9 | 13) {
+        crate::folders::number((result & 0xffff_ffff) as u64);
         crate::serial::print(b"\r\n");
     }
-    if c.used != 0 && c.result != 1 {
+    if ending.used != 0 && result != 1 {
         crate::serial::print(b"note: this program needs ");
-        crate::serial::print(c.output.get(..c.used).unwrap_or_default());
+        crate::serial::print(ending.note.get(..ending.used).unwrap_or_default());
         crate::serial::print(b", which does not exist here yet\r\n");
     }
     0
@@ -304,7 +550,7 @@ pub unsafe fn idle() {
 
 unsafe fn ready(task: usize) -> bool {
     match task {
-        0 if WATCHING => !running() || crate::input::pending(),
+        0 if WATCHING => !running() || crate::input::count() != SEEN || crate::home::overdue(),
         0 => !SHELL_WAITING || running() || crate::input::pending(),
         DESKTOP => {
             let seat = &*addr_of_mut!(SEAT);
@@ -315,10 +561,20 @@ unsafe fn ready(task: usize) -> bool {
         }
         _ => match (*addr_of_mut!(CHILDREN)).get_mut(task.wrapping_sub(1)).and_then(|c| c.space.as_mut()) {
             Some(Memory::Foreign(program)) => {
-                let state = program.state();
-                !state.reading && state.wake == 0
-                    || state.reading && crate::input::pending()
-                    || state.wake != 0 && crate::task::ticks() >= state.wake
+                program.due() != 0
+                    || program.wake != 0 && crate::task::ticks() >= program.wake
+                    || match program.wait {
+                        Wait::Nothing => true,
+                        Wait::Time | Wait::Word(_) => false,
+                        Wait::Keys => (*addr_of_mut!(crate::handles::TERMINAL)).ready(),
+                        Wait::Take(pipe) => crate::handles::filled(pipe),
+                        Wait::Give(pipe) => crate::handles::roomy(pipe),
+                        Wait::Child(wanted) => {
+                            let group = program.group;
+                            (*addr_of_mut!(ENDED)).iter().any(|e| e.0 != 0 && e.1 == group && (wanted == 0 || e.0 == wanted)) || !family(group, wanted)
+                        }
+                        Wait::Change(seen, keys) => crate::handles::CHANGES != seen || keys && crate::input::pending(),
+                    }
             }
             Some(Memory::Own(_)) => true,
             None => false,
@@ -331,10 +587,10 @@ unsafe fn pick(previous: usize) -> Option<usize> {
     if previous != DESKTOP && ready(DESKTOP) {
         return Some(DESKTOP);
     }
-    let last = LAST.min(SLOTS);
+    let last = LAST.min(TASKS);
     let mut task = last;
     for _ in 0..DESKTOP {
-        task = if task >= SLOTS { 0 } else { task.wrapping_add(1) };
+        task = if task >= TASKS { 0 } else { task.wrapping_add(1) };
         if ready(task) {
             return Some(task);
         }
@@ -343,7 +599,7 @@ unsafe fn pick(previous: usize) -> Option<usize> {
 }
 
 pub unsafe fn application() -> bool {
-    child() && CURRENT <= SLOTS && CHILDREN[CURRENT - 1].mode == 5
+    child() && CURRENT <= TASKS && CHILDREN[CURRENT - 1].mode == 5
 }
 
 // Keep each application's fragmented writes together until it exits.
@@ -434,7 +690,7 @@ pub unsafe fn launch(root: &mut crate::fs::Root, op: usize, data: &[u8]) -> usiz
 
 pub unsafe fn operation(op: usize, arg: usize) -> usize {
     if op == 20 {
-        if arg >= 4096 || arg % 8 != 0 || CURRENT > SLOTS {
+        if arg >= 4096 || arg % 8 != 0 || CURRENT > TASKS {
             return usize::MAX;
         }
         let offset = if child() {
@@ -446,7 +702,7 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
         return core::mem::replace(offset, arg);
     }
     if child() {
-        if CURRENT > SLOTS {
+        if CURRENT > TASKS {
             crate::halt();
         }
         let c = &mut CHILDREN[CURRENT - 1];
@@ -499,11 +755,21 @@ pub unsafe fn operation(op: usize, arg: usize) -> usize {
 unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
     enter();
     turn(frame, fault);
-    if let Some(program) = foreign() {
-        // Still on the kernel's tables: turn() left them, or never changed them.
-        let (fs, gs) = program.state().bases;
-        set_bases(fs, gs);
-        asm!("mov cr3, {}", in(reg) program.root(), options(nostack));
+    // Still on the kernel's tables: turn() left them, or never changed them.
+    // The notes about a program can only be read there.
+    while let Some(program) = foreign() {
+        match crate::signal::deliver(program, &mut *frame) {
+            Ok(()) => {
+                let (fs, gs) = program.bases;
+                set_bases(fs, gs);
+                asm!("mov cr3, {}", in(reg) program.root(), options(nostack));
+                return;
+            }
+            Err(number) => {
+                quit(program.group, number, SIGNALED | number);
+                turn(frame, 0);
+            }
+        }
     }
 }
 
@@ -517,42 +783,43 @@ unsafe fn set_bases(fs: usize, gs: usize) {
 unsafe fn turn(frame: *mut Context, fault: usize) {
     const PAGE_FAULT: usize = 1 << 63;
     let mut finished = None;
-    let fault = if fault & PAGE_FAULT != 0 {
-        let address: usize;
+    let (mut fault, mut address) = (fault, 0usize);
+    let known = fault & 1 != 0;
+    if fault & PAGE_FAULT != 0 {
         asm!("mov {}, cr2",out(reg) address,options(nostack,preserves_flags));
-        if child() && CURRENT <= SLOTS {
+        if child() && CURRENT <= TASKS {
             if let Some(space) = &mut CHILDREN[CURRENT - 1].space {
                 let solved = match space {
                     Memory::Own(space) => space.resolve(address, fault & !PAGE_FAULT),
-                    Memory::Foreign(program) => program.state().fault(address, fault & !PAGE_FAULT),
+                    Memory::Foreign(program) => program.fault(address, fault & !PAGE_FAULT),
                 };
                 if solved.is_some() {
                     return;
                 }
             }
         }
-        14
-    } else if fault == CALL {
-        let Some(program) = foreign() else { return turn(frame, 6) };
+        fault = 14;
+    }
+    if let Some(program) = foreign() {
         let frame = &mut *frame;
-        frame.flags = frame.flags & 0xcd5 | 0x202;
-        match crate::foreign::answer(program.state(), &mut frame.regs, frame.rsp, &mut frame.flags) {
-            Outcome::Done(_) => return,
-            // Step back to the call. The task sleeps until it can go on.
-            Outcome::Again => {
-                frame.rip = frame.rip.wrapping_sub(2);
-                YIELD = true;
+        if fault == CALL {
+            if !serve(program, frame) {
+                return;
             }
-            Outcome::Exit(code) => {
-                let c = &mut CHILDREN[CURRENT.wrapping_sub(1) & (SLOTS - 1)];
-                c.exit = if code == 0 { 1 } else { EXITED | code };
-                c.used = missing(program, &mut c.output);
+        } else if fault != 0 {
+            match crate::signal::fault(program, frame, fault, address, known) {
+                Ok(()) => return,
+                Err(number) => quit(program.group, number, fault),
             }
         }
-        0
-    } else {
-        fault
-    };
+        // Whatever happened, the program sleeps or has ended by now.
+        fault = 0;
+    } else if fault == CALL {
+        fault = 6;
+    }
+    if fault == 0 {
+        crate::input::check();
+    }
     if fault != 0 && !child() {
         if RESTARTING {
             crate::serial::print(b"FAIL shell-restart-loop\r\n");
@@ -594,7 +861,9 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
             let Some(c) = slots.get_mut(previous.wrapping_sub(1)) else {
                 crate::halt();
             };
-            if fault != 0 || c.exit != 0 {
+            if c.space.is_none() {
+                // This program has ended already.
+            } else if fault != 0 || c.exit != 0 {
                 c.result = if fault != 0 { fault } else { c.exit };
                 if c.mode == 5 && c.result == 1 && c.used != 0 {
                     if let Some(bytes) = c.output.get(..c.used) {
@@ -617,9 +886,7 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
         if let Some(task) = pick(previous) {
             break task;
         }
-        // Every task sleeps. Only a system call can lead here, because an
-        // interrupted task is runnable and a stopped desktop wakes the shell.
-        idle();
+        idle(); // every task sleeps
     };
     let (root, tls_offset) = match next {
         DESKTOP => {
@@ -639,10 +906,17 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
                 crate::halt();
             };
             copy_nonoverlapping(&c.context, frame, 1);
-            if let Some(Memory::Foreign(program)) = &mut c.space {
-                program.state().reading = false;
+            if let Some(program) = c.program() {
+                program.wait = Wait::Nothing;
             }
-            (c.space.as_ref().map(Memory::root), c.tls_offset)
+            // switch() changes to the memory of a foreign program at the very end,
+            // because the kernel may still have to call one of its handlers.
+            let root = match &c.space {
+                Some(Memory::Own(space)) => Some(space.root()),
+                Some(Memory::Foreign(_)) => Some(SHELL_ROOT),
+                None => None,
+            };
+            (root, c.tls_offset)
         }
     };
     let Some(root) = root else {
@@ -669,8 +943,7 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
 
 /// What a program wanted that does not exist here, in words.
 unsafe fn missing(program: &mut Program, out: &mut [u8; 512]) -> usize {
-    let state = program.state();
-    let call = state.missing;
+    let call = program.missing;
     let mut used = 0usize;
     let mut add = |text: &[u8]| {
         for &byte in text {
@@ -683,11 +956,11 @@ unsafe fn missing(program: &mut Program, out: &mut [u8; 512]) -> usize {
     if call == 0 {
         return 0;
     }
-    if state.system == crate::foreign::System::Windows {
+    if program.system == System::Windows {
         let mut text = [0u8; 512];
-        let place = state.image.wrapping_add(call & 0x7fff_ffff).wrapping_add(2);
+        let place = program.image.wrapping_add(call & 0x7fff_ffff).wrapping_add(2);
         add(b"the Windows function ");
-        add(state.text(place, &mut text).unwrap_or(b"without a name"));
+        add(program.text(place, &mut text).unwrap_or(b"without a name"));
     } else {
         add(b"system call ");
         for divisor in [100, 10, 1] {
@@ -700,7 +973,7 @@ unsafe fn missing(program: &mut Program, out: &mut [u8; 512]) -> usize {
     used
 }
 
-// IST1 is 16-byte aligned. 40 bytes of hardware frame and 120 bytes of
+// Both stacks are 16-byte aligned. 40 bytes of hardware frame and 120 bytes of
 // GPRs leave FXSAVE64 aligned. The temporary image stays in supervisor RAM.
 // Recoverable page faults enter ms5_save with RDX already saved by the trap.
 global_asm!(r#"
@@ -732,6 +1005,20 @@ ms5_save:
     cld
     sub rsp, 512
     fxsave64 [rsp]
+    # Interrupts and faults come in on a stack that the next one uses again, but
+    # the kernel may have to sleep here. So move the frame to the stack for
+    # calls. It is free, because the interrupted code was not in a call.
+    lea r8, [rip + {stack}]
+    mov rax, rsp
+    sub rax, r8
+    cmp rax, 0x11000
+    jb 2f
+    lea rdi, [r8 + 0x11000 - 672]
+    mov rsi, rsp
+    mov rsp, rdi
+    mov ecx, 84
+    rep movsq
+2:
     mov rcx, rsp
     sub rsp, 32
     call {switch}
@@ -754,4 +1041,4 @@ ms5_save:
     pop rax
     pop rdx
     iretq
-"#,switch=sym switch);
+"#, switch = sym switch, stack = sym crate::task::CALL_STACK);

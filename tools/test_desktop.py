@@ -1240,6 +1240,37 @@ class Windows(unittest.TestCase):
                 d.type(typed + "\n")
                 self.assertEqual(d.log[-1], f"log open {name}", typed)
 
+    def test_task_manager_lists_and_ends_programs(self):
+        with Desk() as d:
+            d.key("alt+f4", "ctrl+shift+esc")
+            self.assertEqual(d.log[-1], "log open Task Manager")
+            self.assertIn("No programs. Start one in Terminal.", d.texts())
+            d.ask("task 101 12 1 python3")
+            d.ask("task 102 3 0 busybox")
+            d.wait(70)
+            texts = d.texts()
+            for text in ("python3", "12 MB  Running", "busybox", "3.0 MB  Waiting"):
+                self.assertIn(text, texts)
+            # Nothing is selected, so the button does nothing.
+            d.click("End task")
+            self.assertFalse([line for line in d.log if line.startswith("log end")])
+            d.click("busybox")
+            d.click("End task")
+            self.assertEqual(d.log[-1], "log end 102")
+            d.wait(70)
+            self.assertNotIn("busybox", d.texts())
+            self.assertIn("python3", d.texts())
+            # Both words find the window in the launch menu.
+            for word in ("task", "monitor"):
+                d.key("alt+f4", "super")
+                d.type(word + "\n")
+                self.assertEqual(d.log[-1], "log open Task Manager")
+            # More programs than rows end in a count.
+            for number in range(103, 120):
+                d.ask(f"task {number} 1 0 sleep")
+            d.wait(70)
+            self.assertTrue(any(text.startswith("and ") and text.endswith(" more") for text in d.texts()), d.texts())
+
     def test_context_menu_and_console(self):
         with Desk() as d:
             for entry, log in (("New note", "Notepad"), ("Browse files", "Files"), ("Open terminal", "Terminal"),

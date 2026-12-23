@@ -1,12 +1,15 @@
 //! Reads programs of Linux (ELF), macOS (Mach-O) and Windows (PE) into a fresh
-//! address space. A program has to be complete: shared libraries do not exist
-//! here yet, except for the part of kernel32.dll in win32.rs.
+//! address space. A Linux program that needs shared libraries names a loader of
+//! its own, which comes along and does that work. Windows programs get the part
+//! of kernel32.dll in win32.rs.
 use crate::{
     foreign::{number, Program, State, System, END, EXECUTE, PAGE, READ, WRITE},
-    handles::{self, Open},
+    frames::Run,
+    handles::{look, Problem},
     home,
     page::Page,
     path::Path,
+    vfs::tally,
     volume::Node,
     win32,
 };
@@ -15,12 +18,32 @@ pub type Reason = &'static [u8];
 const MEMORY: Reason = b"error: not enough memory for this program\r\n";
 const LAYOUT: Reason = b"error: this program needs addresses that are taken\r\n";
 const DAMAGED: Reason = b"error: this program file is damaged or cut off\r\n";
-const LIBRARIES: Reason = b"error: this program needs shared libraries. Only complete (static) programs run so far\r\n";
+const LIBRARIES: Reason = b"error: this program needs shared libraries. Only complete (static) macOS programs run so far\r\n";
+const ABSENT: Reason = b"error: this program needs the shared libraries of a Linux distribution in /home/Linux\r\n";
 const MACHINE: Reason = b"error: this program was made for another processor\r\n";
+
+/// What another program gets to know that tried to start this one.
+pub fn problem(reason: Reason) -> Problem {
+    if reason == MEMORY {
+        Problem::Memory
+    } else if reason == ABSENT || reason == LIBRARIES {
+        Problem::Absent
+    } else if reason == LAYOUT || reason == MACHINE {
+        Problem::Denied
+    } else {
+        Problem::Format
+    }
+}
 
 const STACK: usize = 8 << 20;
 /// Where programs without a fixed address go.
 const FLOATING: usize = 0x5555_5555_0000;
+/// Where the loader of a program with shared libraries goes.
+const HELPER: usize = 0x7f00_0000_0000;
+/// Most text that a program can get as arguments and settings.
+pub const TEXTS: usize = 128 << 10;
+/// Settings of a program that the shell starts.
+pub const SETTINGS: &[u8] = b"HOME=/home\0PATH=/home/Programs:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0TERM=dumb\0LANG=C.UTF-8\0USER=user\0SHELL=/bin/sh\0";
 pub const STUBS: usize = 0x7ffe_0000_0000;
 pub const BLOCK: usize = 0x7ffe_0010_0000;
 
@@ -35,27 +58,52 @@ pub fn system(head: &[u8]) -> Option<System> {
     }
 }
 
-/// The arguments are separated by zeros. The first one is the program's name.
-pub unsafe fn load(path: &Path, folder: &Path, node: &Node, arguments: &[u8]) -> Result<Program, Reason> {
+/// Load a program, or the interpreter that a script names in its first line. A
+/// zero follows every argument and setting. The first argument is the name of
+/// the program. The caller supplies the open files.
+pub unsafe fn load(path: &Path, folder: &Path, arguments: &[u8], settings: &[u8]) -> Result<Program, Reason> {
+    let mut path = *path;
     let mut head = Page::new().ok_or(MEMORY)?;
-    home::volume().read(node, 0, &mut head[..]).map_err(|_| DAMAGED)?;
-    let system = system(&head[..]).ok_or(&b"error: this file is not a program\r\n"[..])?;
-    let mut program = Program::new(system).ok_or(MEMORY)?;
-    let state = program.state();
-    (state.program, state.folder) = (*path, *folder);
-    for (handle, kind) in [handles::KEYS, handles::SCREEN, handles::SCREEN].into_iter().enumerate() {
-        if let Some(slot) = state.files.get_mut(handle) {
-            *slot = Open { kind, writable: true, append: false, at: 0, path: *folder };
+    let mut texts: Option<(Run, usize)> = None;
+    for _ in 0..4 {
+        let node = look(&path).map_err(|_| &b"error: absent\r\n"[..])?;
+        home::volume().read(&node, 0, &mut head[..]).map_err(|_| DAMAGED)?;
+        let arguments = texts.as_ref().map_or(arguments, |(run, used)| run.view().get(..*used).unwrap_or_default());
+        if let Some(line) = head.strip_prefix(b"#!") {
+            // The interpreter gets one argument of its own, then the script.
+            let line = line.split(|&b| matches!(b, b'\n' | 0)).next().unwrap_or_default().trim_ascii();
+            let mut words = line.splitn(2, |&b| b == b' ');
+            let (name, extra) = (words.next().unwrap_or_default(), words.next().unwrap_or_default().trim_ascii());
+            let mut run = Run::take(TEXTS * 2).ok_or(MEMORY)?;
+            let mut used = 0usize;
+            let rest = arguments.iter().position(|&b| b == 0).and_then(|end| arguments.get(end.wrapping_add(1)..)).unwrap_or_default();
+            for part in [name, b"\0", extra, if extra.is_empty() { b"" } else { b"\0" }, path.as_bytes(), b"\0", rest] {
+                let room = run.bytes().get_mut(used..).and_then(|room| room.get_mut(..part.len())).ok_or(MEMORY)?;
+                room.iter_mut().zip(part).for_each(|(slot, byte)| *slot = *byte);
+                used = used.wrapping_add(part.len());
+            }
+            path = crate::handles::find(folder, name).map_err(|_| &b"error: the interpreter of this script is not here\r\n"[..])?;
+            texts = Some((run, used));
+            continue;
         }
+        let system = system(&head[..]).ok_or(&b"error: this file is not a program\r\n"[..])?;
+        let mut program = Program::new(system).ok_or(MEMORY)?;
+        (program.program, program.folder) = (path, *folder);
+        program.add(END.wrapping_sub(STACK), END, READ | WRITE).ok_or(MEMORY)?;
+        let texts = Texts { arguments, settings };
+        (program.entry, program.stack) = match system {
+            System::Linux => elf(&mut program, &node, &head[..], &texts)?,
+            System::Mac => macho(&mut program, &node, &head[..], &texts)?,
+            System::Windows => windows(&mut program, &node, &head[..], arguments)?,
+        };
+        return Ok(program);
     }
-    state.add(END.wrapping_sub(STACK), END, READ | WRITE).ok_or(MEMORY)?;
-    let (entry, stack) = match system {
-        System::Linux => elf(state, node, &head[..], arguments)?,
-        System::Mac => macho(state, node, &head[..], arguments)?,
-        System::Windows => windows(state, node, &head[..], arguments)?,
-    };
-    (program.entry, program.stack) = (entry, stack);
-    Ok(program)
+    Err(b"error: scripts start each other in a circle\r\n")
+}
+
+struct Texts<'a> {
+    arguments: &'a [u8],
+    settings: &'a [u8],
 }
 
 /// Place a part of the file. Memory past its end stays zero.
@@ -76,21 +124,31 @@ unsafe fn part(state: &mut State, node: &Node, file: (usize, usize), at: usize, 
     filled.ok_or(MEMORY)
 }
 
-unsafe fn elf(state: &mut State, node: &Node, head: &[u8], arguments: &[u8]) -> Result<(usize, usize), Reason> {
+/// What the first page of a file for Linux tells.
+struct Image {
+    entry: usize,
+    headers: usize,
+    count: usize,
+    /// Place and size of the name of a loader.
+    helper: (usize, usize),
+}
+
+/// Place all parts of one file.
+unsafe fn image(state: &mut State, node: &Node, head: &[u8], floating: usize) -> Result<Image, Reason> {
     let get = |at: usize, size: usize| number(head, at, size);
     if get(18, 2) != 62 {
         return Err(MACHINE);
     }
     let base = match get(16, 2) {
         2 => 0,
-        3 => FLOATING,
+        3 => floating,
         _ => return Err(DAMAGED),
     };
     let (table, size, count) = (get(32, 8), get(54, 2), get(56, 2));
     if size != 56 || count > 40 || table > PAGE / 2 {
         return Err(DAMAGED);
     }
-    let mut headers = 0;
+    let mut image = Image { entry: get(24, 8).wrapping_add(base), headers: 0, count, helper: (0, 0) };
     for index in 0..count {
         let field = |at: usize, size: usize| get(table.wrapping_add(index.wrapping_mul(56)).wrapping_add(at), size);
         let (offset, address, stored, held) = (field(8, 8), field(16, 8).wrapping_add(base), field(32, 8), field(40, 8));
@@ -100,73 +158,80 @@ unsafe fn elf(state: &mut State, node: &Node, head: &[u8], arguments: &[u8]) -> 
             1 => {
                 part(state, node, (offset, stored), address, held, rights)?;
                 if offset <= table && table < offset.saturating_add(stored) {
-                    headers = address.wrapping_add(table.wrapping_sub(offset));
+                    image.headers = address.wrapping_add(table.wrapping_sub(offset));
                 }
             }
-            3 => return Err(LIBRARIES),
+            3 => image.helper = (offset, stored),
             _ => {}
         }
     }
-    let entry = get(24, 8).wrapping_add(base);
-    let facts = [(3, headers), (4, 56), (5, count), (6, PAGE), (7, 0), (8, 0), (9, entry), (11, 0), (12, 0), (13, 0), (14, 0), (16, 0), (17, 100), (23, 0)];
-    Ok((entry, stack(state, arguments, &facts)?))
+    Ok(image)
 }
 
-/// Arguments, environment and facts about the machine, as both systems of the
-/// Unix family expect them on the stack.
-unsafe fn stack(state: &mut State, arguments: &[u8], facts: &[(usize, usize)]) -> Result<usize, Reason> {
-    const NONE: usize = 0;
-    let mut texts = Page::new().ok_or(MEMORY)?;
-    let mut words = Page::new().ok_or(MEMORY)?;
-    let base = END.wrapping_sub(PAGE);
-    let (mut used, mut index) = (0usize, 1usize);
-    let mut word = |value: usize| {
-        if let Some(slot) = words.get_mut(index.wrapping_mul(8)..).and_then(<[u8]>::first_chunk_mut) {
-            *slot = value.to_le_bytes();
+unsafe fn elf(state: &mut State, node: &Node, head: &[u8], texts: &Texts) -> Result<(usize, usize), Reason> {
+    let own = image(state, node, head, FLOATING)?;
+    let (mut start, mut base) = (own.entry, 0);
+    if own.helper.1 != 0 {
+        // The program's own heap still follows the program.
+        let heap = state.heap;
+        let mut name = [0u8; 256];
+        let room = name.get_mut(..own.helper.1).ok_or(DAMAGED)?;
+        home::volume().read(node, own.helper.0 as u64, room).map_err(|_| DAMAGED)?;
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        let path = crate::handles::find(&Path::TOP, name).map_err(|_| ABSENT)?;
+        let node = look(&path).map_err(|_| ABSENT)?;
+        let mut head = Page::new().ok_or(MEMORY)?;
+        home::volume().read(&node, 0, &mut head[..]).map_err(|_| DAMAGED)?;
+        if system(&head[..]) != Some(System::Linux) {
+            return Err(DAMAGED);
         }
-        index = index.wrapping_add(1);
-    };
-    let mut text = |bytes: &[u8]| {
-        let place = base.wrapping_add(used);
-        for &byte in bytes.iter().chain(&[0]) {
-            if let Some(slot) = texts.get_mut(used) {
-                *slot = byte;
-                used = used.wrapping_add(1);
-            }
-        }
-        place
-    };
-    let mut count = 0usize;
-    for argument in arguments.split(|&b| b == 0).take(64) {
-        word(text(argument));
-        count = count.wrapping_add(1);
+        (start, base) = (image(state, &node, &head[..], HELPER)?.entry, HELPER);
+        state.heap = heap;
     }
-    word(NONE);
-    for setting in [&b"HOME=/home"[..], b"PATH=/home/Programs", b"PWD=/home", b"TERM=dumb", b"LANG=C.UTF-8", b"USER=user"] {
-        word(text(setting));
-    }
-    word(NONE);
-    let mut seed = [0u8; 16];
-    seed.iter_mut().for_each(|slot| *slot = crate::linux::chance().unwrap_or(0) as u8 | 1);
-    word(25);
-    word(text(&seed));
-    word(31);
-    word(text(state.program.as_bytes()));
-    for &(kind, value) in facts {
-        word(kind);
-        word(value);
-    }
-    word(NONE);
-    word(NONE);
-    let place = base.wrapping_sub(PAGE);
-    if let Some(slot) = words.first_chunk_mut() {
-        *slot = count.to_le_bytes();
-    }
-    state.store(base, &texts[..], 0).and_then(|()| state.store(place, &words[..], 0)).ok_or(MEMORY)?;
-    Ok(place)
+    let facts = [(3, own.headers), (4, 56), (5, own.count), (6, PAGE), (7, base), (8, 0), (9, own.entry), (11, 0), (12, 0), (13, 0), (14, 0), (16, 0), (17, 100), (23, 0)];
+    Ok((start, stack(state, texts, &facts).ok_or(MEMORY)?))
 }
 
-unsafe fn macho(state: &mut State, node: &Node, head: &[u8], arguments: &[u8]) -> Result<(usize, usize), Reason> {
+/// Arguments, settings and facts about the machine, as both systems of the Unix
+/// family expect them on the stack: a count, a table of addresses, the texts.
+unsafe fn stack(state: &mut State, texts: &Texts, facts: &[(usize, usize)]) -> Option<usize> {
+    let lists = [texts.arguments, texts.settings];
+    let count = |list: &[u8]| tally(list.iter().filter(|&&b| b == 0));
+    let name = state.program;
+    let name = name.as_bytes();
+    let words = count(texts.arguments).wrapping_add(count(texts.settings)).wrapping_add(facts.len().wrapping_mul(2)).wrapping_add(10);
+    let seed = END.wrapping_sub(32);
+    let title = seed.wrapping_sub(name.len()).wrapping_sub(1);
+    let mut text = title.wrapping_sub(lists[0].len()).wrapping_sub(lists[1].len());
+    let place = text.wrapping_sub(words.wrapping_mul(8)) & !15;
+    let mut at = place;
+    let mut word = |state: &mut State, value: usize| {
+        at = at.wrapping_add(8);
+        state.store(at.wrapping_sub(8), &value.to_le_bytes(), 0)
+    };
+    word(state, count(texts.arguments))?;
+    for list in lists {
+        state.store(text, list, 0)?;
+        let entries = list.strip_suffix(b"\0").map(|list| list.split(|&b| b == 0));
+        for entry in entries.into_iter().flatten() {
+            word(state, text)?;
+            text = text.wrapping_add(entry.len()).wrapping_add(1);
+        }
+        word(state, 0)?;
+    }
+    state.store(title, name, 0)?;
+    for index in 0..2usize {
+        let random = crate::linux::chance().unwrap_or_else(|| core::arch::x86_64::_rdtsc());
+        state.store(seed.wrapping_add(index.wrapping_mul(8)), &random.to_le_bytes(), 0)?;
+    }
+    for &(kind, value) in facts.iter().chain(&[(25, seed), (31, title), (0, 0)]) {
+        word(state, kind)?;
+        word(state, value)?;
+    }
+    Some(place)
+}
+
+unsafe fn macho(state: &mut State, node: &Node, head: &[u8], texts: &Texts) -> Result<(usize, usize), Reason> {
     let get = |at: usize, size: usize| number(head, at, size);
     if get(4, 4) != 0x0100_0007 {
         return Err(MACHINE);
@@ -187,10 +252,10 @@ unsafe fn macho(state: &mut State, node: &Node, head: &[u8], arguments: &[u8]) -
         }
         at = at.wrapping_add(size.max(8));
     }
-    if entry == 0 { Err(DAMAGED) } else { Ok((entry, stack(state, arguments, &[])?)) }
+    if entry == 0 { Err(DAMAGED) } else { Ok((entry, stack(state, texts, &[]).ok_or(MEMORY)?)) }
 }
 
-unsafe fn windows(state: &mut State, node: &Node, head: &[u8], arguments: &[u8]) -> Result<(usize, usize), Reason> {
+unsafe fn windows(state: &mut Program, node: &Node, head: &[u8], arguments: &[u8]) -> Result<(usize, usize), Reason> {
     let get = |at: usize, size: usize| number(head, at, size);
     let file = get(60, 4).wrapping_add(4);
     let options = file.wrapping_add(20);

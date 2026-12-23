@@ -2,20 +2,22 @@
 from struct import pack, pack_into, unpack_from
 
 SECTOR = 2048
-FAT_SECTORS = 8192
+FAT_SECTORS = 16384
+CLUSTER = 2048
 CATALOG = 22
 IMAGE = 24
 
 
 def fat12(payload):
-    """4 MiB, two 512-byte sectors per cluster, two FATs, 512 root entries."""
-    clusters = (len(payload)+1023)//1024
+    """8 MiB, four 512-byte sectors per cluster, two FATs, 512 root entries."""
+    clusters = (len(payload)+CLUSTER-1)//CLUSTER
     first = 1 + 2*12 + 32
-    if not clusters or clusters+2 > (FAT_SECTORS-first)//2:
+    # FAT12 ends at 4084 clusters, and twelve sectors of table hold as many.
+    if not clusters or clusters+2 > min(4084, (FAT_SECTORS-first)*512//CLUSTER):
         raise ValueError("live EFI payload outside FAT12 capacity")
     volume = bytearray(FAT_SECTORS*512)
     pack_into("<3s8sHBHBHHBHHHII", volume, 0, b"\xeb\x3c\x90", b"MS5LINUX",
-              512, 2, 1, 2, 512, FAT_SECTORS, 0xf8, 12, 32, 8, 0, 0)
+              512, CLUSTER//512, 1, 2, 512, FAT_SECTORS, 0xf8, 12, 32, 8, 0, 0)
     pack_into("<BBBI11s8s", volume, 36, 128, 0, 41, 5, b"MS5LIVE    ", b"FAT12   ")
     volume[510:512] = b"\x55\xaa"
     table = bytearray(12*512)
@@ -35,9 +37,9 @@ def fat12(payload):
 
     put(25*512, entry(b"EFI", 2))
     put(first*512, entry(b".", 2) + entry(b"..", 0) + entry(b"BOOT", 3))
-    put(first*512+1024, entry(b".", 3) + entry(b"..", 2)
+    put(first*512+CLUSTER, entry(b".", 3) + entry(b"..", 2)
         + entry(b"BOOTX64 EFI", 4, len(payload)))
-    put(first*512+2048, payload)
+    put(first*512+2*CLUSTER, payload)
     return volume
 
 

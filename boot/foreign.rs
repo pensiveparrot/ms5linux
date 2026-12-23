@@ -6,12 +6,14 @@
 //! program, and reaches its memory page by page. Memory appears when it is first
 //! used. loader.rs reads the file formats. linux.rs and win32.rs answer calls.
 use crate::{
-    frames::{self, Frame, Run},
+    frames::{self, Run},
     path::Path,
     process,
+    signal::Handler,
 };
 use core::{
     arch::asm,
+    ops::{Deref, DerefMut},
     ptr::{addr_of_mut, copy_nonoverlapping},
 };
 
@@ -34,8 +36,8 @@ pub const END: usize = 0x7fff_ffff_f000;
 const MAPPINGS: usize = 1 << 40;
 /// Frames that the rest of the system keeps.
 const SPARE: usize = 4096;
-const AREAS: usize = 192;
-pub const HANDLES: usize = 16;
+const AREAS: usize = 2048;
+pub const HANDLES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Area {
@@ -52,30 +54,33 @@ pub enum System {
     Windows,
 }
 
-/// Everything about one program except its pages. Zero is a valid start.
+/// What the threads of a program share. Their memory is described by areas, and
+/// its pages by tables. Zero is a valid start for every field but the first.
 pub struct State {
+    /// The memory that holds this. The last thread returns it.
+    own: Option<Run>,
+    threads: usize,
     root: usize,
     pub system: System,
+    /// Number of the program, and of the one that started it.
+    pub group: usize,
+    pub parent: usize,
     areas: [Area; AREAS],
     count: usize,
     next: usize,
+    /// Pages in use.
+    pub pages: usize,
     /// First byte after the program, where its heap begins, and the heap's end.
     pub heap: (usize, usize),
-    /// Bases of the two segment registers that point to thread data.
-    pub bases: (usize, usize),
-    /// Waits for keys, or until this tick.
-    pub reading: bool,
-    pub wake: u64,
-    pub files: [crate::handles::Open; HANDLES],
+    /// Handles lead to entries of the table in handles.rs, counted from one.
+    pub files: [u8; HANDLES],
+    /// Handles that end when another program takes the place of this one.
+    pub closing: u64,
     pub folder: Path,
     pub program: Path,
-    /// Line being typed. It is ready to be read once it is complete.
-    pub line: [u8; 512],
-    pub typed: usize,
-    pub taken: usize,
-    pub complete: bool,
-    /// Inside a terminal control sequence that is not shown.
-    pub escape: u8,
+    pub handlers: [Handler; 64],
+    /// Signals that any thread may take.
+    pub signals: u64,
     /// First call that is not supported, and the last Windows error.
     pub missing: usize,
     pub error: usize,
@@ -85,18 +90,91 @@ pub struct State {
     pub slots: [usize; 64],
 }
 
-pub enum Outcome {
-    Done(usize),
-    /// Repeat the call once the program wakes.
-    Again,
-    Exit(usize),
+/// What a thread sleeps for. A signal or the tick in `wake` ends every wait.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wait {
+    Nothing,
+    Time,
+    Keys,
+    /// Contents of a pipe, or room in it.
+    Take(u8),
+    Give(u8),
+    /// The end of this child, or of any if the number is zero.
+    Child(usize),
+    /// Another thread wakes those that wait at an address.
+    Word(usize),
+    /// A pipe or counter has changed since this number, or a key if wanted.
+    Change(u32, bool),
 }
 
+pub enum Outcome {
+    Done(usize),
+    /// Repeat the call once the thread wakes.
+    Again(Wait),
+    /// Run a new thread or program next to this one. Its call returns zero.
+    New(Program),
+    /// Another program takes the place of this one.
+    Replace(Program),
+    /// The thread, or the whole program, has ended.
+    Exit(usize),
+    End(usize),
+    /// A signal handler is done. Its frame holds the registers.
+    Back,
+}
+
+/// One thread of a program.
 pub struct Program {
-    root: Frame,
-    state: Run,
+    state: *mut State,
+    pub id: usize,
+    /// First instruction and stack. Zero means the ones of the maker.
     pub entry: usize,
     pub stack: usize,
+    /// Bases of the two segment registers that point to thread data.
+    pub bases: (usize, usize),
+    pub wait: Wait,
+    pub wake: u64,
+    /// Another thread ended the wait.
+    pub woken: bool,
+    /// The processor will repeat a call that had to wait.
+    pub repeating: bool,
+    /// Place that becomes zero when the thread ends.
+    pub clear: usize,
+    /// Signals that have to wait, and those that only this thread may take.
+    pub mask: u64,
+    pub pending: u64,
+    /// Mask to return to after the next signal handler.
+    pub before: Option<u64>,
+    /// Start and size of a stack for signal handlers.
+    pub spare: (usize, usize),
+}
+
+impl Deref for Program {
+    type Target = State;
+    fn deref(&self) -> &State {
+        // It exists as long as one thread does. Kernel calls do not overlap.
+        unsafe { &*self.state }
+    }
+}
+
+impl DerefMut for Program {
+    fn deref_mut(&mut self) -> &mut State {
+        unsafe { &mut *self.state }
+    }
+}
+
+/// Number of the shell, and of the first program that it starts.
+pub const SHELL: usize = 1;
+const FIRST: usize = 100;
+static mut NUMBER: usize = FIRST;
+
+/// The next free number for a program or thread. The shell starts from the first.
+pub unsafe fn number_next(restart: bool) -> usize {
+    if restart {
+        NUMBER = FIRST;
+    }
+    let number = NUMBER;
+    NUMBER = number.wrapping_add(1);
+    number
 }
 
 /// Where the firmware put the kernel. Programs cannot live there.
@@ -126,10 +204,13 @@ fn flags(rights: usize) -> u64 {
 
 impl Program {
     pub unsafe fn new(system: System) -> Option<Self> {
-        let mut program = Self { root: Frame::take()?, state: Run::take(core::mem::size_of::<State>())?, entry: 0, stack: 0 };
-        let root = program.root.address();
-        let state = program.state();
-        (state.root, state.system, state.next) = (root, system, MAPPINGS);
+        let mut own = Run::take(core::mem::size_of::<State>())?;
+        let state: *mut State = own.bytes().as_mut_ptr().cast();
+        let root = frame()?;
+        // The buffer is large enough and started as zeros.
+        addr_of_mut!((*state).own).write(Some(own));
+        let mut program = Self::thread_of(state);
+        (program.root, program.system, program.next) = (root, system, MAPPINGS);
         // The first GiB needs its own directory. The next three are shared.
         let shared = process::supervisor();
         let pointers = frame()?;
@@ -141,21 +222,78 @@ impl Program {
         Some(program)
     }
 
-    pub fn root(&self) -> usize {
-        self.root.address()
+    unsafe fn thread_of(state: *mut State) -> Self {
+        (*state).threads = (*state).threads.wrapping_add(1);
+        Self {
+            state, id: 0, entry: 0, stack: 0, bases: (0, 0), wait: Wait::Nothing, wake: 0, woken: false, repeating: false,
+            clear: 0, mask: 0, pending: 0, before: None, spare: (0, 0),
+        }
     }
 
-    pub fn state(&mut self) -> &mut State {
-        // The buffer is large enough, belongs to this program and started as
-        // zeros, which are valid for every field.
-        unsafe { &mut *self.state.bytes().as_mut_ptr().cast() }
+    /// Another thread of the same program.
+    pub unsafe fn thread(&self) -> Self {
+        let mut new = Self::thread_of(self.state);
+        (new.id, new.bases, new.mask) = (number_next(false), self.bases, self.mask);
+        new
+    }
+
+    /// A second program with the same contents and open files.
+    pub unsafe fn copy(&self) -> Option<Self> {
+        let mut new = Self::new(self.system)?;
+        copy(self.root, new.root, 3)?;
+        let (own, root) = (addr_of_mut!((*new.state).own).read(), new.root);
+        copy_nonoverlapping(self.state, new.state, 1);
+        addr_of_mut!((*new.state).own).write(own);
+        (new.id, new.bases, new.mask, new.spare) = (number_next(false), self.bases, self.mask, self.spare);
+        (new.root, new.threads, new.signals, new.group, new.parent) = (root, 1, 0, new.id, self.group);
+        new.share();
+        Some(new)
+    }
+
+    pub fn root(&self) -> usize {
+        self.root
+    }
+
+    pub fn alone(&self) -> bool {
+        self.threads <= 1
     }
 }
 
 impl Drop for Program {
     fn drop(&mut self) {
-        unsafe { release(self.root.address(), 3) }
+        self.threads = self.threads.wrapping_sub(1);
+        if self.threads != 0 {
+            return;
+        }
+        unsafe {
+            self.close_all();
+            release(self.root, 3);
+            frames::release(self.root);
+            // The state lies in the memory that ends here.
+            drop(addr_of_mut!((*self.state).own).read());
+        }
     }
+}
+
+/// Copy every page that belongs to a program, and the tables above them.
+unsafe fn copy(from: usize, to: usize, level: usize) -> Option<()> {
+    for index in 0..512 {
+        let entry = *(from as *const u64).add(index);
+        if entry & OWNED == 0 {
+            continue;
+        }
+        let slot = (to as *mut u64).add(index);
+        if *slot & OWNED == 0 {
+            *slot = frame()? as u64 | entry & !WHERE;
+        }
+        let (old, new) = ((entry & WHERE) as usize, (*slot & WHERE) as usize);
+        if level == 0 {
+            copy_nonoverlapping(old as *const u8, new as *mut u8, PAGE);
+        } else {
+            copy(old, new, level.wrapping_sub(1))?;
+        }
+    }
+    Some(())
 }
 
 /// Return every table and page below a table.
@@ -195,13 +333,14 @@ impl State {
 
     /// Where the kernel finds a byte of the program, if it has these rights.
     pub unsafe fn page(&mut self, address: usize, need: usize) -> Option<usize> {
-        let area = self.areas.get(self.before(address.wrapping_add(1)).checked_sub(1)?)?;
-        if address >= area.end || area.rights & need != need {
+        let area = self.area(address)?;
+        if area.rights & need != need {
             return None;
         }
         let entry = self.entry(address, true).ok()?;
         if *entry & OWNED == 0 {
             *entry = frame()? as u64 | flags(area.rights);
+            self.pages = self.pages.wrapping_add(1);
         }
         Some((*entry & WHERE) as usize | address & (PAGE - 1))
     }
@@ -232,6 +371,22 @@ impl State {
     /// Number of areas that start before an address.
     fn before(&self, address: usize) -> usize {
         self.areas.get(..self.count).unwrap_or_default().partition_point(|area| area.start < address)
+    }
+
+    fn area(&self, address: usize) -> Option<Area> {
+        self.areas.get(self.before(address.wrapping_add(1)).checked_sub(1)?).filter(|area| address < area.end).copied()
+    }
+
+    /// Rights to the memory at an address, if there is any.
+    pub fn rights(&self, address: usize) -> Option<usize> {
+        self.area(address).map(|area| area.rights)
+    }
+
+    /// Visit all memory: start, end and rights.
+    pub fn memory(&self, visit: &mut dyn FnMut(usize, usize, usize)) {
+        for area in self.areas.iter().take(self.count) {
+            visit(area.start, area.end, area.rights);
+        }
     }
 
     fn insert(&mut self, at: usize, area: Area) -> Option<()> {
@@ -293,10 +448,31 @@ impl State {
 
     /// Drop the contents of a range. It reads as zeros again.
     pub unsafe fn clear(&mut self, start: usize, end: usize) {
+        let mut dropped = 0usize;
         self.sweep(start, end, |entry| {
             frames::release((*entry & WHERE) as usize);
             *entry = 0;
+            dropped = dropped.wrapping_add(1);
         });
+        self.pages = self.pages.wrapping_sub(dropped);
+    }
+
+    /// Move the contents of a range to new addresses without copying them.
+    pub unsafe fn shift(&mut self, start: usize, end: usize, to: usize) -> Option<()> {
+        let mut at = start;
+        while at < end {
+            match self.entry(at, false) {
+                Ok(old) => {
+                    if *old & OWNED != 0 {
+                        let new = self.entry(to.wrapping_add(at.wrapping_sub(start)), true).ok()?;
+                        *new = core::mem::take(&mut *old);
+                    }
+                    at = at.wrapping_add(PAGE);
+                }
+                Err(gap) => at = (at | gap.wrapping_sub(1)).wrapping_add(1),
+            }
+        }
+        Some(())
     }
 
     pub unsafe fn protect(&mut self, start: usize, end: usize, rights: usize) -> Option<()> {
@@ -313,17 +489,23 @@ impl State {
         Some(())
     }
 
-    /// Unused addresses for this many bytes, with a gap behind them.
-    pub fn place(&mut self, bytes: usize) -> usize {
-        let start = self.next;
-        self.next = start.wrapping_add(bytes).wrapping_add(0x1_ffff) & !0xffff;
+    /// Unused addresses for this many bytes. They follow the ones before, so
+    /// that many small pieces of memory grow into one area.
+    pub fn place(&mut self, bytes: usize, unit: usize) -> usize {
+        let round = |at: usize| at.wrapping_add(unit.wrapping_sub(1)) & !unit.wrapping_sub(1);
+        let mut start = round(self.next);
+        // The program may have taken a place of its own choice there.
+        while let Some(area) = self.before(start.wrapping_add(bytes)).checked_sub(1).and_then(|i| self.areas.get(i)).filter(|area| area.end > start) {
+            start = round(area.end);
+        }
+        self.next = start.wrapping_add(bytes).wrapping_add(PAGE - 1) & !(PAGE - 1);
         start
     }
 
     // --- Copies ----------------------------------------------------------
 
     /// Visit the kernel's view of a range piece by piece.
-    unsafe fn pieces(&mut self, at: usize, size: usize, need: usize, mut visit: impl FnMut(*mut u8, usize, usize) -> Option<()>) -> Option<()> {
+    pub unsafe fn pieces(&mut self, at: usize, size: usize, need: usize, mut visit: impl FnMut(*mut u8, usize, usize) -> Option<()>) -> Option<()> {
         let mut done = 0usize;
         while done < size {
             let address = at.checked_add(done)?;
@@ -366,7 +548,23 @@ impl State {
         Some(usize::from_le_bytes(bytes))
     }
 
-    /// Text up to a zero.
+    /// Copy text with the zero at its end. Returns the number of bytes.
+    pub unsafe fn copy_text(&mut self, at: usize, out: &mut [u8]) -> Option<usize> {
+        let mut used = 0usize;
+        loop {
+            let address = at.checked_add(used)?;
+            let page = core::slice::from_raw_parts(self.page(address, READ)? as *const u8, PAGE.wrapping_sub(address % PAGE));
+            for &byte in page {
+                *out.get_mut(used)? = byte;
+                used = used.wrapping_add(1);
+                if byte == 0 {
+                    return Some(used);
+                }
+            }
+        }
+    }
+
+    /// A short text up to a zero.
     pub unsafe fn text<'a>(&mut self, at: usize, out: &'a mut [u8; 512]) -> Option<&'a [u8]> {
         for (index, slot) in out.iter_mut().enumerate() {
             let mut byte = [0; 1];
@@ -392,12 +590,12 @@ pub fn number(data: &[u8], at: usize, size: usize) -> usize {
 
 /// Answer one call. The registers are r15 to r8, rbp, rdi, rsi, rcx, rbx, rax
 /// and rdx, in the order in which the scheduler saves them.
-pub unsafe fn answer(state: &mut State, registers: &mut [usize; 15], stack: usize, status: &mut usize) -> Outcome {
+pub unsafe fn answer(program: &mut Program, registers: &mut [usize; 15], stack: usize, status: &mut usize) -> Outcome {
     let [.., r10, r9, r8, _, rdi, rsi, _, _, rax, rdx] = *registers;
-    let outcome = match state.system {
-        System::Windows => crate::win32::call(state, rax, [r10, rdx, r8, r9], stack),
-        System::Linux => crate::linux::call(state, rax, [rdi, rsi, rdx, r10, r8, r9]),
-        System::Mac => match crate::linux::mac(state, rax, [rdi, rsi, rdx, r10, r8, r9]) {
+    let outcome = match program.system {
+        System::Windows => crate::win32::call(program, rax, [r10, rdx, r8, r9], stack),
+        System::Linux => crate::linux::call(program, rax, [rdi, rsi, rdx, r10, r8, r9]),
+        System::Mac => match crate::linux::mac(program, rax, [rdi, rsi, rdx, r10, r8, r9]) {
             // A set carry flag marks an error there.
             Outcome::Done(value) => {
                 let failed = value > usize::MAX - 4096;
@@ -409,6 +607,10 @@ pub unsafe fn answer(state: &mut State, registers: &mut [usize; 15], stack: usiz
     };
     if let Outcome::Done(value) = outcome {
         registers[13] = value;
+    }
+    program.repeating = matches!(outcome, Outcome::Again(_));
+    if !program.repeating {
+        (program.wake, program.woken) = (0, false);
     }
     outcome
 }

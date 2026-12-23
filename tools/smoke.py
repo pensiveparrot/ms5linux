@@ -140,7 +140,7 @@ def history_checks(conn, receive, vm):
     submit(b"find caf\xc3\xa9\x10\x0e", b"find caf\xc3\xa9\r\nno match")
     submit(b"\x10\x08e", b"\x08 \x08e\r\nno match")
     submit(b"calc 7 * 8", b"56")
-    submit(b"x"*113, b"error: line too long")
+    submit(b"x"*241, b"error: line too long")
     submit(b"\xff", b"error: invalid UTF-8")
     submit(b"\x10", b"calc 7 * 8\r\n56")
     # PS/2 extended make/break codes must recall without executing.
@@ -1116,7 +1116,7 @@ def exercise(conn, log, phase, token, vm):
             (b"write four " + unicode_text + b"\xf0\x9f\x9a\x80\x08" + erase_groups, b"flushed"),
             (b"wc four", b"3 words, 14 bytes"),
             (b"grep four \xe2\x82\xac", unicode_file[1]),
-            (b"write four " + b"a" * 100 + b"\xc3\xa9", b"error: line too long"),
+            (b"write four " + b"a" * 228 + b"\xc3\xa9", b"error: line too long"),
             *[(b"write four " + bad, b"error: invalid UTF-8") for bad in
               (b"\xc0\xaf", b"\xe2", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xc2\x85")],
             unicode_file,
@@ -1132,7 +1132,7 @@ def exercise(conn, log, phase, token, vm):
             (b"write six 6", b"error: full"),
             (b"write bad! 0", b"error: invalid name"),
             (b"write ../bad 0", b"error: full"),
-            (b"write marker " + b"x"*100, b"error: line too long"),
+            (b"write marker " + b"x"*228, b"error: line too long"),
             (b"ls", b"\r\nmarker\r\nnote\r\nthree\r\nfour\r\nfive\r\n"),
             (b"ls | sort | head", b"\r\nf10\r\nf11\r\nf12\r\nf13\r\nf14\r\nf15\r\nf16\r\nf17\r\nf18\r\nf19\r\nms5> "),
             (b"rm four", b"flushed"),

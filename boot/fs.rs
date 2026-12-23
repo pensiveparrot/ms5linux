@@ -375,7 +375,7 @@ fn shared_next<'a>(prefix: &[u8], names: impl Iterator<Item = &'a [u8]>) -> Opti
 
 impl Root {
     pub fn complete(&self, line: &[u8]) -> Option<u8> {
-        if line.len() >= 112 {
+        if line.len() >= TEXT_BYTES {
             return None;
         }
         let mut words = line.splitn(3, |&c| c == b' ');
