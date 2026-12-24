@@ -96,6 +96,18 @@ pub struct State {
     pub born: u64,
     /// Where its arguments stand in its own memory, and how many bytes they are.
     pub said: (usize, usize),
+    /// The programs that Ctrl+C and Ctrl+Z reach together have one number
+    /// here. Shells of Linux give each of their commands one.
+    pub job: usize,
+    /// The programs of one login. Nothing here depends on it.
+    pub session: usize,
+    /// The signal that halted the program, or zero while it runs.
+    pub halted: u8,
+    /// What its parent has not heard yet: one that it halted, two that it goes on.
+    pub news: u8,
+    /// The number under which the shell of the system keeps a command
+    /// aside. The programs of the command in front have zero.
+    pub aside: u8,
 }
 
 /// A clock of a program. It counts in ticks of the system.
@@ -129,8 +141,9 @@ pub enum Wait {
     /// Contents of a pipe, or room in it.
     Take(u8),
     Give(u8),
-    /// The end of this child, or of any if the number is zero.
-    Child(usize),
+    /// News of this child, or of any if the number is zero, or of any in a
+    /// job. The last number says whether halting and going on count as news.
+    Child(usize, usize, u8),
     /// Another thread wakes those that wait at an address.
     Word(usize),
     /// A pipe or counter has changed since this number, or a key if wanted.
@@ -282,6 +295,7 @@ impl Program {
         (new.root, new.threads, new.signals, new.group, new.parent) = (root, 1, 0, new.id, self.group);
         // The clocks of a program stay with it, and its life begins now.
         (new.timers, new.timed, new.born) = ([NO_TIMER; TIMERS], 0, crate::task::ticks());
+        (new.halted, new.news) = (0, 0);
         new.share();
         Some(new)
     }

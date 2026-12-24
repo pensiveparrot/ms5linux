@@ -381,7 +381,7 @@ impl Root {
         let mut words = line.splitn(3, |&c| c == b' ');
         let command = words.next()?;
         let Some(first) = words.next() else {
-            let commands = b"help desktop console menu files deleted recover clear pwd cd ls mkdir rmdir touch tree trash open check head tail df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks trace probe probe-desktop probe-restart halt shutdown";
+            let commands = b"help desktop console menu files deleted recover clear pwd cd ls mkdir rmdir touch tree trash open check head tail df du stat write edit new cat cut sort rm cp mv append find preview replace changes previous restore revert rollback repair vm apps run pair calc wc grep display layout irqs mem ticks trace jobs fg bg probe probe-desktop probe-restart halt shutdown";
             return shared_next(command, commands.split(|&c| c == b' '));
         };
         let second = words.next();

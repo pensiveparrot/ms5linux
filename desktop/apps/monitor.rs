@@ -63,10 +63,16 @@ pub fn run(ui: &mut Ui, shared: &mut Shared, area: Rect) {
         }
         let name = task.name.split(|&b| b == 0).next().unwrap_or_default();
         let mut memory = Text::EMPTY;
-        memory.size(task.bytes).push(if task.busy != 0 { "  Running" } else { "  Waiting" });
+        // A program works, waits for something, or was paused with Ctrl+Z.
+        let (state, color) = match task.busy {
+            0 => ("  Waiting", c.muted),
+            2 => ("  Paused", c.gold),
+            _ => ("  Running", c.good),
+        };
+        memory.size(task.bytes).push(state);
         let inner = inset(line);
         ui.text(rect(inner.x, inner.y, inner.w * 45 / 100, inner.h), text_of(name), c.text, Align::Left);
-        ui.text(inner, memory.as_str(), if task.busy != 0 { c.good } else { c.muted }, Align::Right);
+        ui.text(inner, memory.as_str(), color, Align::Right);
     }
     if count == 0 {
         ui.note(inset(tasks.cut_top(look.u(23))), "No programs. Start one in Terminal.");

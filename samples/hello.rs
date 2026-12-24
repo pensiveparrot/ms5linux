@@ -157,6 +157,20 @@ fn run(arguments: &[&[u8]; 8]) -> ! {
         b"loop" => loop {
             core::hint::spin_loop()
         },
+        // Work that goes on for a while, says how far it is and ends by
+        // itself, to try Ctrl+Z, bg and fg with.
+        b"count" => {
+            print(b"Counting to eight billion. Ctrl+Z pauses me.\n");
+            for name in [&b"1"[..], b"2", b"3", b"4", b"5", b"6", b"7", b"8"] {
+                for number in 0..1_000_000_000u64 {
+                    core::hint::black_box(number);
+                }
+                print(name);
+                print(b" billion\n");
+            }
+            print(b"Counted to eight billion.\n");
+            exit(0)
+        }
         // Three ways to go wrong. Only this program may suffer.
         b"crash" => unsafe { core::ptr::write_volatile(0x10_0000 as *mut u8, 1) },
         b"divide" => unsafe { core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _) },

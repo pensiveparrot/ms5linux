@@ -198,6 +198,15 @@ Ten-minute tour
     text and a frame. A double-click in Files starts programs too. Ctrl+C
     stops a program. Or run Programs/hello-linux loop, press Ctrl+Shift+Esc,
     select hello-linux in Task Manager and click End task.
+    Ctrl+Z pauses a program and gives the prompt back. This one counts to
+    eight billion and prints a line for each. Press Ctrl+Z after a few:
+        Programs/hello-linux count
+        jobs
+        bg
+    It stops counting while it is paused, and Task Manager shows it as
+    Paused. After bg it counts on behind the prompt, and the shell tells
+    before the next prompt that it is done. fg brings a paused program
+    back to the front instead.
  8. Press Ctrl+Esc or the Windows key, type calc and press Enter. Type
     0.1+0.2= and expect 0.3.
  9. Open Settings. Try 150%, High contrast and another wallpaper: Tsukiyo,
@@ -239,7 +248,9 @@ What to expect
   /home/Linux, shared libraries. Others say what they are missing.
 - Programs that take the whole Terminal, such as Vim, less and htop, work
   with the keyboard, and the wheel presses their arrow keys. They do not
-  get the pointer, and Ctrl+Z does not stop them yet.
+  get the pointer yet.
+- A command whose output goes into a file or another command cannot be
+  paused. Up to eight commands can be paused or run behind the prompt.
 - Virtual machine plans can be edited but not started yet.
 - There is no login, sound, screen reader, browser or network.
 - The live build keeps files in memory, up to a quarter of the RAM.

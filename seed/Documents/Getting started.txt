@@ -33,6 +33,12 @@ Programs
   Ctrl+C stops a program. Only complete programs for the command
   line run so far. Everything else says what it is missing.
 
+  Ctrl+Z pauses a program and gives you the prompt back. Then
+      jobs      lists what is paused or runs behind the prompt
+      fg        goes on with the newest one, fg 2 with number 2
+      bg        lets it run on while you type other commands
+  Try it:  Programs/hello-linux count  and press Ctrl+Z.
+
   Programs write in color, draw frames and take the whole window
   when they need it, as editors do. This one shows the colors:
       Programs/hello-linux colors

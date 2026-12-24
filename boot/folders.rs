@@ -25,7 +25,7 @@ const NAMED: &[u8] = b"cd mkdir rmdir touch tree trash open ls cat cp mv rm stat
 
 /// Commands of the shell itself. They come before programs with the same name.
 const OWN: &[u8] = b"menu files deleted recover new edit xargs preview replace previous restore revert rollback repair vm apps run pair calc \
-display layout irqs mem ticks trace probe probe-restart probe-desktop halt shutdown desktop console help pwd clear ls cat cp mv rm stat du df \
+display layout irqs mem ticks trace jobs fg bg probe probe-restart probe-desktop halt shutdown desktop console help pwd clear ls cat cp mv rm stat du df \
 head tail wc sort write append find grep";
 /// Stages of a pipeline that the shell does itself.
 const FILTERS: &[u8] = b"sort head tail paste grep cut wc sed xargs awk uniq";
@@ -526,6 +526,16 @@ impl Root {
             return USAGE;
         }
         let (feed, catch) = (input.data.is_some(), rest.is_some() || target.is_some());
+        // The programs of a command are one job, and that job gets the
+        // keyboard. A command can be paused if nothing waits for what it prints.
+        let first = programs.iter().flatten().next().map_or(0, |program| program.id);
+        for program in programs.iter_mut().flatten() {
+            (program.job, program.session) = (first, first);
+        }
+        unsafe {
+            (*core::ptr::addr_of_mut!(handles::TERMINAL)).front = first;
+            schedule::parkable(!feed && !catch, stages);
+        }
         let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
         let left = rest.unwrap_or_default();
         job.rest.iter_mut().zip(left).for_each(|(slot, byte)| *slot = *byte);

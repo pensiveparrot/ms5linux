@@ -103,8 +103,9 @@ struct Ending {
 }
 static mut ENDING: Ending = Ending { group: 0, result: 0, note: [0; 512], used: 0 };
 
-/// Programs that ended before their parent asked: number, parent and status.
-static mut ENDED: [(usize, usize, usize); 64] = [(0, 0, 0); 64];
+/// Programs that ended before their parent asked: number, parent, status and
+/// the job that the program belonged to.
+static mut ENDED: [(usize, usize, usize, usize); 64] = [(0, 0, 0, 0); 64];
 // Most recent task other than the desktop. Keeps round-robin order fair.
 static mut LAST: usize = 0;
 // Requests a context switch on return from the current system call.
@@ -181,7 +182,9 @@ unsafe fn foreign() -> Option<&'static mut Program> {
 
 /// All threads of foreign programs.
 unsafe fn threads() -> impl Iterator<Item = &'static mut Program> {
-    (*addr_of_mut!(CHILDREN)).iter_mut().filter_map(Child::program)
+    // Programs take their slots from the end, so this is the order in which
+    // they came: a parent before its children, as lists of programs show them.
+    (*addr_of_mut!(CHILDREN)).iter_mut().rev().filter_map(Child::program)
 }
 
 /// Number of the foreign program that makes the current call.
@@ -229,21 +232,37 @@ pub unsafe fn is_foreign() -> bool {
     foreign().is_some()
 }
 
-/// Forget the programs of the last command.
+/// Forget the programs of the last command. Those of a command that the
+/// shell keeps aside stay, with what their children left for them.
 pub unsafe fn begin() {
     reset_children();
     let ending = &mut *addr_of_mut!(ENDING);
     (ending.group, ending.result, ending.used) = (0, 0, 0);
-    ENDED = [(0, 0, 0); 64];
-    crate::foreign::number_next(true);
+    for ended in (*addr_of_mut!(ENDED)).iter_mut() {
+        if !threads().any(|program| program.group == ended.1) {
+            *ended = (0, 0, 0, 0);
+        }
+    }
+    if !kept() {
+        // Numbers start again only when nobody is left who has one.
+        crate::foreign::number_next(true);
+    }
+    PARKABLE = false;
     crate::handles::begin();
+}
+
+/// Is there a command that the shell keeps aside?
+pub unsafe fn kept() -> bool {
+    threads().any(|program| program.aside != 0)
 }
 
 /// Let a program or thread run next to the others. One without a first
 /// instruction goes on with the registers of its maker. Returns false if there
 /// are too many.
 pub unsafe fn start(program: Program, maker: Option<&Context>) -> bool {
-    let Some(c) = (*addr_of_mut!(CHILDREN)).iter_mut().find(|c| c.space.is_none()) else {
+    // From the end, because the small programs of the system use the first
+    // slots, and a command that is kept aside must not be in their way.
+    let Some(c) = (*addr_of_mut!(CHILDREN)).iter_mut().rev().find(|c| c.space.is_none()) else {
         return false;
     };
     *c = Child::EMPTY_SLOT;
@@ -265,12 +284,12 @@ pub unsafe fn start(program: Program, maker: Option<&Context>) -> bool {
 /// End a program with all its threads. The status is what its parent gets to
 /// see, the result what the shell tells.
 unsafe fn quit(group: usize, status: usize, result: usize) {
-    let mut parent = 0;
+    let (mut parent, mut job, mut aside) = (0, 0, 0u8);
     let ending = &mut *addr_of_mut!(ENDING);
     for c in &mut *addr_of_mut!(CHILDREN) {
         let Some(program) = c.program().filter(|program| program.group == group) else { continue };
-        parent = program.parent;
-        if parent == SHELL_NUMBER && group >= ending.group {
+        (parent, job, aside) = (program.parent, program.job, program.aside);
+        if parent == SHELL_NUMBER && aside == 0 && group >= ending.group {
             // The last program of a pipeline speaks for all of them.
             (ending.group, ending.result) = (group, result);
             ending.used = missing(program, &mut ending.note);
@@ -279,13 +298,13 @@ unsafe fn quit(group: usize, status: usize, result: usize) {
         c.space = None;
     }
     let ended = &mut *addr_of_mut!(ENDED);
-    ended.iter_mut().filter(|e| e.1 == group).for_each(|e| *e = (0, 0, 0));
+    ended.iter_mut().filter(|e| e.1 == group).for_each(|e| *e = (0, 0, 0, 0));
     let (mut top, mut known) = (false, false);
     for program in threads() {
         if program.parent == group {
             program.parent = 0;
         }
-        top |= program.parent == SHELL_NUMBER;
+        top |= program.parent == SHELL_NUMBER && program.aside == aside;
         if program.group == parent {
             program.notify(crate::signal::CHILD, false);
             known = true;
@@ -293,10 +312,22 @@ unsafe fn quit(group: usize, status: usize, result: usize) {
     }
     if parent == SHELL_NUMBER && !top {
         // The command is over, and so is everything that it left behind.
-        reset_children();
+        if aside == 0 {
+            reset_children();
+        } else {
+            for c in &mut *addr_of_mut!(CHILDREN) {
+                if c.program().is_some_and(|program| program.aside == aside) {
+                    c.space = None;
+                }
+            }
+            // The shell tells at its next prompt.
+            if let Some(kept) = (*addr_of_mut!(ASIDE)).get_mut(usize::from(aside).wrapping_sub(1)) {
+                (kept.over, kept.result) = (true, result);
+            }
+        }
     } else if known {
         if let Some(slot) = ended.iter_mut().find(|e| e.0 == 0) {
-            *slot = (group, parent, status);
+            *slot = (group, parent, status, job);
         }
     }
 }
@@ -306,16 +337,78 @@ pub unsafe fn cancelled() -> bool {
     matches!(ENDING.result ^ SIGNALED, 2 | 9)
 }
 
-/// The status of a child that has ended. Zero asks for any child.
-pub unsafe fn reap(parent: usize, wanted: usize) -> Option<(usize, usize)> {
-    let slot = (*addr_of_mut!(ENDED)).iter_mut().find(|e| e.0 != 0 && e.1 == parent && (wanted == 0 || e.0 == wanted))?;
-    let (id, _, status) = core::mem::take(slot);
-    Some((id, status))
+/// Is this the child, or one of the job, that a parent asks about? Zero
+/// stands for any.
+fn wanted(child: usize, job: usize, id: usize, of: usize) -> bool {
+    (child == 0 || id == child) && (job == 0 || of == job)
+}
+
+/// Does the parent want to hear this: that a child halted (option 2), or
+/// that it goes on (option 8)?
+fn heard(news: u8, options: usize) -> bool {
+    news == 1 && options & 2 != 0 || news == 2 && options & 8 != 0
+}
+
+/// The status of a child that has ended, or that halted or went on if the
+/// parent asks for that too.
+pub unsafe fn reap(parent: usize, child: usize, job: usize, options: usize) -> Option<(usize, usize)> {
+    if let Some(slot) = (*addr_of_mut!(ENDED)).iter_mut().find(|e| e.0 != 0 && e.1 == parent && wanted(child, job, e.0, e.3)) {
+        let (id, _, status, _) = core::mem::take(slot);
+        return Some((id, status));
+    }
+    let program = threads().find(|program| program.parent == parent && wanted(child, job, program.group, program.job) && heard(program.news, options))?;
+    let status = if program.news == 1 { 0x7f | usize::from(program.halted) << 8 } else { 0xffff };
+    program.news = 0;
+    Some((program.group, status))
 }
 
 /// Does a program have such a child that still runs?
-pub unsafe fn family(parent: usize, wanted: usize) -> bool {
-    threads().any(|program| program.parent == parent && (wanted == 0 || program.group == wanted))
+pub unsafe fn family(parent: usize, child: usize, job: usize) -> bool {
+    threads().any(|program| program.parent == parent && wanted(child, job, program.group, program.job))
+}
+
+/// Is there something for a parent that waits for such children?
+unsafe fn news(parent: usize, child: usize, job: usize, options: usize) -> bool {
+    (*addr_of_mut!(ENDED)).iter().any(|e| e.0 != 0 && e.1 == parent && wanted(child, job, e.0, e.3))
+        || threads().any(|program| program.parent == parent && wanted(child, job, program.group, program.job) && heard(program.news, options))
+        || !family(parent, child, job)
+}
+
+/// The job and the session of a program.
+pub unsafe fn membership(group: usize) -> Option<(usize, usize)> {
+    threads().find(|program| program.group == group).map(|program| (program.job, program.session))
+}
+
+/// Put a program into a job. A program does that to itself or to a child.
+pub unsafe fn regroup(caller: usize, group: usize, job: usize) -> bool {
+    match threads().find(|program| program.group == group && (group == caller || program.parent == caller)) {
+        Some(program) => {
+            program.job = job;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Send a signal to all programs of a job.
+pub unsafe fn send_job(job: usize, number: usize) -> bool {
+    let mut found = false;
+    for program in threads().filter(|program| program.job == job) {
+        found = true;
+        if number != 0 {
+            program.notify(number, false);
+        }
+    }
+    found
+}
+
+/// A program halted. Its parent hears of it, unless it asked not to.
+unsafe fn halted(parent: usize) {
+    if let Some(parent) = threads().find(|program| program.group == parent) {
+        if parent.handlers.get(crate::signal::CHILD - 1).is_none_or(|handler| handler.flags & 1 == 0) {
+            parent.notify(crate::signal::CHILD, false);
+        }
+    }
 }
 
 /// Send a signal to one program, to one thread, or with zero and less to all.
@@ -338,11 +431,28 @@ pub unsafe fn resized() {
     send(0, 28, false);
 }
 
-/// Ctrl+C asks the programs to stop. Ctrl+\ stops them whatever they do.
+/// Ctrl+C asks the programs that have the keyboard to end, Ctrl+\ ends them
+/// whatever they do, and Ctrl+Z halts them until someone lets them go on.
 pub unsafe fn interrupt(key: usize) {
-    send(0, if key == 28 { 9 } else { crate::signal::INTERRUPT }, false);
-    for program in threads().filter(|program| program.system != System::Linux) {
-        program.notify(9, false);
+    if key == 26 && !PARKABLE {
+        // Only programs of other systems can be paused at all.
+        if threads().any(|program| program.aside == 0) {
+            crate::serial::print(b"note: this command cannot be paused, because something waits for what it prints\r\n");
+        }
+        return;
+    }
+    let front = (*addr_of_mut!(crate::handles::TERMINAL)).front;
+    // The job that has the keyboard. Without one, the whole command in front.
+    let known = threads().any(|program| program.aside == 0 && program.job == front);
+    for program in threads().filter(|program| program.aside == 0 && (!known || program.job == front)) {
+        let number = match key {
+            26 => crate::signal::PAUSE,
+            28 => 9,
+            // Programs of other systems know no signals. Ctrl+C ends them.
+            _ if program.system != System::Linux => 9,
+            _ => crate::signal::INTERRUPT,
+        };
+        program.notify(number, false);
     }
 }
 
@@ -363,7 +473,8 @@ pub unsafe fn tasks(out: &mut [crate::abi::Task]) -> usize {
             *task = crate::abi::Task { number: group, parent: program.parent as u32, threads: 0, busy: 0, bytes, name };
         }
         task.threads = task.threads.wrapping_add(1);
-        task.busy |= (program.wait == Wait::Nothing) as u32;
+        // Two for a program that was halted, one for one that works.
+        task.busy = if program.halted != 0 { 2 } else { task.busy | (program.wait == Wait::Nothing) as u32 };
     }
     count
 }
@@ -442,9 +553,16 @@ unsafe fn serve(program: &'static mut Program, frame: &mut Context) -> bool {
 pub unsafe fn watch() -> usize {
     if running() {
         crate::input::turn();
-        let interrupts = (*addr_of_mut!(crate::handles::TERMINAL)).interrupts();
-        if let Some(key) = crate::input::interrupted(interrupts) {
-            crate::serial::print(if key == 3 { b"^C\r\n" } else { b"^\\\r\n" });
+        if resting() && set_aside() {
+            return 0;
+        }
+        let terminal = &*addr_of_mut!(crate::handles::TERMINAL);
+        if let Some(key) = crate::input::interrupted(terminal.interrupts(), terminal.pauses()) {
+            crate::serial::print(match key {
+                3 => b"^C\r\n".as_slice(),
+                26 => b"^Z\r\n",
+                _ => b"^\\\r\n",
+            });
             interrupt(key);
         }
         if crate::home::overdue() {
@@ -493,8 +611,237 @@ unsafe fn initialize(frame: *mut Context, entry: usize) {
     (*frame).fx[25] = 0x1f;
 }
 
+/// Does the command in front still have programs? Those that the shell keeps
+/// aside do not count.
 pub unsafe fn running() -> bool {
+    (*addr_of_mut!(CHILDREN)).iter().any(|c| match &c.space {
+        Some(Memory::Foreign(program)) => program.aside == 0,
+        Some(Memory::Own(_)) => true,
+        None => false,
+    })
+}
+
+/// Does anything run besides the shell and the desktop?
+pub unsafe fn busy() -> bool {
     (*addr_of_mut!(CHILDREN)).iter().any(|c| c.space.is_some())
+}
+
+/// A command that the shell keeps aside: halted, or running behind the prompt.
+#[derive(Clone, Copy)]
+struct Kept {
+    used: bool,
+    /// The shell has said that it is halted.
+    told: bool,
+    /// It has ended, and how. The shell says so at its next prompt.
+    over: bool,
+    result: usize,
+    /// The job that had the keyboard, and the mode of the terminal then.
+    front: usize,
+    mode: [u8; 36],
+    /// What was typed for it, to name it.
+    title: [u8; TITLE],
+    length: usize,
+}
+
+/// Bytes of a command that the shell remembers to name it.
+const TITLE: usize = 64;
+
+impl Kept {
+    const NONE: Self = Self { used: false, told: false, over: false, result: 0, front: 0, mode: [0; 36], title: [0; TITLE], length: 0 };
+
+    fn title(&self) -> &[u8] {
+        self.title.get(..self.length).unwrap_or_default()
+    }
+}
+
+const ASIDES: usize = 8;
+static mut ASIDE: [Kept; ASIDES] = [Kept::NONE; ASIDES];
+/// The command in front can be set aside: nothing waits for what it prints.
+static mut PARKABLE: bool = false;
+/// What was typed for the command in front, and how many bytes of it count.
+static mut TYPED: ([u8; TITLE], usize) = ([0; TITLE], 0);
+
+/// The shell says whether the command that it starts now can be paused, and
+/// what was typed for it. Programs of every system get their name from this,
+/// whatever they keep in their own memory.
+pub unsafe fn parkable(yes: bool, typed: &[u8]) {
+    PARKABLE = yes;
+    let typed = typed.trim_ascii();
+    let mut size = typed.len().min(TITLE);
+    // As much as fits, but no part of a letter that takes several bytes.
+    while size != 0 && typed.get(size).is_some_and(|&byte| byte & 0xc0 == 0x80) {
+        size = size.wrapping_sub(1);
+    }
+    let front = &mut *addr_of_mut!(TYPED);
+    front.1 = size;
+    for (slot, &byte) in front.0.iter_mut().zip(typed.iter().take(size)) {
+        // Nothing that would move the cursor when the name is printed.
+        *slot = if byte < 32 || byte == 127 { b' ' } else { byte };
+    }
+}
+
+/// Has every program that the shell started for the command in front halted?
+unsafe fn resting() -> bool {
+    let mut tops = threads().filter(|program| program.aside == 0 && program.parent == SHELL_NUMBER);
+    tops.next().is_some_and(|first| first.halted != 0) && tops.all(|program| program.halted != 0)
+}
+
+fn bracket(number: usize) {
+    crate::serial::print(b"[");
+    crate::folders::number(number as u64);
+    crate::serial::print(b"] ");
+}
+
+/// Let a command go on: the programs that the shell started for it and all
+/// that share a job with one of them. Jobs that a shell among them halted
+/// itself stay halted, because that shell decides about them.
+unsafe fn go_on(aside: u8) {
+    let mut jobs = [0usize; 8];
+    let mut count = 0usize;
+    for program in threads().filter(|program| program.aside == aside && program.parent == SHELL_NUMBER) {
+        if jobs.iter().take(count).all(|&job| job != program.job) {
+            if let Some(slot) = jobs.get_mut(count) {
+                *slot = program.job;
+                count = count.wrapping_add(1);
+            }
+        }
+    }
+    for program in threads().filter(|program| program.aside == aside) {
+        if jobs.iter().take(count).any(|&job| job == program.job) {
+            program.notify(crate::signal::CONTINUE, false);
+        }
+    }
+}
+
+/// The command in front has halted. The shell keeps it under a number and
+/// shows its prompt again. False if that cannot be: then the command goes on.
+unsafe fn set_aside() -> bool {
+    let table = &mut *addr_of_mut!(ASIDE);
+    let place = (0..ASIDES).find(|&place| PARKABLE && table.get(place).is_some_and(|kept| !kept.used));
+    let Some((place, slot)) = place.and_then(|place| Some((place, table.get_mut(place)?))) else {
+        if PARKABLE {
+            crate::serial::print(b"note: this command runs on, because eight others wait already. See jobs\r\n");
+        }
+        go_on(0);
+        return false;
+    };
+    let terminal = &mut *addr_of_mut!(crate::handles::TERMINAL);
+    let (title, length) = *addr_of_mut!(TYPED);
+    let kept = Kept { used: true, told: true, front: terminal.front, mode: terminal.mode, title, length, ..Kept::NONE };
+    let number = place.wrapping_add(1);
+    for program in threads().filter(|program| program.aside == 0) {
+        program.aside = number as u8;
+    }
+    terminal.front = 0;
+    *slot = kept;
+    bracket(number);
+    crate::serial::print(b"paused: ");
+    crate::serial::print(slot.title());
+    crate::serial::print(b"\r\n    fg goes on with it, bg lets it run behind the prompt\r\n");
+    true
+}
+
+/// The shell's commands for what it keeps aside: jobs lists it, fg brings one
+/// back to the front, bg lets one run on behind the prompt. Returns nothing
+/// for other commands, one when all is said, two if the shell has to wait for
+/// the command that is in front again.
+pub unsafe fn jobs(line: &[u8]) -> Option<usize> {
+    let mut words = line.split(|&byte| byte == b' ').filter(|word| !word.is_empty());
+    let command = words.next()?;
+    if !matches!(command, b"jobs" | b"fg" | b"bg") {
+        return None;
+    }
+    let which = words.next();
+    if words.next().is_some() || command == b"jobs" && which.is_some() {
+        crate::serial::print(b"usage: jobs, fg [NUMBER] or bg [NUMBER]\r\n");
+        return Some(1);
+    }
+    let table = &mut *addr_of_mut!(ASIDE);
+    if command == b"jobs" {
+        let mut any = false;
+        for (place, kept) in (0..ASIDES).zip(table.iter()).filter(|(_, kept)| kept.used && !kept.over) {
+            let number = place.wrapping_add(1);
+            let resting = threads().filter(|program| usize::from(program.aside) == number && program.parent == SHELL_NUMBER).all(|program| program.halted != 0);
+            bracket(number);
+            crate::serial::print(if resting { b"paused   ".as_slice() } else { b"running  " });
+            crate::serial::print(kept.title());
+            crate::serial::print(b"\r\n");
+            any = true;
+        }
+        if !any {
+            crate::serial::print(b"No command is paused or runs behind the prompt.\r\n");
+        }
+        return Some(1);
+    }
+    // The number that was given, also as %2, or the newest of them.
+    let place = match which.map(|word| word.strip_prefix(b"%").unwrap_or(word)) {
+        Some(&[digit @ b'1'..=b'8']) => Some(usize::from(digit.wrapping_sub(b'1'))),
+        Some(_) => None,
+        None => (0..ASIDES).rev().find(|&place| table.get(place).is_some_and(|kept| kept.used && !kept.over)),
+    };
+    let Some((place, kept)) = place.and_then(|place| Some((place, table.get_mut(place)?))).filter(|(_, kept)| kept.used && !kept.over) else {
+        crate::serial::print(b"error: no such command. jobs lists those that are paused\r\n");
+        return Some(1);
+    };
+    let number = place.wrapping_add(1);
+    if command == b"bg" {
+        go_on(number as u8);
+        kept.told = false;
+        bracket(number);
+        crate::serial::print(b"runs behind the prompt: ");
+        crate::serial::print(kept.title());
+        crate::serial::print(b"\r\n");
+        return Some(1);
+    }
+    // It gets the keyboard back, and the terminal as it left it.
+    crate::handles::front(kept.front, &kept.mode);
+    let ending = &mut *addr_of_mut!(ENDING);
+    (ending.group, ending.result, ending.used) = (0, 0, 0);
+    PARKABLE = true;
+    for program in threads().filter(|program| usize::from(program.aside) == number) {
+        program.aside = 0;
+    }
+    go_on(0);
+    crate::serial::print(kept.title());
+    crate::serial::print(b"\r\n");
+    // It is the command in front again, with its name.
+    TYPED = (kept.title, kept.length);
+    *kept = Kept::NONE;
+    Some(2)
+}
+
+/// Before a prompt: what happened to the commands aside since the last one.
+pub unsafe fn notes() {
+    let table = &mut *addr_of_mut!(ASIDE);
+    for (place, kept) in (0..ASIDES).zip(table.iter_mut()).filter(|(_, kept)| kept.used) {
+        let number = place.wrapping_add(1);
+        if kept.over {
+            bracket(number);
+            let result = kept.result;
+            crate::serial::print(match result {
+                1 => b"done: ".as_slice(),
+                exit if (EXITED..SIGNALED).contains(&exit) => b"ended with exit code ",
+                _ if matches!(result ^ SIGNALED, 2 | 9 | 15) => b"ended: ",
+                _ => b"stopped by a fault or signal: ",
+            });
+            if (EXITED..SIGNALED).contains(&result) {
+                crate::folders::number((result & 0xffff_ffff) as u64);
+                crate::serial::print(b": ");
+            }
+            crate::serial::print(kept.title());
+            crate::serial::print(b"\r\n");
+            *kept = Kept::NONE;
+            continue;
+        }
+        let resting = threads().filter(|program| usize::from(program.aside) == number && program.parent == SHELL_NUMBER).all(|program| program.halted != 0);
+        if resting && !kept.told {
+            bracket(number);
+            crate::serial::print(b"paused: ");
+            crate::serial::print(kept.title());
+            crate::serial::print(b"\r\n");
+        }
+        kept.told = resting;
+    }
 }
 /// One bit per occupied child slot.
 pub unsafe fn children() -> u32 {
@@ -577,8 +924,9 @@ pub unsafe fn idle() {
 
 unsafe fn ready(task: usize) -> bool {
     match task {
-        0 if WATCHING => !running() || crate::input::count() != SEEN || crate::home::overdue(),
-        0 => !SHELL_WAITING || running() || crate::input::pending(),
+        0 if WATCHING => !running() || crate::input::count() != SEEN || crate::home::overdue() || resting(),
+        // At its prompt the shell also saves what programs behind it wrote.
+        0 => !SHELL_WAITING || running() || crate::input::pending() || busy() && crate::home::overdue(),
         DESKTOP => {
             let seat = &*addr_of_mut!(SEAT);
             desktop_running()
@@ -587,6 +935,8 @@ unsafe fn ready(task: usize) -> bool {
                     || crate::task::ticks() >= seat.deadline)
         }
         _ => match (*addr_of_mut!(CHILDREN)).get_mut(task.wrapping_sub(1)).and_then(|c| c.space.as_mut()) {
+            // A halted program waits for the signal to go on, or for its end.
+            Some(Memory::Foreign(program)) if program.halted != 0 => false,
             Some(Memory::Foreign(program)) => {
                 program.due() != 0
                     || (program.pending | program.signals) & program.awaited != 0
@@ -597,10 +947,7 @@ unsafe fn ready(task: usize) -> bool {
                         Wait::Keys => (*addr_of_mut!(crate::handles::TERMINAL)).ready(),
                         Wait::Take(pipe) => crate::handles::filled(pipe),
                         Wait::Give(pipe) => crate::handles::roomy(pipe),
-                        Wait::Child(wanted) => {
-                            let group = program.group;
-                            (*addr_of_mut!(ENDED)).iter().any(|e| e.0 != 0 && e.1 == group && (wanted == 0 || e.0 == wanted)) || !family(group, wanted)
-                        }
+                        Wait::Child(child, job, options) => news(program.group, child, job, usize::from(options)),
                         Wait::Change(seen, keys) => crate::handles::CHANGES != seen || keys && crate::input::pending(),
                     }
             }
@@ -693,7 +1040,10 @@ pub unsafe fn print(data: &[u8]) -> usize {
 // load releases every unpublished space before the next timer can select it.
 unsafe fn reset_children() {
     for c in &mut *addr_of_mut!(CHILDREN) {
-        *c = Child::EMPTY_SLOT;
+        // A command that the shell keeps aside is no part of the one in front.
+        if !c.program().is_some_and(|program| program.aside != 0) {
+            *c = Child::EMPTY_SLOT;
+        }
     }
 }
 
@@ -704,6 +1054,11 @@ unsafe fn load(
     args: &[u8],
 ) -> bool {
     if index >= SLOTS {
+        reset_children();
+        return false;
+    }
+    if (*addr_of_mut!(CHILDREN)).get(index).is_none_or(|c| c.space.is_some()) {
+        // A program that the shell keeps aside sits here.
         reset_children();
         return false;
     }
@@ -828,6 +1183,11 @@ unsafe extern "win64" fn switch(frame: *mut Context, fault: usize) {
     // The notes about a program can only be read there.
     while let Some(program) = foreign() {
         match crate::signal::deliver(program, &mut *frame) {
+            Ok(()) if program.halted != 0 => {
+                // It rests where it is until someone lets it go on.
+                halted(program.parent);
+                turn(frame, 0);
+            }
             Ok(()) => {
                 let (fs, gs) = program.bases;
                 set_bases(fs, gs);
@@ -917,7 +1277,7 @@ unsafe fn turn(frame: *mut Context, fault: usize) {
     }
     match previous {
         0 => {
-            if !yielding && !running() && !desktop_running() {
+            if !yielding && !busy() && !desktop_running() {
                 return;
             }
             copy_nonoverlapping(frame, addr_of_mut!(SHELL), 1);

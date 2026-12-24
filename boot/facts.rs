@@ -229,8 +229,9 @@ pub unsafe fn text(path: &Path) -> Option<Text> {
                 }
             });
             let number = thread.unwrap_or(group);
-            let state: &[u8] = if busy { b"R" } else { b"S" };
             schedule::each(&mut |other| if other.group == group {
+                // It works, sleeps, or was halted until someone lets it go on.
+                let state: &[u8] = if other.halted != 0 { b"T" } else if busy { b"R" } else { b"S" };
                 let title = other.program;
                 let title = title.name();
                 let title = title.get(..title.len().min(15)).unwrap_or_default();
@@ -239,7 +240,7 @@ pub unsafe fn text(path: &Path) -> Option<Text> {
                         // The numbers of the program, of the one that started it, of its group and
                         // of its session, no terminal, then faults and times in hundredths of a second.
                         out.number(number).push(b" (").push(title).push(b") ").push(state).push(b" ").number(other.parent);
-                        out.push(b" ").number(group).push(b" ").number(group).push(b" 0 -1 0 0 0 0 0 ");
+                        out.push(b" ").number(other.job).push(b" ").number(other.session).push(b" 0 -1 0 0 0 0 0 ");
                         out.number(spent.checked_div(cycles).unwrap_or(0) as usize).push(b" 0 0 0 20 0 ").number(count).push(b" 0 ");
                         out.number(hundredths(other.born)).push(b" ");
                         out.number(other.pages.wrapping_mul(4096)).push(b" ").number(other.pages);
@@ -250,7 +251,11 @@ pub unsafe fn text(path: &Path) -> Option<Text> {
                         out.number(other.pages).push(b" ").number(other.pages).push(b" 0 0 0 ").number(other.pages).push(b" 0\n");
                     }
                     b"status" => {
-                        out.push(b"Name:\t").push(title).push(b"\nState:\t").push(if busy { b"R (running)" } else { b"S (sleeping)" });
+                        out.push(b"Name:\t").push(title).push(b"\nState:\t").push(match state {
+                            b"T" => b"T (stopped)".as_slice(),
+                            b"R" => b"R (running)",
+                            _ => b"S (sleeping)",
+                        });
                         out.push(b"\nTgid:\t").number(group).push(b"\nPid:\t").number(number);
                         out.push(b"\nPPid:\t").number(other.parent).push(b"\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t").number(other.pages.wrapping_mul(4));
                         out.push(b" kB\nVmRSS:\t").number(other.pages.wrapping_mul(4)).push(b" kB\nThreads:\t").number(count).push(b"\n");

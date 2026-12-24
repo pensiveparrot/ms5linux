@@ -32,7 +32,7 @@ The goal is a daily driver with a quiet black and red desktop, its own productiv
 - **A terminal that programs can draw on.** Sixteen colors, bold and underlined letters, frames whose lines meet, a cursor that goes anywhere and a second screen for programs that take the whole window. Vim, nano, `less` and the colored prompt of Python work in the Terminal window and in the text console.
 - **Three ways to run it**: a live ISO that keeps everything in memory, a ready disk that keeps your files, and an installer for an empty virtual disk.
 - **Recovery** with a rescue ISO and with tools on the host that read, check and repair a stopped disk.
-- **Programs made for other systems.** Command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. Linux programs start other programs and use threads, signals, clocks, pipes and shared libraries: the unchanged Bash, Python, SQLite, Vim and Go programs work.
+- **Programs made for other systems.** Command-line programs for Linux, Windows and macOS run as they are, each in its own protected memory. Linux programs start other programs and use threads, signals, clocks, pipes and shared libraries: the unchanged Bash, Python, SQLite, Vim and Go programs work. Ctrl+Z pauses a program, and `fg` and `bg` take it up again.
 - **Virtual machine plans** that you create and review in the guest and turn into stopped machines on the host.
 
 Not there yet: login and accounts, permissions, encryption, sound, network, printing, a browser, a screen reader, running virtual machines from the desktop, and foreign programs with windows or networks. [Limits](#limits) has the full list.
@@ -211,7 +211,9 @@ ms5linux runs complete command-line programs of other systems as they are: ELF f
 - Double-click a program in Files, or type its path in Terminal, such as `Programs/hello-linux` or `./tool.exe "two words"`. A program in `/home/Programs` or in a `bin` folder of `/home/Linux` starts by its name alone.
 - Programs join pipelines with the commands of the shell and with each other: `Programs/hello-linux one | grep one`, `cat name.txt | Programs/hello-macos`, `jq . data.json > pretty.json`.
 - **Ctrl+C** stops what runs in front. If a program fails, only that program ends, and the shell says why. [Task Manager](#task-manager) lists every program and ends the one you select.
+- **Ctrl+Z** pauses what runs in front and gives you the prompt back. `fg` goes on with it, `bg` lets it run on behind the prompt, and `jobs` lists what is paused or runs behind. [Pausing and resuming](#pausing-and-resuming) shows it.
 - Linux programs start other programs, run threads, catch signals, set alarms and clocks, and talk through pipes. A text file that begins with `#!` runs with the interpreter that it names.
+- Linux shells such as Bash pause and resume their own commands: they put each command into a job, give it the keyboard and hear when it halts.
 - They [color their text and draw the whole window](#terminal), so editors such as Vim and nano work.
 - They find each other in `/proc`, as on Linux: every program and thread with its state, memory, arguments and processor time. `ps`, `top` and htop show them.
 - A program sees your home folder and the terminal, nothing else of the system.
@@ -249,12 +251,12 @@ ms5linux contains none of these programs and none of their code. They are downlo
 | Program | Made for | Result |
 | --- | --- | --- |
 | `hello-linux`, `hello-windows.exe`, `hello-macos` | Linux, Windows, macOS | Arguments, keyboard, files, 48 MB of memory, pipelines, exit codes and four kinds of crashes work. The same `.exe` runs on Windows 11 |
-| `tools/programs_smoke.py` checker | Linux | 137 of 137 checks of files, folders, memory, time, rights, pipes, child processes, threads, signals, clocks, the terminal and `/proc` pass |
+| `tools/programs_smoke.py` checker | Linux | 164 of 164 checks of files, folders, memory, time, rights, pipes, child processes, threads, signals, clocks, the terminal, `/proc` and jobs that halt and go on pass |
 | BusyBox 1.38.0 of Alpine Linux | Linux | Shell scripts with pipes, loops, traps, background jobs, `timeout`, `gzip` and `zcat`, `tar`, `find`, `awk`, `sed`, `xargs`, `ps`, `free`, `df` and `dd` |
-| Bash 5.3.9 of Alpine Linux | Linux | Arrays, brace expansion and `<(...)` |
+| Bash 5.3.9 of Alpine Linux | Linux | Arrays, brace expansion and `<(...)`. Ctrl+Z, `jobs`, `bg` and `fg` of Bash itself work on the commands that it starts |
 | Python 3.14.11 of Alpine Linux | Linux | `json`, `hashlib`, `subprocess`, `threading`, `tempfile` and `sqlite3`. The prompt colors what you type |
 | SQLite 3.54.1 and Lua 5.4.9 of Alpine Linux | Linux | Tables in a file, queries, scripts. `.mode box` draws tables with frames |
-| Vim 9.2, GNU nano 9.4 and `vi` of BusyBox, from Alpine Linux | Linux | Open a file, type, save and leave. They draw the whole window and give it back |
+| Vim 9.2, GNU nano 9.4 and `vi` of BusyBox, from Alpine Linux | Linux | Open a file, type, save and leave. They draw the whole window and give it back. Vim pauses with Ctrl+Z and draws itself again after `fg` |
 | `less` 710 and `top` of BusyBox, from Alpine Linux | Linux | Page through a file, watch the programs that run |
 | htop 3.5.3 of Alpine Linux | Linux | Lists programs and threads with their memory, state and processor time. The meters follow a busy program |
 | [yq](https://github.com/mikefarah/yq) 4.55.1 and [fzf](https://github.com/junegunn/fzf) 0.76.0, official builds in Go | Linux | Read YAML, write JSON, filter lists. Go starts several threads |
@@ -321,9 +323,9 @@ Tab, Shift+Tab, Enter, Space and Esc reach and use every control. Focus always h
 
 ### Task Manager
 
-![Processor, memory, tasks and devices](docs/images/monitor.png)
+![Processor, memory, the programs and devices: one program works, one is paused](docs/images/monitor.png)
 
-Task Manager draws processor and memory use and lists every program that runs, with its memory and whether it works or waits. Select one and click **End task** to stop it. Next to the list are uptime, device interrupts and lost input events. **Ctrl+Shift+Esc** opens it from anywhere.
+Task Manager draws processor and memory use and lists every program that runs, with its memory and whether it works, waits or is paused. Select one and click **End task** to stop it. Next to the list are uptime, device interrupts and lost input events. **Ctrl+Shift+Esc** opens it from anywhere.
 
 ### When something crashes
 
@@ -437,6 +439,51 @@ ms5p
 42
 ~~~
 
+#### Pausing and resuming
+
+![A paused program goes on behind the prompt](docs/images/jobs.png)
+
+**Ctrl+Z** pauses the Linux, Windows or macOS program in front. The shell keeps it under a number and shows its prompt again. The program keeps its memory and its open files, and uses no processor time while it is paused.
+
+~~~text
+~ ms5> Programs/hello-linux count
+Counting to eight billion. Ctrl+Z pauses me.
+1 billion
+^Z
+[1] paused: Programs/hello-linux count
+    fg goes on with it, bg lets it run behind the prompt
+~ ms5> jobs
+[1] paused   Programs/hello-linux count
+~ ms5> bg
+[1] runs behind the prompt: Programs/hello-linux count
+~ ms5> 2 billion
+3 billion
+4 billion
+5 billion
+6 billion
+7 billion
+8 billion
+Counted to eight billion.
+
+[1] done: Programs/hello-linux count
+~ ms5>
+~~~
+
+| Command | What it does |
+| --- | --- |
+| `jobs` | Lists the commands that are paused or run behind the prompt, with their numbers |
+| `fg`, `fg 2` | Goes on with the newest command, or with number 2, in front. It gets the keyboard and the terminal back as it left them, so an editor draws itself again |
+| `bg`, `bg 2` | Lets it run on behind the prompt while you type other commands |
+
+- Before a prompt the shell says what happened behind it: `[1] done`, `[1] ended with exit code 3`, or `[1] paused` when a program behind the prompt wanted to read the keyboard or to take over the window, as an editor does. `fg` gives it both.
+- To end a paused command, bring it back with `fg` and press Ctrl+C, or select it in [Task Manager](#task-manager), where it is marked **Paused**, and click **End task**.
+- Text of a program behind the prompt appears where the cursor is, as in other shells.
+- Up to eight commands can wait. With eight, Ctrl+Z says so and the command runs on. Several programs with `|` between them are one command and pause together.
+- A command cannot be paused while the shell waits for its text: `program > file`, or `program | sort`. Ctrl+Z says so and the command runs on. Ctrl+C still stops it.
+- `fg %2` means the same as `fg 2`, as other shells write it.
+- `shutdown` ends paused commands with everything else. What they had written is saved first, and while they run behind the prompt it is saved within a second.
+- In Bash, the same keys and commands belong to Bash and work on what Bash started.
+
 `pair PROGRAM ... | PROGRAM ...` runs two programs side by side in separate address spaces. `mem`, `irqs` and `ticks` show free memory, interrupts and the timer. `trace` lists every call of the Linux programs that run after it on the serial line, with the names of the files and the answers, until you type it again. That shows what a program misses when it gives up without a word. [Add your own program](BOOT.md#adding-a-native-program) to a new disk without rebuilding the kernel.
 
 ### Settings files
@@ -479,6 +526,7 @@ Choose **Text console** in the launch menu or type `console`. `desktop` or F7 go
 | Alt+F2 | Type a Unicode number |
 | F5, F6, F7 in the text console | Shortcuts, settings files, desktop |
 | Shift+Page Up, Shift+Page Down in Terminal and the text console | Older lines, newer lines |
+| Ctrl+C, Ctrl+Z in Terminal and the text console | Stop, pause the program in front |
 
 ## Disks, backups and recovery
 
@@ -607,6 +655,7 @@ The tests are part of the design:
 - One window per application. All windows share one process, so a crash closes them all.
 - Foreign programs are for x86-64 and the command line, without networks. [The list](#linux-windows-and-macos-programs) says what is missing.
 - The terminal has sixteen colors and gives programs no pointer. It keeps 1024 lines that scrolled away, in the width that they had.
+- The shell keeps up to eight commands paused or behind the prompt. A command whose text goes into a file or into a filter of the shell cannot be paused.
 - No sound, network, printing, screen reader or animations that can be reduced.
 - Text on screen covers ASCII, Latin-1, Greek and modern Hangul.
 - Disks hold up to 64 GiB. Paths take up to 512 bytes and 32 levels.

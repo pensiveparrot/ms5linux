@@ -74,18 +74,31 @@ pub struct Terminal {
     plain: Parser,
     /// Flags for input, output, the line and the rest, as Linux stores them.
     pub mode: [u8; 36],
+    /// The job whose programs read the keyboard and get Ctrl+C and Ctrl+Z.
+    /// Zero while the shell of the system has it.
+    pub front: usize,
 }
-/// Lines, echo and the usual control keys.
-const USUAL: [u8; 36] = [0, 5, 0, 0, 5, 0, 0, 0, 0xbf, 0, 0, 0, 0x3b, 0x8a, 0, 0, 0, 3, 28, 8, 21, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-pub static mut TERMINAL: Terminal = Terminal { line: [0; 1024], typed: 0, taken: 0, complete: false, plain: Parser::NEW, mode: USUAL };
+/// Lines, echo and the usual control keys: Ctrl+C, Ctrl+\, Backspace, Ctrl+U,
+/// Ctrl+D, and Ctrl+Z in the eleventh place.
+const USUAL: [u8; 36] = [0, 5, 0, 0, 5, 0, 0, 0, 0xbf, 0, 0, 0, 0x3b, 0x8a, 0, 0, 0, 3, 28, 8, 21, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0, 0];
+pub static mut TERMINAL: Terminal = Terminal { line: [0; 1024], typed: 0, taken: 0, complete: false, plain: Parser::NEW, mode: USUAL, front: 0 };
 
 /// Another command begins.
 pub unsafe fn begin() {
     let terminal = &mut *addr_of_mut!(TERMINAL);
     (terminal.typed, terminal.taken, terminal.complete, terminal.plain, terminal.mode) = (0, 0, false, Parser::NEW, USUAL);
+    terminal.front = 0;
     // Whatever the last command did to the terminal ends here.
     crate::console::calm();
     end();
+}
+
+/// A command comes back to the front. Its job gets the keyboard, and the
+/// terminal the mode that the command had left it in.
+pub unsafe fn front(job: usize, mode: &[u8; 36]) {
+    let terminal = &mut *addr_of_mut!(TERMINAL);
+    (terminal.typed, terminal.taken, terminal.complete, terminal.plain) = (0, 0, false, Parser::NEW);
+    (terminal.mode, terminal.front) = (*mode, job);
 }
 
 /// Files that lost their name while they were open wait here for their end.
@@ -130,7 +143,8 @@ pub unsafe fn renamed(from: &Path, to: &Path) {
 /// Nobody writes any more. Save everything and return the memory.
 pub unsafe fn end() -> bool {
     let folder = Path::from(HIDDEN);
-    if look(&folder).is_ok() {
+    // A command that the shell keeps aside may still have such files open.
+    if !crate::schedule::kept() && look(&folder).is_ok() {
         let _ = home::volume().remove(inside(&folder).unwrap_or_default(), true);
     }
     let fine = home::settle();
@@ -143,6 +157,10 @@ impl Terminal {
     /// Does Ctrl+C interrupt programs instead of being read by them?
     pub fn interrupts(&self) -> bool {
         self.mode[12] & 1 != 0
+    }
+    /// Does Ctrl+Z halt programs? A program can turn that key off alone.
+    pub fn pauses(&self) -> bool {
+        self.interrupts() && self.mode[27] == 26
     }
     fn lines(&self) -> bool {
         self.mode[12] & 2 != 0
@@ -847,6 +865,15 @@ impl State {
     /// them, as a terminal delivers them.
     unsafe fn keys(&mut self, to: usize, size: usize, hasty: bool) -> Result<Outcome, Problem> {
         let terminal = &mut *addr_of_mut!(TERMINAL);
+        // The keyboard belongs to one job at a time. A program of another one
+        // halts until it gets the keyboard, unless it refuses to.
+        if self.job != terminal.front || self.aside != 0 {
+            if self.handlers.get(crate::signal::KEYBOARD - 1).is_some_and(|handler| handler.address == 1) {
+                return Err(Broken);
+            }
+            crate::schedule::send_job(self.job, crate::signal::KEYBOARD);
+            return Ok(Outcome::Again(Wait::Keys));
+        }
         let lines = terminal.lines();
         while !terminal.complete {
             let Some(event) = input::next() else {
@@ -860,8 +887,12 @@ impl State {
             // Marks and keys that are no letters have numbers from 256 to 1023.
             let letter = bytes.get(..length).filter(|_| matches!(event, 32..=126 | 128..=255 | 1024..));
             let other = if event & !0xff == input::OTHER as usize { crate::term::key(event as u8, crate::console::arrows()) } else { b"" };
-            if matches!(event, 3 | 28) && terminal.interrupts() {
-                print(if event == 3 { b"^C\r\n" } else { b"^\\\r\n" });
+            if matches!(event, 3 | 28) && terminal.interrupts() || event == 26 && terminal.pauses() {
+                print(match event {
+                    3 => b"^C\r\n".as_slice(),
+                    26 => b"^Z\r\n",
+                    _ => b"^\\\r\n",
+                });
                 (terminal.typed, terminal.taken) = (0, 0);
                 crate::schedule::interrupt(event);
                 return Ok(Outcome::Again(Wait::Keys));

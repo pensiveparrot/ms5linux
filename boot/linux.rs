@@ -153,9 +153,32 @@ unsafe fn give_small(state: &mut State, to: usize, value: usize) -> Result<usize
     state.write(to, &(value as u32).to_le_bytes()).map(|()| 0).ok_or(Problem::Address)
 }
 
+/// Does this thread hold a signal back, or does the program ignore it?
+fn refuses(state: &Program, number: usize) -> bool {
+    let bit = 1u64.wrapping_shl((number as u32).wrapping_sub(1));
+    state.mask & bit != 0 || state.handlers.get(number.wrapping_sub(1)).is_some_and(|handler| handler.address == 1)
+}
+
+/// Is this a handle of the terminal, used by a program that does not have
+/// the keyboard: one of another job, or one behind the prompt of the shell?
+unsafe fn behind(state: &mut Program, handle: usize) -> bool {
+    let front = (*addr_of_mut!(handles::TERMINAL)).front;
+    (state.job != front || state.aside != 0) && state.file(handle).is_ok_and(|file| matches!(file.kind, handles::KEYS | handles::SCREEN))
+}
+
 unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outcome, Problem> {
     let mut text = [0u8; 512];
     Ok(Done(match call {
+        // The terminal belongs to the job that has the keyboard. Reading it
+        // from behind halts a program (handles.rs), and one that will not be
+        // halted gets an error instead.
+        0 | 19 if behind(state, a[0]) && refuses(state, crate::signal::KEYBOARD) => return Err(Problem::Broken),
+        // Changing its mode from behind halts the program too, until it is in
+        // front. One that will not be halted may go ahead, as on Linux.
+        16 if matches!(a[1], 0x5402..=0x5404) && behind(state, a[0]) && !refuses(state, crate::signal::SCREEN) => {
+            schedule::send_job(state.job, crate::signal::SCREEN);
+            return Ok(Again(Wait::Nothing));
+        }
         // --- Files -------------------------------------------------------
         0 => return state.get(a[0], a[1], a[2], None),
         17 => return state.get(a[0], a[1], a[2], Some(a[3] as u64)),
@@ -475,14 +498,43 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
             state.clear = a[0];
             state.id
         }
-        111 | 121 | 124 | 112 => 100,
+        // Jobs and sessions. A program sets the job of itself or of a child,
+        // and may begin a session of its own if it does not lead a job.
+        111 => state.job,
+        121 | 124 => {
+            let (job, session) = if a[0] == 0 { (state.job, state.session) } else { schedule::membership(a[0]).ok_or(Problem::NoProgram)? };
+            if call == 121 { job } else { session }
+        }
+        109 => {
+            let target = if a[0] == 0 { state.group } else { a[0] };
+            if (a[1] as i32) < 0 {
+                return Err(Problem::Invalid);
+            }
+            let job = if a[1] == 0 { target } else { a[1] };
+            schedule::regroup(state.group, target, job).then_some(0).ok_or(Problem::NoProgram)?
+        }
+        112 => {
+            if state.job == state.group {
+                return Err(Problem::NotAllowed);
+            }
+            (state.job, state.session) = (state.group, state.group);
+            state.group
+        }
         56..=58 => return start(state, if call == 56 { a } else { [17, 0, 0, 0, 0, 0] }),
         59 => return replace(state, a),
         60 => return Ok(Exit(a[0] & 255)),
         231 => return Ok(End(a[0] & 255)),
         61 => {
-            let wanted = if a[0] as i32 > 0 { a[0] } else { 0 };
-            if let Some((id, status)) = schedule::reap(state.group, wanted) {
+            // One child, any child, or any child of a job: its own job for
+            // zero, another one for a number below zero. Option 1 does not
+            // wait, 2 also hears of children that halted, 8 of those that go on.
+            let (child, job) = match a[0] as i32 {
+                -1 => (0, 0),
+                0 => (0, state.job),
+                number if number > 0 => (number as usize, 0),
+                number => (0, number.unsigned_abs() as usize),
+            };
+            if let Some((id, status)) = schedule::reap(state.group, child, job, a[2]) {
                 if a[1] != 0 {
                     give_small(state, a[1], status)?;
                 }
@@ -490,12 +542,12 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
                     state.write(a[3], &[0; 144]).ok_or(Problem::Address)?;
                 }
                 id
-            } else if !schedule::family(state.group, wanted) {
+            } else if !schedule::family(state.group, child, job) {
                 return Err(Problem::NoChild);
             } else if a[2] & 1 != 0 {
                 0
             } else {
-                return Ok(Again(Wait::Child(wanted)));
+                return Ok(Again(Wait::Child(child, job, a[2] as u8 & 10)));
             }
         }
         62 | 200 | 234 => {
@@ -503,7 +555,14 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
             if number > 64 {
                 return Err(Problem::Invalid);
             }
-            schedule::send(target as i32 as isize, number, call != 62).then_some(0).ok_or(Problem::NoProgram)?
+            // To a program, a thread, all programs, or with zero and numbers
+            // below minus one to the programs of a job.
+            let found = match target as i32 {
+                0 if call == 62 => schedule::send_job(state.job, number),
+                job if job < -1 && call == 62 => schedule::send_job(job.unsigned_abs() as usize, number),
+                target => schedule::send(target as isize, number, call != 62),
+            };
+            found.then_some(0).ok_or(Problem::NoProgram)?
         }
         13 => {
             let place = a[0].wrapping_sub(1);
@@ -786,7 +845,7 @@ unsafe fn serve(state: &mut Program, call: usize, a: [usize; 6]) -> Result<Outco
             0
         }
         // There are no owners or modes, and hints about scheduling are ignored.
-        73 | 90..=94 | 105 | 106 | 109 | 113..=117 | 119 | 135 | 141 | 149 | 150 | 157 | 203 | 221 | 260 | 268 | 273 | 309 => 0,
+        73 | 90..=94 | 105 | 106 | 113..=117 | 119 | 135 | 141 | 149 | 150 | 157 | 203 | 221 | 260 | 268 | 273 | 309 => 0,
         // A file has one name.
         86 | 133 | 161 | 165 | 166 | 265 => return Err(Problem::NotAllowed),
         // There is no network.
@@ -893,6 +952,20 @@ unsafe fn control(state: &mut State, a: [usize; 6]) -> Result<usize, Problem> {
             // Rows and columns of letters, then the points that they cover.
             let [columns, rows, width, height] = crate::console::extent();
             give(state, a[2], &[rows | columns << 16 | width << 32 | height << 48])?;
+        }
+        // Which job has the keyboard, to give it to another one, and the session.
+        0x540f if screen => {
+            give_small(state, a[2], terminal.front)?;
+        }
+        0x5410 if screen => {
+            let job = small(state, a[2])? as usize;
+            if job == 0 || job > i32::MAX as usize {
+                return Err(Problem::Invalid);
+            }
+            terminal.front = job;
+        }
+        0x5429 if screen => {
+            give_small(state, a[2], state.session)?;
         }
         0x541b => {
             let ready = state.ready(a[0])? & 1;
@@ -1244,6 +1317,7 @@ unsafe fn replace(state: &mut Program, a: [usize; 6]) -> Result<Outcome, Problem
     let mut new = loader::load(&path, &folder, arguments, settings).map_err(loader::problem)?;
     (new.group, new.id, new.parent, new.mask) = (state.group, state.group, state.parent, state.mask);
     (new.signals, new.pending) = (state.signals, state.pending);
+    (new.job, new.session, new.aside) = (state.job, state.session, state.aside);
     for (new, old) in new.handlers.iter_mut().zip(&state.handlers) {
         // Signals that were ignored stay ignored.
         new.address = (old.address == 1) as usize;

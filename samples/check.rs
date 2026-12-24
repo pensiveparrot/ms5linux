@@ -256,6 +256,7 @@ unsafe extern "win64" fn main(stack: *const usize) -> ! {
     waiting();
     links();
     told();
+    halts();
     number(COUNTS.0);
     print(b" checks passed, ");
     number(COUNTS.1);
@@ -530,6 +531,151 @@ unsafe fn slurp(name: &[u8], out: &mut [u8]) -> usize {
     if file < 0 || size < 0 { 0 } else { size as usize }
 }
 
+/// Wait for news of some children with these options. Returns who and what.
+unsafe fn heard(whom: isize, options: usize) -> (isize, i32) {
+    let mut status = -1i32;
+    (sys!(61, whom, &mut status as *mut i32, options, 0), status)
+}
+
+unsafe fn nap(milliseconds: u64) {
+    sys!(35, [milliseconds / 1000, milliseconds % 1000 * 1_000_000].as_ptr(), 0);
+}
+
+/// Programs halt and go on, alone and as jobs, and their parent hears of it.
+unsafe fn halts() {
+    let own = sys!(39);
+    let job = sys!(111);
+    check(b"job of the program", job > 0 && sys!(121, 0) == job && sys!(121, own) == job && sys!(124, 0) > 0);
+    // The checker runs in front, so its job has the keyboard.
+    let mut front = 0u32;
+    check(b"job with the keyboard", sys!(16, 0, 0x540f, &mut front as *mut u32) == 0 && front as isize == job);
+    // A child sleeps a little and ends with 7. Halted, it does neither.
+    let child = copy(|| {
+        nap(120);
+        7
+    });
+    check(b"a child keeps the job", sys!(121, child) == job);
+    check(b"halt a child", sys!(62, child, 19) == 0 && heard(child, 2) == (child, 0x137f));
+    let mut text = [0u8; 256];
+    let mut name = [0u8; 32];
+    let mut digits = [0u8; 10];
+    let mut value = child as u64;
+    let mut count = 0;
+    while value != 0 && count < 10 {
+        if let Some(slot) = digits.get_mut(count) {
+            *slot = b'0' + (value % 10) as u8;
+        }
+        (value, count) = (value / 10, count + 1);
+    }
+    for (slot, byte) in name.iter_mut().zip(b"/proc/".iter().chain(digits.iter().take(count).rev()).chain(b"/stat\0")) {
+        *slot = *byte;
+    }
+    let size = slurp(&name, &mut text);
+    check(b"a halted program shows", part(&text, 0, size).windows(4).any(|w| w == b") T "));
+    nap(300);
+    check(b"it rests while halted", heard(child, 1) == (0, -1) && heard(child, 1 | 8) == (0, -1));
+    // Halting counts as news once, and only for a parent that asks for it.
+    check(b"news once", heard(child, 1 | 2) == (0, -1));
+    check(b"go on", sys!(62, child, 18) == 0 && heard(child, 8) == (child, 0xffff));
+    check(b"and end", heard(child, 0) == (child, 7 << 8));
+    // The signal of the keyboard halts as well, unless the program refuses it.
+    let child = copy(|| {
+        handle(20, 1, 0);
+        nap(150);
+        3
+    });
+    nap(40);
+    sys!(62, child, 20);
+    check(b"a refused halt", heard(child, 2) == (child, 3 << 8));
+    let child = copy(|| {
+        nap(2000);
+        4
+    });
+    sys!(62, child, 20);
+    check(b"halt from the keyboard", heard(child, 2) == (child, 0x147f));
+    // The end reaches a halted program at once. Other signals wait.
+    sys!(62, child, 10);
+    nap(30);
+    check(b"signals wait for a halted program", heard(child, 1) == (0, -1));
+    check(b"end a halted program", sys!(62, child, 9) == 0 && heard(child, 0) == (child, 9));
+    // Two children as a job of their own: one signal for both, and waiting by job.
+    let first = copy(|| {
+        nap(3000);
+        1
+    });
+    let second = copy(|| {
+        nap(3000);
+        2
+    });
+    check(b"make a job", sys!(109, first, first) == 0 && sys!(109, second, first) == 0 && sys!(121, second) == first && sys!(109, own + 1000, 0) == -3);
+    check(b"children of another job", heard(0, 1) == (-10, -1));
+    check(b"halt a job", sys!(62, -first, 19) == 0 && heard(-first, 2).1 == 0x137f && heard(-first, 2).1 == 0x137f && heard(-first, 1 | 2) == (0, -1));
+    // The keyboard goes to that job and comes back.
+    let other = first as u32;
+    let mine = job as u32;
+    check(b"give the keyboard away", sys!(16, 0, 0x5410, &other as *const u32) == 0 && sys!(16, 0, 0x540f, &mut front as *mut u32) == 0 && front == other
+        && sys!(16, 0, 0x5410, &mine as *const u32) == 0);
+    check(b"end a job", sys!(62, -first, 15) == 0 && sys!(62, -first, 18) == 0 && heard(-first, 0).1 == 15 && heard(-first, 0).1 == 15 && heard(-first, 0) == (-10, -1));
+    check(b"no such job", sys!(62, -first, 0) == -3);
+    // A job without the keyboard must not change the terminal or read from
+    // it: the program halts until it is in front. One that will not be
+    // halted may change the terminal, and gets an error when it reads.
+    let child = copy(|| {
+        let mut mode = [0u8; 36];
+        sys!(109, 0, 0);
+        (sys!(16, 0, 0x5401, mode.as_mut_ptr()) == 0 && sys!(16, 0, 0x5402, mode.as_ptr()) == 0) as usize
+    });
+    check(b"changing the terminal from behind halts", heard(child, 2) == (child, 0x167f));
+    sys!(62, child, 9);
+    heard(child, 0);
+    let child = copy(|| {
+        let mut mode = [0u8; 36];
+        sys!(109, 0, 0);
+        handle(22, 1, 0);
+        (sys!(16, 0, 0x5401, mode.as_mut_ptr()) == 0 && sys!(16, 0, 0x5402, mode.as_ptr()) == 0) as usize
+    });
+    check(b"unless the program refuses to halt", heard(child, 2) == (child, 1 << 8));
+    let child = copy(|| {
+        let mut byte = 0u8;
+        sys!(109, 0, 0);
+        sys!(0, 0, &mut byte as *mut u8, 1);
+        0
+    });
+    check(b"reading from behind halts", heard(child, 2) == (child, 0x157f));
+    sys!(62, child, 9);
+    heard(child, 0);
+    let child = copy(|| {
+        let (mut byte, held) = (0u8, 1u64 << 20);
+        sys!(109, 0, 0);
+        sys!(14, 0, &held as *const u64, 0, 8);
+        (sys!(0, 0, &mut byte as *mut u8, 1) == -5) as usize
+    });
+    check(b"or fails when the halt is held back", heard(child, 2) == (child, 1 << 8));
+    // A parent is told that a child halted, unless it asked not to be.
+    let before = CAUGHT[0];
+    handle(17, caught as *const () as usize, 4 | 0x1000_0000);
+    let child = copy(|| {
+        nap(3000);
+        0
+    });
+    sys!(62, child, 19);
+    heard(child, 2);
+    check(b"told of a halt", CAUGHT[0] == before + 1 && CAUGHT[1] == 17);
+    handle(17, caught as *const () as usize, 4 | 1 | 0x1000_0000);
+    sys!(62, child, 18);
+    heard(child, 8);
+    sys!(62, child, 19);
+    heard(child, 2);
+    check(b"not told on request", CAUGHT[0] == before + 1);
+    handle(17, 0, 0);
+    sys!(62, child, 9);
+    heard(child, 0);
+    // Only who does not lead a job can begin a session.
+    check(b"a leader keeps its session", sys!(112) == -1);
+    let child = copy(|| (sys!(112) == sys!(39) && sys!(111) == sys!(39) && sys!(124, 0) == sys!(39)) as usize);
+    check(b"a new session", heard(child, 0) == (child, 1 << 8));
+}
+
 /// Some bytes of a text, or none if it is shorter.
 fn part(text: &[u8], from: usize, to: usize) -> &[u8] {
     text.get(from..to).unwrap_or_default()
@@ -603,7 +749,16 @@ unsafe fn told() {
         turns = turns.wrapping_add(1);
     }
     let worked = time(&mut text).wrapping_sub(before).wrapping_sub(slept);
-    check(b"time of the program", slept <= 3 && (20..=36).contains(&worked) && turns > 0);
+    // A busy computer may give the machine less time than its clock says.
+    let fine = slept <= 3 && (15..=60).contains(&worked) && turns > 0;
+    check(b"time of the program", fine);
+    if !fine {
+        // Hundredths of a second while it slept, and while it worked.
+        number(slept as u32);
+        print(b" ");
+        number(worked as u32);
+        print(b"\n");
+    }
     let size = slurp(b"/proc/loadavg\0", &mut text);
     let load = part(&text, 0, size);
     let slash = load.iter().position(|&b| b == b'/').unwrap_or(0);

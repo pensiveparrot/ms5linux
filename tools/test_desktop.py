@@ -1248,9 +1248,11 @@ class Windows(unittest.TestCase):
             self.assertIn("No programs. Start one in Terminal.", d.texts())
             d.ask("task 101 12 1 python3")
             d.ask("task 102 3 0 busybox")
+            # One that was paused with Ctrl+Z.
+            d.ask("task 103 5 2 vim")
             d.wait(70)
             texts = d.texts()
-            for text in ("python3", "12 MB  Running", "busybox", "3.0 MB  Waiting"):
+            for text in ("python3", "12 MB  Running", "busybox", "3.0 MB  Waiting", "vim", "5.0 MB  Paused"):
                 self.assertIn(text, texts)
             # Nothing is selected, so the button does nothing.
             d.click("End task")

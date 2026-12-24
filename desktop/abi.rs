@@ -147,7 +147,8 @@ pub struct Task {
     pub number: u32,
     pub parent: u32,
     pub threads: u32,
-    /// Not zero while one of its threads has something to do.
+    /// Zero while it waits for something, one while one of its threads works,
+    /// two while it is paused.
     pub busy: u32,
     pub bytes: u64,
     pub name: [u8; 32],

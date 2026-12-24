@@ -213,13 +213,13 @@ pub unsafe fn count() -> u16 {
     (*addr_of_mut!(INPUT)).tail
 }
 
-/// Look for Ctrl+C, if programs do not read it themselves, and for Ctrl+\ among
-/// the waiting events. Drops everything up to it.
-pub unsafe fn interrupted(both: bool) -> Option<usize> {
+/// Look for Ctrl+C and Ctrl+Z, if programs do not read them themselves, and
+/// for Ctrl+\ among the waiting events. Drops everything up to it.
+pub unsafe fn interrupted(both: bool, pause: bool) -> Option<usize> {
     let q = &mut *addr_of_mut!(INPUT);
     let (head, tail) = (q.head, q.tail);
     while let Some(event) = q.pop() {
-        if event == 28 || event == 3 && both {
+        if event == 28 || event == 3 && both || event == 26 && pause {
             return Some(event);
         }
     }

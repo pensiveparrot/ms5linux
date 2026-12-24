@@ -123,7 +123,14 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
             if crate::schedule::running() {
                 return usize::MAX;
             }
-            if crate::schedule::desktop_running() {
+            // The desktop, and programs that run behind the prompt, get the
+            // processor while the shell waits for a key.
+            if crate::schedule::desktop_running() || crate::schedule::busy() {
+                // What a program behind the prompt wrote is saved within a
+                // second, as it is while the shell waits for a command.
+                if crate::schedule::busy() && crate::home::overdue() {
+                    crate::home::settle();
+                }
                 crate::schedule::wait_shell();
                 return usize::MAX;
             }
@@ -141,8 +148,10 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
         }
         35 => {
             // Folder in front of the shell's prompt. Whatever the last
-            // command did to the terminal ends before it.
+            // command did to the terminal ends before it, and the shell tells
+            // what became of the commands that it keeps aside.
             crate::console::calm();
+            crate::schedule::notes();
             if let Some(root) = &*addr_of_mut!(ROOT) {
                 root.prompt();
             }
@@ -239,6 +248,10 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                         let Some(root) = &mut *addr_of_mut!(ROOT) else {
                             return usize::MAX;
                         };
+                        // Commands that are paused or run behind the prompt.
+                        if let Some(answer) = crate::schedule::jobs(line) {
+                            return answer;
+                        }
                         // Two asks the shell to wait for the program it started.
                         let known = root.folders(line);
                         return if crate::schedule::running() { 2 } else { known as usize };
@@ -262,6 +275,7 @@ unsafe extern "win64" fn dispatch(op: usize, ptr: usize, len: usize) -> usize {
                     "  rollback repair vm  vm wizard NAME  New plan    vm registry  Browse plans\r\n\r\n",
                     "apps run APP ARGS pair APP | APP calc A + B\r\n",
                     "./PROGRAM ARGS  Run a file made for Linux, Windows or macOS. Ctrl+C stops it\r\n",
+                    "Ctrl+Z pauses it  jobs lists paused ones  fg [N] goes on  bg [N] runs it behind\r\n",
                     "display [normal|large|contrast|color|save|load]\r\n",
                     "layout [us|uk|dvorak|greek|korean|save [NAME]|load] F1=us F2=Unicode F3=Greek F4=Korean irqs mem ticks trace probe-desktop probe probe-restart halt shutdown\r\n",
                 ).as_bytes()),

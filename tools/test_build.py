@@ -350,8 +350,9 @@ class Installer(unittest.TestCase):
             subprocess.run([linker, "-flavor", "link", "/entry:check", "/subsystem:console",
                             "/nodefaultlib", f"/out:{exe}", obj], check=True)
             # Every write and flush fails in six ways. That took 200 s on a busy
-            # host, since the installation holds the pictures and the samples.
-            subprocess.run([exe], check=True, timeout=600)
+            # host and 580 s on a very busy one, since the installation holds the
+            # pictures and the samples.
+            subprocess.run([exe], check=True, timeout=1200)
 
     def test_target_creation_is_exclusive(self):
         from prepare_target import prepare

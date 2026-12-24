@@ -43,6 +43,7 @@ def samples(shell, _):
         shell.until(b"ms5> ")
         talk(shell, f"Programs/{name}", ("What is your name? ", b"\x03"))
     say("cat guests.txt", "".join(f"Ada was here, says {s}.\r\n" for s in ("Linux", "macOS", "Windows")).rstrip())
+    paused(shell)
     say("Documents/", "error: this is a folder. cd enters it")
     say("./guests.txt", "error: this file is not a program")
     say("./missing", ABSENT)
@@ -70,6 +71,108 @@ def samples(shell, _):
         shell.ask("Programs/hello-windows.exe crash")
     if shell.ask("mem") != free:
         raise RuntimeError("programs kept memory")
+
+
+HINT = "    fg goes on with it, bg lets it run behind the prompt\r\n"
+NONE = "No command is paused or runs behind the prompt."
+
+
+def paused(shell):
+    """Ctrl+Z sets a command aside. jobs lists such commands, bg lets one run
+    on behind the prompt, fg brings one back, and all memory returns."""
+    say = shell.expect
+
+    def press(line, key, end=b"ms5> "):
+        """Start a command and press a key while it runs. Returns what it leaves."""
+        shell.conn.sendall(line.encode() + b"\r")
+        shell.until(line.encode() + b"\r\n")
+        time.sleep(.4)
+        shell.conn.sendall(key)
+        return shell.at_prompt(shell.until(end))
+    say("jobs", NONE)
+    # A program behind the prompt that wants the keyboard waits until it gets it.
+    line = "Programs/hello-linux"
+    shell.conn.sendall(line.encode() + b"\r")
+    shell.until(b"What is your name? ")
+    shell.conn.sendall(b"\x1a")
+    if f"^Z\r\n[1] paused: {line}\r\n{HINT}" not in shell.until(b"ms5> "):
+        raise RuntimeError("a program that reads the keyboard was not paused")
+    shell.conn.sendall(b"bg\r")
+    text = shell.until(b"ms5> ")
+    time.sleep(.5)
+    shell.conn.sendall(b"\r")
+    text += shell.until(b"ms5> ")
+    # It goes on, wants a key, and rests again. The shell says both.
+    if f"[1] runs behind the prompt: {line}\r\n" not in text or f"[1] paused: {line}\r\n" not in text:
+        raise RuntimeError("a program read the keyboard from behind the prompt")
+    shell.conn.sendall(b"fg\r")
+    shell.until(f"fg\r\n{line}\r\n".encode())
+    shell.conn.sendall(b"Eve\r")
+    if "Welcome, Eve!" not in shell.until(b"ms5> "):
+        raise RuntimeError("the program did not get the keyboard back")
+    free = shell.ask("mem")
+    # A program of each system rests where it is, and other commands run meanwhile.
+    listed = []
+    for number, name in enumerate(("hello-linux", "hello-macos", "hello-windows.exe"), 1):
+        line = f"Programs/{name} loop"
+        if press(line, b"\x1a") != f"^Z\r\n[{number}] paused: {line}\r\n{HINT}".rstrip():
+            raise RuntimeError(f"{name} was not paused")
+        listed.append(f"[{number}] paused   {line}")
+        say("jobs", "\r\n".join(listed))
+        say(f"Programs/{name} exit", "exit code 7")
+    say("Programs/hello-linux one | grep one", "Arguments: [one]")
+    # What prints into a file or for another command cannot wait.
+    note = "note: this command cannot be paused, because something waits for what it prints"
+    if press("Programs/hello-linux loop > kept.txt", b"\x1a", note.encode() + b"\r\n") != f"^Z\r\n{note}":
+        raise RuntimeError("a command with its output in a file was paused")
+    shell.conn.sendall(b"\x03")
+    shell.until(b"ms5> ")
+    # The second one comes back and ends. The newest of the rest is the third.
+    shell.conn.sendall(b"fg 2\r")
+    shell.until(b"fg 2\r\nPrograms/hello-macos loop\r\n")
+    shell.conn.sendall(b"\x03")
+    # Nothing of the pipeline that ran in between comes back with it.
+    if shell.at_prompt(shell.until(b"ms5> ")) != "^C":
+        raise RuntimeError("a command that came back left more than its end")
+    say("jobs", "\r\n".join(listed[::2]))
+    shell.conn.sendall(b"fg\r")
+    shell.until(b"fg\r\nPrograms/hello-windows.exe loop\r\n")
+    shell.conn.sendall(b"\x1a")
+    if shell.at_prompt(shell.until(b"ms5> ")) != f"^Z\r\n[2] paused: Programs/hello-windows.exe loop\r\n{HINT}".rstrip():
+        raise RuntimeError("a command that came back was not paused again")
+    say("bg %1", "[1] runs behind the prompt: Programs/hello-linux loop")
+    say("jobs", "[1] running  Programs/hello-linux loop\r\n[2] paused   Programs/hello-windows.exe loop")
+    say("fg 9", "error: no such command. jobs lists those that are paused")
+    say("fg 3", "error: no such command. jobs lists those that are paused")
+    say("jobs > kept.txt", "usage: jobs, fg [NUMBER] or bg [NUMBER]")
+    say("fg 1 2", "usage: jobs, fg [NUMBER] or bg [NUMBER]")
+    for number in (1, 2):
+        shell.conn.sendall(f"fg {number}\r".encode())
+        shell.until(b" loop\r\n")
+        shell.conn.sendall(b"\x03")
+        shell.until(b"ms5> ")
+    say("jobs", NONE)
+    # Work that goes on behind the prompt ends by itself. The shell says so
+    # before its next prompt.
+    line = "Programs/hello-linux count"
+    shell.conn.sendall(line.encode() + b"\r")
+    text = shell.until(*(f"{billions} billion\r\n".encode() for billions in range(1, 9)))
+    shell.conn.sendall(b"\x1a")
+    text += shell.until(b"ms5> ")
+    shell.conn.sendall(b"bg\r")
+    text += shell.until(b"Counted to eight billion.\r\n")
+    if f"[1] runs behind the prompt: {line}\r\n" not in text:
+        raise RuntimeError("bg did not say that the command runs on")
+    # It went on where it was paused: every step once, in its order.
+    if re.findall(r"(\d) billion\r\n", text) != list("12345678"):
+        raise RuntimeError("a paused program lost or repeated work")
+    time.sleep(.3)
+    shell.conn.sendall(b"\r")
+    if f"[1] done: {line}\r\n" not in shell.until(b"ms5> "):
+        raise RuntimeError("the shell did not tell that the command behind the prompt was done")
+    say("jobs", NONE)
+    if shell.ask("mem") != free:
+        raise RuntimeError("paused programs kept memory")
 
 
 # The text console: letters of 12 by 20 points, the first one at (24, 72).

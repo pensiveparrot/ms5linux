@@ -20,12 +20,24 @@ pub const INTERRUPT: usize = 2;
 pub const PIPE: usize = 13;
 pub const CHILD: usize = 17;
 pub const ALARM: usize = 14;
+/// Go on after a halt. The one from the keyboard that halts a program, and the
+/// one for a program that reads the keyboard while another one has it.
+pub const CONTINUE: usize = 18;
+pub const PAUSE: usize = 20;
+pub const KEYBOARD: usize = 21;
+/// For a program that changes the terminal while another one has it.
+pub const SCREEN: usize = 22;
 /// What a handler reads as the reason when a clock of the program sent the signal.
 pub const TIMED: usize = 0xffff_fffe;
 const KILL: u64 = 1 << 8;
-/// Signals that do nothing unless a program has a handler. Stopping and going
-/// on again does not exist here.
-const QUIET: u64 = 0b111_1111 << 16 | 1 << 27;
+/// Signals that do nothing unless a program has a handler: a child has news,
+/// go on, urgent data and another size of the terminal.
+const QUIET: u64 = 0b11 << 16 | 1 << 22 | 1 << 27;
+/// Signals that halt a program unless it has a handler. The first of them
+/// always does.
+const HALTS: u64 = 0b1111 << 18;
+/// Nothing holds these two back: the end, and the halt that cannot be refused.
+const FORCED: u64 = KILL | 1 << 18;
 
 const OWN_STACK: usize = 0x0800_0000;
 const RESTART: usize = 0x1000_0000;
@@ -42,6 +54,20 @@ impl Program {
     /// not see the ones that they ignore.
     pub fn notify(&mut self, number: usize, only: bool) {
         let bit = 1u64.wrapping_shl((number as u32).wrapping_sub(1));
+        // A halted program goes on the moment it is told to, or told to end,
+        // whatever it does about the signal. Going on and halting undo
+        // each other while they wait.
+        if matches!(number, 9 | CONTINUE) && self.halted != 0 {
+            (self.halted, self.news) = (0, 2);
+        }
+        if number == CONTINUE {
+            self.signals &= !HALTS;
+            self.pending &= !HALTS;
+        } else if HALTS & bit != 0 {
+            let going = !(1u64 << (CONTINUE - 1));
+            self.signals &= going;
+            self.pending &= going;
+        }
         let ignored = self.handlers.get(number.wrapping_sub(1)).is_none_or(|h| h.address == 1 || h.address == 0 && QUIET & bit != 0);
         if ignored {
             return;
@@ -55,14 +81,15 @@ impl Program {
 
     /// Signals that this thread has to look at now.
     pub fn due(&self) -> u64 {
-        (self.pending | self.signals) & (!self.mask | KILL)
+        (self.pending | self.signals) & (!self.mask | FORCED)
     }
 }
 
 /// Call the handlers of all signals that wait. An error is the signal that ends
-/// the program.
+/// the program. One that halts it is noted in the program, and the rest waits
+/// until it goes on.
 pub unsafe fn deliver(program: &mut Program, frame: &mut Context) -> Result<(), usize> {
-    while program.due() != 0 {
+    while program.due() != 0 && program.halted == 0 {
         let index = program.due().trailing_zeros();
         let bit = 1u64.wrapping_shl(index);
         program.pending &= !bit;
@@ -73,6 +100,7 @@ pub unsafe fn deliver(program: &mut Program, frame: &mut Context) -> Result<(), 
         let handler = *program.handlers.get(index as usize).ok_or(number)?;
         match handler.address {
             0 if QUIET & bit != 0 => {}
+            0 if HALTS & bit != 0 => (program.halted, program.news) = (number as u8, 1),
             0 => return Err(number),
             1 => {}
             _ => enter(program, frame, number, handler, if timed { TIMED } else { 0 }, 0).ok_or(11usize)?,
