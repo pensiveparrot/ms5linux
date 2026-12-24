@@ -537,6 +537,7 @@ Programs of a Linux distribution on a disk, measured the same way while other pr
 | Start yq, a program of 15 MB, the first time and again | 0.03 s and 0.01 s |
 | Read a file of 15 MB the first time and again | 0.48 s and under 0.01 s |
 | Copy 8 MB into another file | 0.01 s |
+| Show a file of 4,000 lines in the text console, with nothing attached to the serial port | 0.1 s |
 
 Blocks that were read stay in memory, and what programs write is collected into pieces of up to 1 MiB.
 
